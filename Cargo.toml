@@ -2,7 +2,7 @@
 name = "rustpass"
 version = "0.1.0"
 edition = "2024"
-authors = ["Laurent VOLFF"]
+authors = ["laurentvv"]
 description = "Clean-room high-security KDBX 3.1/4.0 password manager in pure Rust (GUI, CLI & Browser Proxy)"
 license = "MIT"
 readme = "README.md"
