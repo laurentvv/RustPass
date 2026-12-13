@@ -23,7 +23,40 @@ use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, Te
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
+
+/// Keep egui's text copies out of the unguarded platform clipboard backend.
+#[derive(Default)]
+struct ClipboardOutput {
+    pending: Vec<Zeroizing<String>>,
+}
+
+impl egui::Plugin for ClipboardOutput {
+    fn debug_name(&self) -> &'static str {
+        "RustPass clipboard"
+    }
+
+    fn output_hook(&mut self, ctx: &egui::Context, output: &mut egui::FullOutput) {
+        // This hook also sees copies generated at the end of a pass (e.g. labels).
+        output.platform_output.commands.retain_mut(|command| {
+            match command {
+                egui::OutputCommand::CopyText(text) => {
+                    self.pending.push(Zeroizing::new(std::mem::take(text)));
+                    false
+                }
+                egui::OutputCommand::TextSelectionSettled(text) => {
+                    // Selecting a revealed secret must not publish it to PRIMARY.
+                    text.zeroize();
+                    false
+                }
+                _ => true,
+            }
+        });
+        if !self.pending.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+}
 
 /// Sidebar selection mode inside an unlocked vault tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1270,6 +1303,13 @@ impl RustPassApp {
     /// Renders the complete application layout (top bars, status bar, active view, and open modals).
     pub fn render_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+
+        let copies = std::mem::take(&mut ctx.plugin_or_default::<ClipboardOutput>().lock().pending);
+        for text in copies {
+            // Includes Ctrl+C/Ctrl+X from revealed passwords and other text fields.
+            // On failure, never fall back to egui's unprotected clipboard writer.
+            self.copy_with_auto_clear("text", &text);
+        }
 
         self.render_top_bars(ui, &ctx);
         self.render_status_bar(ui);
@@ -3698,5 +3738,115 @@ mod tests {
         assert!(reopened.resolve_entry("IdleGroup/IdleCreated").is_ok());
 
         let _ = std::fs::remove_file(&db_file);
+    }
+
+    #[test]
+    fn test_gui_clipboard_intercepts_even_end_of_pass_copies() {
+        struct LateCopy;
+        impl egui::Plugin for LateCopy {
+            fn debug_name(&self) -> &'static str {
+                "late copy test"
+            }
+
+            fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+                ui.ctx().copy_text("dummy revealed secret".to_string());
+                ui.ctx().send_cmd(egui::OutputCommand::TextSelectionSettled(
+                    "dummy selected secret".to_string(),
+                ));
+                ui.ctx()
+                    .open_url(egui::OpenUrl::new_tab("https://example.com"));
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
+        ctx.add_plugin(LateCopy);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
+        output.textures_delta.clear();
+        assert!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .all(|command| { matches!(command, egui::OutputCommand::OpenUrl(_)) })
+        );
+        assert!(!output.platform_output.commands.is_empty());
+        let handler = ctx.plugin::<ClipboardOutput>();
+        let pending = std::mem::take(&mut handler.lock().pending);
+        assert!(!pending.is_empty());
+        assert!(
+            pending
+                .iter()
+                .all(|text| text.as_str() == "dummy revealed secret")
+        );
+
+        // The application's next frame consumes pending copies via its guarded writer.
+        handler.lock().pending = pending;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.render_frame(ui);
+            assert!(handler.lock().pending.is_empty());
+        });
+        output.textures_delta.clear();
+        assert!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .all(|command| { !matches!(command, egui::OutputCommand::CopyText(_)) })
+        );
+    }
+
+    #[test]
+    fn test_gui_clipboard_copy_cut_and_paste_from_revealed_text() {
+        let ctx = egui::Context::default();
+        ctx.plugin_or_default::<ClipboardOutput>();
+        let mut text = "dummy secret".to_string();
+        let id = egui::Id::unique("clipboard text test");
+        let mut render = |events: Vec<egui::Event>, masked: bool| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::TextEdit::singleline(&mut text)
+                        .id(id)
+                        .password(masked)
+                        .show(ui)
+                        .response
+                        .request_focus();
+                },
+            );
+            output.textures_delta.clear();
+            assert!(output.platform_output.commands.is_empty());
+        };
+        let select_all = || egui::Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        render(vec![], false);
+        render(vec![select_all(), egui::Event::Copy], false);
+        let handler = ctx.plugin::<ClipboardOutput>();
+        let copies = std::mem::take(&mut handler.lock().pending);
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].as_str(), "dummy secret");
+
+        // Masked password fields retain egui's existing no-copy behavior.
+        render(vec![egui::Event::Copy], true);
+        assert!(handler.lock().pending.is_empty());
+
+        render(vec![egui::Event::Cut], false);
+        let copies = std::mem::take(&mut handler.lock().pending);
+        assert_eq!(copies.len(), 1);
+        assert_eq!(copies[0].as_str(), "dummy secret");
+        render(
+            vec![egui::Event::Paste("pasted-ą-secret".to_string())],
+            false,
+        );
+        assert!(handler.lock().pending.is_empty());
+        assert_eq!(text, "pasted-ą-secret");
     }
 }
