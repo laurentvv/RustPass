@@ -283,7 +283,15 @@ pub fn apply_appearance(
     v.widgets.open.fg_stroke = Stroke::new(1.0, p.text_primary);
     v.widgets.open.corner_radius = CornerRadius::same(8);
 
-    ctx.set_visuals(v);
+    // egui keeps one style per system theme and follows Windows by default: pin the one these
+    // colors go to, or a dark palette shows dark text when Windows is in light mode.
+    let base = if p.dark {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    };
+    ctx.set_theme(base);
+    ctx.set_visuals_of(base, v);
 
     // Interface zoom scales text, icons and spacing together, including explicitly sized text.
     // Only touch it when the preference changes so Ctrl+Plus / Ctrl+Minus are not overridden.
@@ -337,5 +345,29 @@ pub const fn strength_color(level: StrengthLevel, palette: &VaultPalette) -> Col
         StrengthLevel::Fair => palette.warning,
         StrengthLevel::Strong => palette.success,
         StrengthLevel::Excellent => palette.accent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_do_not_depend_on_the_windows_theme() {
+        for windows in [egui::Theme::Dark, egui::Theme::Light] {
+            for choice in [ThemeChoice::RelayDark, ThemeChoice::WorkspaceLight] {
+                let ctx = egui::Context::default();
+                let palette = apply_appearance(&ctx, choice, UiDensity::Standard, 100);
+                let input = egui::RawInput {
+                    system_theme: Some(windows),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    assert_eq!(ui.visuals().text_color(), palette.text_primary);
+                    assert_eq!(ui.visuals().dark_mode, palette.dark);
+                });
+                output.textures_delta.clear();
+            }
+        }
     }
 }
