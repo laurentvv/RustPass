@@ -401,6 +401,12 @@ pub enum EnvFileError {
         /// 1-based line.
         line: usize,
     },
+    /// Unexpected non-comment text after a closing quote.
+    #[error("line {line}: unexpected text after closing quote")]
+    TrailingCharacters {
+        /// 1-based line.
+        line: usize,
+    },
 }
 
 fn valid_name(name: &str) -> bool {
@@ -442,6 +448,10 @@ pub fn parse_env_file(text: &str) -> Result<Vec<EnvBinding>, EnvFileError> {
                 let end = inner
                     .find(q)
                     .ok_or(EnvFileError::UnterminatedQuote { line })?;
+                let rest = inner[end + 1..].trim_start();
+                if !rest.is_empty() && !rest.starts_with('#') {
+                    return Err(EnvFileError::TrailingCharacters { line });
+                }
                 inner[..end].to_string()
             }
             _ => {
@@ -772,6 +782,10 @@ mod tests {
         assert_eq!(
             parse_env_file("A=\"open"),
             Err(EnvFileError::UnterminatedQuote { line: 1 })
+        );
+        assert_eq!(
+            parse_env_file("A=\"rp://G/E/url\" extra"),
+            Err(EnvFileError::TrailingCharacters { line: 1 })
         );
     }
 

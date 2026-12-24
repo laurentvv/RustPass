@@ -459,6 +459,21 @@ impl RustPassApp {
         self.sessions.get_mut(self.active_tab)
     }
 
+    /// Writes a non-secret string (such as an `rp://` reference) to the clipboard without
+    /// auto-clear and without routing through `ClipboardOutput`.
+    fn copy_plain(&mut self, status_msg: &str, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        if let Ok(mut cb) = arboard::Clipboard::new()
+            && cb.set().text(value).is_ok()
+        {
+            // Clipboard no longer holds any previously copied secret.
+            self.clipboard_guard = None;
+            self.status_message = status_msg.to_string();
+        }
+    }
+
     fn copy_with_auto_clear(&mut self, label: &str, value: &str) {
         if value.is_empty() {
             return;
@@ -2806,9 +2821,9 @@ impl RustPassApp {
             self.copy_with_auto_clear(lbl, &secret);
         }
         if let Some(reference) = ref_copy {
-            // References carry no secret value: a plain clipboard write without auto-clear.
-            ctx.copy_text(reference);
-            self.status_message = t.ins_ref_copied.to_string();
+            // References carry no secret value: write directly without auto-clear or
+            // letting `ClipboardOutput` overwrite the status message.
+            self.copy_plain(t.ins_ref_copied, &reference);
         }
         if let Some(err) = att_save_error {
             self.status_message = err;
