@@ -12,7 +12,7 @@
 [![Clippy](https://img.shields.io/badge/Clippy-0%20Warnings-brightgreen?style=for-the-badge&logo=rust)](https://github.com/rust-lang/rust-clippy)
 [![Tests Passing](https://img.shields.io/badge/Tests-23%2F23%20Passed-success?style=for-the-badge&logo=checkmarx&logoColor=white)](cargo-test)
 [![Memory Safety](https://img.shields.io/badge/Memory-Zeroize%20Protected-orange?style=for-the-badge&logo=shield&logoColor=white)](https://crates.io/crates/zeroize)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-informational?style=for-the-badge)](https://github.com/laurentvv/RustPass)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-informational?style=for-the-badge)](https://github.com/laurentvv/RustPass)
 
 <p align="center">
   <b>A modern, high-performance desktop password manager, scriptable CLI, and browser integration built in pure Rust.</b><br>
@@ -136,9 +136,11 @@
 ### 💻 Desktop Experience & Ergonomics
 - **Command Palette:** Instant quick navigation with `Ctrl+Shift+P` to switch groups, trigger audit, or generate credentials.
 - **Structured Search Grammar:** Filter with syntax like `u:alice is:totp -g:Archive | t:GitHub` (with regex mode via `*pattern`).
-- **Recycle Bin Management:** Per-entry and bulk **Restore / Empty Trash** from the sidebar and inspector.
+- **Recycle Bin Management:** Per-entry and bulk **Restore / Empty Trash** from the sidebar and inspector. Every permanent deletion asks first, with Cancel as the default answer.
+- **Nothing Lost by Accident:** Closing the entry editor, or the window behind it, asks before discarding a changed draft. If the vault locks by inactivity meanwhile, the draft leaves the screen and comes back once that vault is unlocked. A search or filter that hides the selected entry selects the first match, so shortcuts never act on an entry you cannot see.
 - **Group Management:** Rename and delete groups (with tombstoned subtree semantics safe for merges) directly from the sidebar.
 - **Several Websites per Entry:** The main URL stays first; the others use the same fields as KeePassXC and Keepass2Android, and are searchable (`url:`). RustPass fills browsers for the main URL only.
+- **Sections:** Group the fields of an entry under titles, such as "iDRAC / IPMI" and "SSH access"; templates create them for you. Add, rename, reorder or remove them in the editor: removing a section keeps its fields. Every field stays an ordinary custom field for other KeePass applications. Sections need KDBX 4; a KDBX 3.1 vault keeps the fields without them, and RustPass says so.
 - **Tags:** The sidebar lists every tag with its entry count. Click a tag there, or on an entry, to show matching entries from all groups; search works inside the result.
 - **Appearance:** **View → Appearance** previews the eight themes and sets the system theme, density and text size. Every change applies immediately.
 - **Auto-Type Integration:** Windows `SendInput` Unicode keystroke emulation (`Ctrl+V`) with real `{CLEARFIELD}` support and strict placeholder validation. It types into the previously used window once the shortcut keys are released, and types nothing if Windows did not switch to it.
@@ -178,9 +180,16 @@
 ## Installation & Build
 
 ### Prerequisites
-- **Rust:** Rust 1.85+ (Edition 2024).
+- **Rust:** Rust 1.95+ (Edition 2024; the version required by `egui` 0.38).
 - **Cargo:** Bundled with Rust toolchain.
-- **Platform:** Windows 10/11, Linux (X11/Wayland), macOS 12+.
+- **Platform:** Windows 10/11, Linux (X11/Wayland).
+- **Linux packages:** building needs only a C toolchain (`build-essential` on Ubuntu). The desktop app loads its display libraries when it starts: under X11 it stops with `libxkbcommon-x11.so could not be loaded` if that one is missing. On Ubuntu:
+
+  ```bash
+  sudo apt install libxkbcommon0 libxkbcommon-x11-0 libegl1 libgl1
+  ```
+
+  File dialogs use the desktop portal (`xdg-desktop-portal`). Auto-Type is Windows only.
 
 ### Build from Source
 
@@ -204,6 +213,8 @@ Release binaries will be generated in `target/release/`:
 - `rustpass.exe`
 - `rustpass-cli.exe`
 - `rustpass-proxy.exe`
+
+On Linux the names have no `.exe`.
 
 ---
 
@@ -362,6 +373,7 @@ RustPass/
 │   ├── kdbx/                # KDBX 3.1 & 4.1 parsers, serializers, and block streams
 │   ├── proxy.rs             # Browser Native Messaging host
 │   ├── search.rs            # Structured search query parser
+│   ├── layout.rs            # Sections of an entry, stored in its CustomData
 │   ├── template.rs          # Built-in templates for new entries
 │   ├── totp/                # RFC 6238 TOTP, Steam Guard & QR code encoder
 │   └── ui/                  # 3-pane layout, modals, command palette, themes

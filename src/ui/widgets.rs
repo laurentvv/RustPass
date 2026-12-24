@@ -501,21 +501,21 @@ pub fn modal_dialog<R>(
     palette: &VaultPalette,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
-    let (result, closed, dismissed) = dialog(ctx, id, title, width, palette, add);
+    let (result, closed, dismissed) = dialog(ctx, id, (title, "Esc"), width, palette, add);
     (result, closed || dismissed)
 }
 
 /// [`modal_dialog`] for a form: only its close button leaves it, so `Escape` or a click outside
-/// cannot throw away what was typed.
+/// cannot throw away what was typed. `labels` are the title and the name of the close button.
 pub fn form_dialog<R>(
     ctx: &egui::Context,
     id: &str,
-    title: &str,
+    labels: (&str, &str),
     width: f32,
     palette: &VaultPalette,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
-    let (result, closed, _) = dialog(ctx, id, title, width, palette, add);
+    let (result, closed, _) = dialog(ctx, id, labels, width, palette, add);
     (result, closed)
 }
 
@@ -524,7 +524,7 @@ pub fn form_dialog<R>(
 fn dialog<R>(
     ctx: &egui::Context,
     id: &str,
-    title: &str,
+    (title, close): (&str, &str),
     width: f32,
     palette: &VaultPalette,
     add: impl FnOnce(&mut Ui) -> R,
@@ -541,7 +541,7 @@ fn dialog<R>(
                 .horizontal(|ui| {
                     ui.label(semibold_text(title, 19.0).color(palette.text_primary));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        icon_button(ui, Icon::Close, palette, "Esc").clicked()
+                        icon_button(ui, Icon::Close, palette, close).clicked()
                     })
                     .inner
                 })
@@ -571,6 +571,61 @@ pub fn dialog_buttons(
         .inner
     })
     .inner
+}
+
+/// Answer given to a small dialog, once per frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DialogResult {
+    Open,
+    Cancelled,
+    Confirmed,
+}
+
+/// Asks before something is lost. `labels` are the safe answer and the destructive one: the safe
+/// one holds the keyboard, so `Enter` and `Escape` never destroy anything.
+pub fn confirm_dialog(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    body: &str,
+    labels: [&str; 2],
+    palette: &VaultPalette,
+) -> DialogResult {
+    let ((answer, focus), dismissed) = modal_dialog(ctx, id, title, 340.0, palette, |ui| {
+        ui.label(RichText::new(body).color(palette.text_muted));
+        ui.add_space(14.0);
+        let row = vec2(ui.available_width(), 36.0);
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            let button =
+                secondary_button(labels[1], palette).stroke(Stroke::new(1.0, palette.danger));
+            let confirm = ui.add(button);
+            let cancel = ui.add(secondary_button(labels[0], palette));
+            if !confirm.has_focus() && !cancel.has_focus() {
+                cancel.request_focus();
+            }
+            for button in [&confirm, &cancel] {
+                focus_ring(ui, button, button.rect, 9.0, palette);
+            }
+            let answer = if confirm.clicked() {
+                DialogResult::Confirmed
+            } else if cancel.clicked() {
+                DialogResult::Cancelled
+            } else {
+                DialogResult::Open
+            };
+            (answer, [confirm.id, cancel.id])
+        })
+        .inner
+    });
+    let answer = match answer {
+        DialogResult::Open if dismissed => DialogResult::Cancelled,
+        other => other,
+    };
+    if answer != DialogResult::Open {
+        // The keyboard goes back at once: the next shortcut must not wait for another frame.
+        ctx.memory_mut(|m| focus.iter().for_each(|&id| m.surrender_focus(id)));
+    }
+    answer
 }
 
 /// One form line: a fixed-width label, then the control filling the rest of the line.

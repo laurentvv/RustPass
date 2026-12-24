@@ -48,6 +48,13 @@ const RESERVED: [&str; 7] = [
     "title", "username", "user", "password", "url", "notes", "otp",
 ];
 
+/// Whether `name` belongs to a standard field, so that no custom field may take it.
+#[must_use]
+pub fn is_reserved(name: &str) -> bool {
+    RESERVED.contains(&name.to_lowercase().as_str())
+        || name.starts_with(crate::model::ADDITIONAL_URL_PREFIX)
+}
+
 struct Rename {
     target: Target,
     text: String,
@@ -363,11 +370,9 @@ impl LayoutEditor {
                 }
                 let same = |name: &str| name.to_lowercase() == new.to_lowercase();
                 let other = |name: &str| name != old && same(name);
-                let reserved = RESERVED.iter().any(|name| same(name))
-                    || new.starts_with(crate::model::ADDITIONAL_URL_PREFIX);
                 let used = layout.fields().any(|f| other(&f.key));
                 // A change of case only does not collide with the field itself.
-                if reserved || used || (!same(&old) && taken(new)) {
+                if is_reserved(new) || used || (!same(&old) && taken(new)) {
                     return Err(fill(t.lay_name_taken, &[&new]));
                 }
                 layout.rename_field(&old, new);

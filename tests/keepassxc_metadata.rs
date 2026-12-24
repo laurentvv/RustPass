@@ -152,7 +152,10 @@ fn sections_survive_an_edit_by_keepassxc() {
     assert_eq!(after.username, "root");
     assert_eq!(after.uuid, server.uuid);
     assert_eq!(Layout::of(after), Ok(template.layout()));
-    assert_eq!(after.attachments, server.attachments);
+    // KeePassXC marks every attachment it writes as protected; name and content must not change.
+    assert_eq!(after.attachments.len(), 1);
+    assert_eq!(after.attachments[0].name, "rack.txt");
+    assert_eq!(after.attachments[0].data, b"row 4");
     assert_eq!(after.otp, server.otp);
     assert_eq!(after.history.len(), 2, "ours and the edit by KeePassXC");
     assert_eq!(after.history[0].password.as_str(), "first");

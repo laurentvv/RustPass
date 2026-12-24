@@ -7,7 +7,7 @@ use crate::generator::{
     DicewareOptions, PasswordEstimate, PasswordGeneratorOptions, estimate_password,
 };
 use crate::health::{AuditReport, FindingKind};
-use crate::i18n::{Language, Texts, texts};
+use crate::i18n::{Language, Texts, fill, texts};
 use crate::layout::{Field, Layout, LineKind};
 use crate::model::{
     Argon2Variant, Attachment, CipherAlgorithm, CustomAttribute, Database, Entry, KdbxVersion,
@@ -16,13 +16,13 @@ use crate::model::{
 use crate::template::{EntryTemplate, standard_field_label};
 use crate::totp::TotpConfig;
 use crate::totp::qr::QrMatrix;
-use crate::ui::layout_editor::{Change, FieldEffect, LayoutEditor, Target};
+use crate::ui::layout_editor::{Change, FieldEffect, LayoutEditor, Target, is_reserved};
 use crate::ui::markdown::render_markdown_preview;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
 use crate::ui::vectors::Icon;
 use crate::ui::widgets::{
-    accent_button, dialog_buttons, form_dialog, form_row, icon_button, input_field, modal_dialog,
-    primary_button, segmented, semibold_text,
+    DialogResult, accent_button, confirm_dialog, dialog_buttons, form_dialog, form_row,
+    icon_button, input_field, modal_dialog, primary_button, segmented, semibold_text,
 };
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 use std::collections::BTreeSet;
@@ -82,6 +82,9 @@ pub struct EntryEditorModal {
     revealed: BTreeSet<String>,
     /// Whether the title takes the keyboard on the next frame.
     focus_title: bool,
+    opened: Option<DraftSnapshot>,
+    /// Whether the editor is asking what to do with a changed draft.
+    confirm_discard: bool,
 }
 
 /// What the editor may do with the sections of the entry.
@@ -128,8 +131,27 @@ impl Default for EntryEditorModal {
             multiline: BTreeSet::new(),
             revealed: BTreeSet::new(),
             focus_title: false,
+            opened: None,
+            confirm_discard: false,
         }
     }
+}
+
+/// What the editor held when it opened, to tell whether closing it would lose something.
+#[derive(PartialEq)]
+struct DraftSnapshot {
+    entry: Entry,
+    layout: Layout,
+    password: Zeroizing<String>,
+    otp: Zeroizing<String>,
+    tags: String,
+}
+
+/// Removes the website fields that were added but never filled in.
+fn drop_empty_websites(entry: &mut Entry) {
+    entry
+        .custom_attributes
+        .retain(|a| !a.value.is_empty() || !a.is_additional_url());
 }
 
 /// Outcome returned when the user submits the Entry Editor modal.
@@ -167,6 +189,81 @@ impl EntryEditorModal {
         self.load_layout(version);
         self.notes_mode = NotesEditorMode::Source;
         self.focus_title = self.is_new;
+        self.opened = Some(self.snapshot());
+    }
+
+    fn snapshot(&self) -> DraftSnapshot {
+        let mut entry = self.draft.clone();
+        drop_empty_websites(&mut entry);
+        DraftSnapshot {
+            entry,
+            layout: self.layout.clone(),
+            password: Zeroizing::new(self.password_plain.clone()),
+            otp: Zeroizing::new(self.otp_raw.clone()),
+            tags: self.tags_csv.clone(),
+        }
+    }
+
+    /// Whether closing now would lose something typed since the editor opened.
+    pub(crate) fn has_unsaved_draft(&self) -> bool {
+        self.open
+            && (!self.new_attr_key.trim().is_empty()
+                || !self.new_attr_val.is_empty()
+                || self.opened.as_ref() != Some(&self.snapshot()))
+    }
+
+    /// Asks what to do with a changed draft; `false` when there is none to lose.
+    pub(crate) fn keep_unsaved_draft(&mut self) -> bool {
+        self.confirm_discard = self.has_unsaved_draft();
+        self.confirm_discard
+    }
+
+    /// Whether the question about a changed draft is on screen.
+    pub(crate) fn asks_to_discard(&self) -> bool {
+        self.confirm_discard
+    }
+
+    /// Stands in for [`Self::ui`] while the vault of the draft is locked: shows nothing of the
+    /// entry, keeps a changed draft and forgets an unchanged one.
+    pub(crate) fn ui_hidden(
+        &mut self,
+        ctx: &egui::Context,
+        palette: &VaultPalette,
+        t: &'static Texts,
+    ) {
+        if !self.has_unsaved_draft() {
+            self.close();
+            return;
+        }
+        self.show_password = false;
+        self.revealed.clear();
+        self.qr_cache = None;
+        self.ask_to_discard(ctx, palette, t, t.ed_hidden_draft);
+    }
+
+    /// Shows the question about a changed draft, when there is one to answer.
+    fn ask_to_discard(
+        &mut self,
+        ctx: &egui::Context,
+        palette: &VaultPalette,
+        t: &'static Texts,
+        body: &str,
+    ) {
+        if !self.confirm_discard {
+            return;
+        }
+        match confirm_dialog(
+            ctx,
+            "discard_draft",
+            t.ed_discard_title,
+            body,
+            [t.ed_keep_editing, t.ed_discard],
+            palette,
+        ) {
+            DialogResult::Open => {}
+            DialogResult::Cancelled => self.confirm_discard = false,
+            DialogResult::Confirmed => self.close(),
+        }
     }
 
     /// Reads the sections of the draft and forgets the previous entry.
@@ -206,6 +303,7 @@ impl EntryEditorModal {
                 attributes.push(empty_attribute(field));
             }
         }
+        self.opened = Some(self.snapshot());
     }
 
     /// Opens the modal to edit an existing `entry`.
@@ -227,6 +325,7 @@ impl EntryEditorModal {
         self.load_layout(version);
         self.notes_mode = NotesEditorMode::Source;
         self.focus_title = self.is_new;
+        self.opened = Some(self.snapshot());
     }
 
     /// Renders the Entry Editor window and returns `Some(SavedEntryPayload)` when saved.
@@ -248,9 +347,14 @@ impl EntryEditorModal {
         };
         let body_height = (ctx.content_rect().height() - 236.0).max(160.0);
         // A click outside or Escape must not throw away what was typed: only the close and
-        // cancel buttons leave the editor.
-        let ((committed, cancelled), closed) =
-            form_dialog(ctx, "entry_editor", title, 740.0, palette, |ui| {
+        // cancel buttons leave the editor, after a question when the draft changed.
+        let ((committed, cancelled), closed) = form_dialog(
+            ctx,
+            "entry_editor",
+            (title, t.ed_close),
+            740.0,
+            palette,
+            |ui| {
                 let attributes = format!(
                     "{} ({})",
                     t.ed_tab_attributes,
@@ -311,11 +415,18 @@ impl EntryEditorModal {
                 let (save, cancel) = dialog_buttons(ui, save, true, palette, t);
                 let committed = if save { self.commit(t) } else { None };
                 (committed, cancel)
-            });
+            },
+        );
 
-        if committed.is_some() || cancelled || closed {
+        if committed.is_some() || ((cancelled || closed) && !self.keep_unsaved_draft()) {
             self.close();
         }
+        let name = match self.draft.title.trim() {
+            "" => title,
+            name => name,
+        };
+        let body = fill(t.ed_discard_body, &[&name]);
+        self.ask_to_discard(ctx, palette, t, &body);
         committed
     }
 
@@ -324,6 +435,10 @@ impl EntryEditorModal {
         zeroize::Zeroize::zeroize(&mut self.password_plain);
         zeroize::Zeroize::zeroize(&mut self.otp_raw);
         zeroize::Zeroize::zeroize(&mut self.new_attr_val);
+        self.new_attr_key.clear();
+        self.new_attr_protected = true;
+        self.opened = None;
+        self.confirm_discard = false;
         self.draft = Entry::new("");
         self.load_layout(KdbxVersion::default());
         self.open = false;
@@ -352,9 +467,7 @@ impl EntryEditorModal {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
-        entry
-            .custom_attributes
-            .retain(|a| !a.value.is_empty() || !a.is_additional_url());
+        drop_empty_websites(&mut entry);
         // Fields left empty keep their place in the layout, but are not stored.
         entry.custom_attributes.retain(|a| {
             !a.value.is_empty()
@@ -796,14 +909,15 @@ impl EntryEditorModal {
     }
 
     fn ui_attributes(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
-        let mut remove_idx = None;
+        let mut change = None;
+        let editable = self.sections == SectionSupport::Editable;
         for (i, attr) in self.draft.custom_attributes.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                let old = attr.key.clone();
-                let name = egui::TextEdit::singleline(&mut attr.key).desired_width(150.0);
-                if ui.add(name).changed() {
-                    self.layout.rename_field(&old, &attr.key);
-                }
+            let (editor, layout) = (&mut self.layout_editor, &self.layout);
+            let row = |ui: &mut egui::Ui| {
+                // Renamed from the menu: a name typed letter by letter could cross another one.
+                change = change
+                    .take()
+                    .or(editor.field_name(ui, &attr.key, palette, t));
                 let mut val = Zeroizing::new(attr.value.as_str().to_string());
                 if ui
                     .add(
@@ -816,14 +930,13 @@ impl EntryEditorModal {
                     attr.value = ProtectedString::new(val.as_str());
                 }
                 ui.checkbox(&mut attr.protected, t.ed_protected);
-                if icon_button(ui, Icon::Trash, palette, t.btn_remove).clicked() {
-                    remove_idx = Some(i);
-                }
-            });
+                let menu = editor.field_menu(ui, layout, &attr.key, editable, palette, t);
+                change = change.take().or(menu);
+            };
+            ui.push_id(("attribute", i), |ui| ui.horizontal(row));
         }
-        if let Some(i) = remove_idx {
-            let removed = self.draft.custom_attributes.remove(i);
-            self.layout.remove_field(&removed.key);
+        if let Some(change) = change {
+            self.change_layout(change, t);
         }
 
         ui.separator();
@@ -834,14 +947,23 @@ impl EntryEditorModal {
                     .desired_width(150.0),
             );
             ui.add(
+                // Hidden while it is typed, like the protected values above.
                 egui::TextEdit::singleline(&mut self.new_attr_val)
+                    .password(self.new_attr_protected)
                     .hint_text(t.ed_attr_value_hint)
                     .desired_width(220.0),
             );
             ui.checkbox(&mut self.new_attr_protected, t.ed_protected);
-            if ui.button(t.btn_add).clicked() && !self.new_attr_key.trim().is_empty() {
+            let name = self.new_attr_key.trim().to_string();
+            if ui.button(t.btn_add).clicked() && !name.is_empty() {
+                let mut names = self.draft.custom_attributes.iter().map(|a| &a.key);
+                if is_reserved(&name) || names.any(|n| n.to_lowercase() == name.to_lowercase()) {
+                    self.error_msg = Some(fill(t.lay_name_taken, &[&name]));
+                    return;
+                }
+                self.error_msg = None;
                 self.draft.custom_attributes.push(CustomAttribute {
-                    key: self.new_attr_key.trim().to_string(),
+                    key: name,
                     value: ProtectedString::new(self.new_attr_val.clone()),
                     protected: self.new_attr_protected,
                 });
