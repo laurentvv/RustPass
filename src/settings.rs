@@ -132,6 +132,9 @@ pub struct AppSettings {
     pub password_generator: PasswordGeneratorOptions,
     /// Saved Diceware passphrase options.
     pub diceware_generator: DicewareOptions,
+    /// Keeps preferences in memory only, so tests never touch the user's `settings.json`.
+    #[serde(skip)]
+    pub in_memory: bool,
 }
 
 impl Default for AppSettings {
@@ -153,6 +156,7 @@ impl Default for AppSettings {
                 include_number: true,
                 ..DicewareOptions::default()
             },
+            in_memory: false,
         }
     }
 }
@@ -188,7 +192,12 @@ impl AppSettings {
 
     /// Saves `AppSettings` atomically (sibling `.tmp` + rename) so a crash mid-write
     /// can never destroy the previous preferences.
+    ///
+    /// Does nothing when [`Self::in_memory`] is set.
     pub fn save(&self) {
+        if self.in_memory {
+            return;
+        }
         let Some(path) = Self::config_path() else {
             return;
         };
@@ -209,5 +218,26 @@ impl AppSettings {
         self.recent_databases.insert(0, path);
         self.recent_databases.truncate(10);
         self.save();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn in_memory_settings_never_reach_the_disk() {
+        let on_disk = || AppSettings::config_path().and_then(|p| std::fs::read(p).ok());
+        let before = on_disk();
+        let mut settings = AppSettings {
+            in_memory: true,
+            ..AppSettings::default()
+        };
+        settings.record_recent(PathBuf::from("in-memory-only.kdbx"));
+        assert_eq!(settings.recent_databases.len(), 1);
+        assert_eq!(on_disk(), before);
+        // The flag itself is never stored, so saved preferences stay saveable once loaded.
+        let json = serde_json::to_string(&settings).expect("serialize");
+        assert!(!json.contains("in_memory"));
     }
 }

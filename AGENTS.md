@@ -106,6 +106,7 @@ cargo build --release
 - **[2026-10-31] Instant keyboard UI (`emil-design-eng`)** — Never animate keyboard-triggered surfaces (`Ctrl+Shift+P` Command Palette, list navigation, shortcuts); reserve tabular/monospace alignment and ellipsis truncation (`break-ui`) for entry columns while showing full secrets/URIs in the right-hand Inspector.
 - **[2026-12-24] Screenshots while the display sleeps** — A real `eframe` window is captured white when the monitor is asleep, and synthetic clicks on file buttons open a real system dialog that blocks the process. Render UI states offscreen with `Context::run_ui` on `new_for_test`, always under a timeout, and never through `RustPassApp::new` (it loads the user's recent files).
 - **[2026-12-24] Relay dialogs** — Build dialogs with `widgets::modal_dialog` / `dialog_buttons` / `form_row`; editors holding typed data ignore the dismiss flag so `Escape` cannot discard it. Multi-line secrets (SSH keys) need a multi-line field: a single-line one replaces pasted newlines.
+- **[2026-12-24] Tests and user settings** — `RustPassApp::new_for_test` keeps preferences in memory (`AppSettings::in_memory`). GUI tests used to save over the real `settings.json`; any new test constructor must set the flag too.
 
 ### References
 - REAP Inventory & Coverage Matrix: `docs/inventory.md`
