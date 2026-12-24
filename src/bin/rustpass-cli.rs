@@ -11,7 +11,7 @@ use rustpass::io::{ExportFormat, export_database, import_csv_into, import_keepas
 use rustpass::model::{
     Attachment, Database, Entry, Group, KdbxVersion, KdfConfig, ProtectedString,
 };
-use rustpass::reference::profile::{self, ApprovedBinding, Profile, ProfileStore};
+use rustpass::reference::profile::{self, ApprovedBinding, Profile, ProfileStore, ProjectStatus};
 use rustpass::reference::{self, CheckStatus};
 use rustpass::search::search_database;
 use rustpass::timestamp::Timestamp;
@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zeroize::Zeroizing;
 
-fn main() -> ExitCode {
+pub(crate) fn main() -> ExitCode {
     // The deeply nested `clap` derive over this large command set plus unoptimized
     // debug frames overflow the default 1 MiB Windows main-thread stack; run the
     // whole CLI on a comfortably sized thread (release builds are unaffected).
@@ -182,6 +182,109 @@ fn profile_store_path(explicit: Option<PathBuf>) -> Result<PathBuf> {
 fn read_text(path: &Path) -> Result<String> {
     std::fs::read_to_string(path)
         .map_err(|e| RustPassError::Io(e).with_context(format!("reading {}", path.display())))
+}
+
+/// Fails when `db` is not the database the user approved for `profile`.
+fn ensure_approved_database(profile: &Profile, db: &Database, path: &Path) -> Result<()> {
+    if profile.database_id == db.root.uuid {
+        return Ok(());
+    }
+    Err(RustPassError::InvalidArgument(format!(
+        "{} is not the database approved for this profile; run init again to use it",
+        path.display()
+    )))
+}
+
+/// Describes the profiles of the project that owns `env_file`; opens no database.
+fn project_status(
+    env_file: &Path,
+    only: Option<&str>,
+    store: Option<PathBuf>,
+) -> Result<ProjectStatus> {
+    let project = profile::project_dir(env_file)?;
+    let bindings = if env_file.exists() {
+        match reference::parse_env_file(&read_text(env_file)?) {
+            Ok(bindings) => Some(bindings),
+            Err(reference::EnvFileError::Empty) => Some(Vec::new()),
+            Err(e) => {
+                return Err(RustPassError::InvalidArgument(format!(
+                    "{}: {e}",
+                    env_file.display()
+                )));
+            }
+        }
+    } else {
+        None
+    };
+    let example = project.join(profile::DEFAULT_EXAMPLE_FILE);
+    let expected = if example.exists() {
+        profile::example_names(&read_text(&example)?)
+    } else {
+        Vec::new()
+    };
+    let store = ProfileStore::load(&profile_store_path(store)?)?;
+    let assigned = bindings.as_deref().unwrap_or_default();
+    let profiles: Vec<_> = store
+        .of_project(&project)
+        .filter(|p| only.is_none_or(|name| p.name == name))
+        .map(|p| p.status(assigned, &expected))
+        .collect();
+    if let Some(name) = only
+        && profiles.is_empty()
+    {
+        return Err(RustPassError::InvalidArgument(format!(
+            "no profile '{name}' for this project"
+        )));
+    }
+    Ok(ProjectStatus {
+        version: 1,
+        variables: bindings.map(|b| b.len()),
+        profiles,
+        project,
+    })
+}
+
+/// Path without the `\\\\?\\` prefix that Windows adds to absolute drive paths.
+fn plain_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => rest.to_string(),
+        _ => text,
+    }
+}
+
+fn print_status(status: &ProjectStatus, env_file: &Path) {
+    println!("Project   {}", plain_path(&status.project));
+    match status.variables {
+        Some(count) => println!("Env file  {} (variables: {count})", env_file.display()),
+        None => println!("Env file  {} (not found)", env_file.display()),
+    }
+    if status.profiles.is_empty() {
+        println!("No profile yet; run: rustpass-cli init <database>");
+    }
+    for profile in &status.profiles {
+        let missing = if profile.database_found {
+            ""
+        } else {
+            " (not found)"
+        };
+        println!("\nProfile {}", profile.name);
+        println!("  Database  {}{missing}", plain_path(&profile.database));
+        println!(
+            "  {} approved, {} unapproved, {} unbound",
+            profile.approved,
+            profile.unapproved.len(),
+            profile.unbound.len()
+        );
+        for (names, code) in [
+            (&profile.unapproved, CheckStatus::Unapproved.code()),
+            (&profile.unbound, CheckStatus::Unbound.code()),
+        ] {
+            for name in names {
+                println!("  {code}  {name}");
+            }
+        }
+    }
 }
 
 /// Options of `rustpass-cli init`.
@@ -393,6 +496,66 @@ fn run(command: CliCommand) -> Result<()> {
     match command {
         CliCommand::Close => Ok(()),
 
+        CliCommand::Read {
+            open,
+            profile,
+            env_file,
+            profile_store,
+            no_newline,
+            reference,
+            database,
+        } => {
+            // What was typed may be a secret pasted by mistake: errors never repeat it.
+            let refused = |status: CheckStatus| {
+                RustPassError::InvalidArgument(format!(
+                    "cannot read this reference: {}",
+                    status.code()
+                ))
+            };
+            match reference::parse_reference(&reference) {
+                Ok(_) => {}
+                Err(reference::ParseError::UnsupportedField) => {
+                    return Err(refused(CheckStatus::UnsupportedField));
+                }
+                Err(_) => return Err(refused(CheckStatus::InvalidReference)),
+            }
+            let profile = profile
+                .map(|name| load_profile(profile_store, &env_file, &name))
+                .transpose()?;
+            let database = database
+                .or_else(|| profile.as_ref().map(|p| p.database.clone()))
+                .ok_or_else(|| RustPassError::InvalidArgument("missing database".into()))?;
+            let (db, _) = prompts.unlock_vault(&open, &database)?;
+            if let Some(ref profile) = profile {
+                ensure_approved_database(profile, &db, &database)?;
+            }
+            let value = reference::read_reference(&db, &reference).map_err(refused)?;
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(value.as_bytes())?;
+            if !no_newline {
+                stdout.write_all(b"\n")?;
+            }
+            stdout.flush()?;
+            Ok(())
+        }
+
+        CliCommand::Status {
+            env_file,
+            profile,
+            profile_store,
+            json,
+        } => {
+            let status = project_status(&env_file, profile.as_deref(), profile_store)?;
+            if json {
+                let out = serde_json::to_string_pretty(&status)
+                    .map_err(|e| RustPassError::InvalidArgument(e.to_string()))?;
+                println!("{out}");
+            } else {
+                print_status(&status, &env_file);
+            }
+            Ok(())
+        }
+
         CliCommand::Check {
             open,
             env_file,
@@ -427,14 +590,8 @@ fn run(command: CliCommand) -> Result<()> {
                 .or_else(|| profile.as_ref().map(|p| p.database.clone()))
                 .ok_or_else(|| RustPassError::InvalidArgument("missing database".into()))?;
             let (db, _) = prompts.unlock_vault(&open, &database)?;
-            if profile
-                .as_ref()
-                .is_some_and(|p| p.database_id != db.root.uuid)
-            {
-                return Err(RustPassError::InvalidArgument(format!(
-                    "{} is not the database approved for this profile; run init again to use it",
-                    database.display()
-                )));
+            if let Some(ref profile) = profile {
+                ensure_approved_database(profile, &db, &database)?;
             }
             let approvals = profile.as_ref();
             let report = match parsed_manifest {

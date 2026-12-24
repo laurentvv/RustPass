@@ -126,11 +126,72 @@ impl ProfileStore {
             .find(|p| p.project == project && p.name == name)
     }
 
+    /// Profiles of the project directory `project`.
+    pub fn of_project<'a>(&'a self, project: &'a Path) -> impl Iterator<Item = &'a Profile> {
+        self.profiles.iter().filter(move |p| p.project == project)
+    }
+
     /// Adds `profile`, replacing the one with the same project and name.
     pub fn insert(&mut self, profile: Profile) {
         self.profiles
             .retain(|p| p.project != profile.project || p.name != profile.name);
         self.profiles.push(profile);
+    }
+}
+
+/// What can be said about one profile without opening its database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProfileStatus {
+    /// Profile name.
+    pub name: String,
+    /// Database selected for this profile.
+    pub database: PathBuf,
+    /// Whether that file is there.
+    pub database_found: bool,
+    /// Number of assignments of the env file that are approved as written.
+    pub approved: usize,
+    /// Variables whose reference is new or differs from the approved one.
+    pub unapproved: Vec<String>,
+    /// Variables the project expects but the env file does not assign.
+    pub unbound: Vec<String>,
+}
+
+/// Versioned report of `rustpass-cli status --json`. Holds names and paths, never a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectStatus {
+    /// Report schema version.
+    pub version: u32,
+    /// Project directory.
+    pub project: PathBuf,
+    /// Number of assignments in the env file; `None` when there is no such file.
+    pub variables: Option<usize>,
+    /// Profiles of the project.
+    pub profiles: Vec<ProfileStatus>,
+}
+
+impl Profile {
+    /// Compares the env file with the approvals; `expected` holds the names of the example file.
+    #[must_use]
+    pub fn status(&self, bindings: &[EnvBinding], expected: &[String]) -> ProfileStatus {
+        let is_approved = |b: &&EnvBinding| {
+            let approved = self.bindings.get(&b.name);
+            approved.is_some_and(|a| a.reference == b.value)
+        };
+        let (approved, unapproved): (Vec<_>, Vec<_>) = bindings.iter().partition(is_approved);
+        let mut unbound: Vec<String> = Vec::new();
+        for name in expected.iter().chain(self.bindings.keys()) {
+            if !unbound.contains(name) && !bindings.iter().any(|b| &b.name == name) {
+                unbound.push(name.clone());
+            }
+        }
+        ProfileStatus {
+            name: self.name.clone(),
+            database: self.database.clone(),
+            database_found: self.database.is_file(),
+            approved: approved.len(),
+            unapproved: unapproved.iter().map(|b| b.name.clone()).collect(),
+            unbound,
+        }
     }
 }
 

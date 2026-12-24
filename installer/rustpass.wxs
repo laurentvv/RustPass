@@ -22,6 +22,7 @@
             <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="RustPass" Description="KeePass KDBX password manager" WorkingDirectory="INSTALLFOLDER" Icon="RustPassShortcutIcon.exe" Advertise="yes" />
           </File>
           <File Id="RustPassCliExe" Source="..\target\release\rustpass-cli.exe" />
+          <File Id="RustPassRpExe" Source="..\target\release\rp.exe" />
           <File Id="RustPassProxyExe" Source="..\target\release\rustpass-proxy.exe" />
           <ProgId Id="RustPass.kdbx" Description="KeePass KDBX Password Database" Icon="RustPassGuiExe">
             <Extension Id="kdbx" ContentType="application/x-keepass2">
