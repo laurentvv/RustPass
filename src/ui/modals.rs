@@ -7,7 +7,7 @@ use crate::generator::{
     DicewareOptions, PasswordEstimate, PasswordGeneratorOptions, estimate_password,
 };
 use crate::health::{AuditReport, FindingKind};
-use crate::i18n::{Language, Texts, texts};
+use crate::i18n::{Language, Texts, fill, texts};
 use crate::model::{
     Argon2Variant, Attachment, CipherAlgorithm, CustomAttribute, Database, Entry, KdbxVersion,
     KdfConfig, ProtectedString,
@@ -19,8 +19,8 @@ use crate::ui::markdown::render_markdown_preview;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
 use crate::ui::vectors::Icon;
 use crate::ui::widgets::{
-    dialog_buttons, form_dialog, form_row, icon_button, input_field, modal_dialog, primary_button,
-    segmented, semibold_text,
+    DialogResult, confirm_dialog, dialog_buttons, form_dialog, form_row, icon_button, input_field,
+    modal_dialog, primary_button, segmented, semibold_text,
 };
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 use std::collections::BTreeSet;
@@ -74,6 +74,9 @@ pub struct EntryEditorModal {
     revealed: BTreeSet<&'static str>,
     /// Whether the title takes the keyboard on the next frame.
     focus_title: bool,
+    opened: Option<DraftSnapshot>,
+    /// Whether the editor is asking what to do with a changed draft.
+    confirm_discard: bool,
 }
 
 /// Fields of the chosen template in the language used when the entry was started.
@@ -122,8 +125,19 @@ impl Default for EntryEditorModal {
             template: None,
             revealed: BTreeSet::new(),
             focus_title: false,
+            opened: None,
+            confirm_discard: false,
         }
     }
+}
+
+/// What the editor held when it opened, to tell whether closing it would lose something.
+#[derive(PartialEq)]
+struct DraftSnapshot {
+    entry: Entry,
+    password: Zeroizing<String>,
+    otp: Zeroizing<String>,
+    tags: String,
 }
 
 /// Outcome returned when the user submits the Entry Editor modal.
@@ -161,6 +175,30 @@ impl EntryEditorModal {
         self.revealed.clear();
         self.notes_mode = NotesEditorMode::Source;
         self.focus_title = self.is_new;
+        self.opened = Some(self.snapshot());
+    }
+
+    fn snapshot(&self) -> DraftSnapshot {
+        DraftSnapshot {
+            entry: self.draft.clone(),
+            password: Zeroizing::new(self.password_plain.clone()),
+            otp: Zeroizing::new(self.otp_raw.clone()),
+            tags: self.tags_csv.clone(),
+        }
+    }
+
+    /// Whether closing now would lose something typed since the editor opened.
+    fn has_unsaved_draft(&self) -> bool {
+        self.open
+            && (!self.new_attr_key.trim().is_empty()
+                || !self.new_attr_val.is_empty()
+                || self.opened.as_ref() != Some(&self.snapshot()))
+    }
+
+    /// Asks what to do with a changed draft; `false` when there is none to lose.
+    pub(crate) fn keep_unsaved_draft(&mut self) -> bool {
+        self.confirm_discard = self.has_unsaved_draft();
+        self.confirm_discard
     }
 
     /// Prepares the new entry opened by [`Self::open_new`] with the fields of `template`.
@@ -198,6 +236,7 @@ impl EntryEditorModal {
             }
         }
         self.template = Some(active);
+        self.opened = Some(self.snapshot());
     }
 
     /// Opens the modal to edit an existing `entry`.
@@ -220,6 +259,7 @@ impl EntryEditorModal {
         self.revealed.clear();
         self.notes_mode = NotesEditorMode::Source;
         self.focus_title = self.is_new;
+        self.opened = Some(self.snapshot());
     }
 
     /// Renders the Entry Editor window and returns `Some(SavedEntryPayload)` when saved.
@@ -241,9 +281,14 @@ impl EntryEditorModal {
         };
         let body_height = (ctx.content_rect().height() - 236.0).max(160.0);
         // A click outside or Escape must not throw away what was typed: only the close and
-        // cancel buttons leave the editor.
-        let ((committed, cancelled), closed) =
-            form_dialog(ctx, "entry_editor", title, 740.0, palette, |ui| {
+        // cancel buttons leave the editor, after a question when the draft changed.
+        let ((committed, cancelled), closed) = form_dialog(
+            ctx,
+            "entry_editor",
+            (title, t.ed_close),
+            740.0,
+            palette,
+            |ui| {
                 let attributes = format!(
                     "{} ({})",
                     t.ed_tab_attributes,
@@ -304,10 +349,29 @@ impl EntryEditorModal {
                 let (save, cancel) = dialog_buttons(ui, save, true, palette, t);
                 let committed = if save { self.commit(t) } else { None };
                 (committed, cancel)
-            });
+            },
+        );
 
-        if committed.is_some() || cancelled || closed {
+        if committed.is_some() || ((cancelled || closed) && !self.keep_unsaved_draft()) {
             self.close();
+        }
+        if self.confirm_discard {
+            let name = match self.draft.title.trim() {
+                "" => title,
+                name => name,
+            };
+            match confirm_dialog(
+                ctx,
+                "discard_draft",
+                t.ed_discard_title,
+                &fill(t.ed_discard_body, &[&name]),
+                [t.ed_keep_editing, t.ed_discard],
+                palette,
+            ) {
+                DialogResult::Open => {}
+                DialogResult::Cancelled => self.confirm_discard = false,
+                DialogResult::Confirmed => self.close(),
+            }
         }
         committed
     }
@@ -317,6 +381,10 @@ impl EntryEditorModal {
         zeroize::Zeroize::zeroize(&mut self.password_plain);
         zeroize::Zeroize::zeroize(&mut self.otp_raw);
         zeroize::Zeroize::zeroize(&mut self.new_attr_val);
+        self.new_attr_key.clear();
+        self.new_attr_protected = true;
+        self.opened = None;
+        self.confirm_discard = false;
         self.draft = Entry::new("");
         self.template = None;
         self.revealed.clear();
@@ -632,7 +700,9 @@ impl EntryEditorModal {
                     .desired_width(150.0),
             );
             ui.add(
+                // Hidden while it is typed, like the protected values above.
                 egui::TextEdit::singleline(&mut self.new_attr_val)
+                    .password(self.new_attr_protected)
                     .hint_text(t.ed_attr_value_hint)
                     .desired_width(220.0),
             );

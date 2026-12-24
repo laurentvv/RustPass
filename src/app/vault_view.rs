@@ -17,9 +17,10 @@ use crate::ui::palette::PaletteAction;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
 use crate::ui::vectors::{Icon, draw_icon, keepass_icon};
 use crate::ui::widgets::{
-    EntryRow, TreeRow, accent_button, card, card_divider, countdown_ring, dialog_buttons,
-    entry_row, field_label, field_row, icon_button, icon_button_colored, modal_dialog, nav_row,
-    paint_gradient, primary_button, secondary_button, section_header, semibold_text, tree_row,
+    DialogResult, EntryRow, TreeRow, accent_button, card, card_divider, confirm_dialog,
+    countdown_ring, dialog_buttons, entry_row, field_label, field_row, icon_button,
+    icon_button_colored, modal_dialog, nav_row, paint_gradient, primary_button, section_header,
+    semibold_text, tree_row,
 };
 use eframe::egui::{self, Align, Layout, RichText, Sense, UiBuilder, vec2};
 use std::collections::{BTreeMap, HashSet};
@@ -163,9 +164,14 @@ impl RustPassApp {
             VaultDbAction::RestoreEntry(id) => db
                 .restore_entry_from_recycle_bin(id)
                 .map(|()| t.st_restored.to_string()),
-            VaultDbAction::DeleteEntryPermanent(id) => db
-                .delete_entry_by_uuid(id, true)
-                .map(|()| t.st_deleted.to_string()),
+            VaultDbAction::DeleteEntryPermanent(id) => {
+                db.delete_entry_by_uuid(id, true).map(|()| {
+                    if sess.selected_entry == Some(id) {
+                        sess.select_entry(None, false);
+                    }
+                    t.st_deleted.to_string()
+                })
+            }
             VaultDbAction::RestoreAllTrash => {
                 let bin_id = db.meta.recycle_bin_uuid;
                 let ids: Vec<Uuid> = db
@@ -368,9 +374,10 @@ impl RustPassApp {
         }
     }
 
-    /// Whether a group dialog currently owns the keyboard.
+    /// Whether a group or deletion dialog currently owns the keyboard.
     pub(super) fn group_dialog_open(&self) -> bool {
         self.pending_empty_trash
+            || self.pending_entry_delete.is_some()
             || self.pending_group_delete.is_some()
             || self.pending_group_rename.is_some()
             || self
@@ -435,7 +442,14 @@ impl RustPassApp {
 
         if let Some(id) = self.pending_group_delete {
             let title = format!("{} “{}”", t.grp_delete, group_name(self, id));
-            match confirm_dialog(ctx, &title, t.grp_delete_confirm, t.grp_delete, &palette, t) {
+            match confirm_dialog(
+                ctx,
+                "group_dialog",
+                &title,
+                t.grp_delete_confirm,
+                [t.cancel, t.grp_delete],
+                &palette,
+            ) {
                 DialogResult::Open => {}
                 DialogResult::Cancelled => self.pending_group_delete = None,
                 DialogResult::Confirmed => {
@@ -448,17 +462,45 @@ impl RustPassApp {
         if self.pending_empty_trash {
             match confirm_dialog(
                 ctx,
+                "group_dialog",
                 t.trash_empty,
                 t.trash_empty_confirm,
-                t.trash_empty,
+                [t.cancel, t.trash_empty],
                 &palette,
-                t,
             ) {
                 DialogResult::Open => {}
                 DialogResult::Cancelled => self.pending_empty_trash = false,
                 DialogResult::Confirmed => {
                     self.pending_empty_trash = false;
                     deferred.db = Some(VaultDbAction::EmptyTrash);
+                }
+            }
+        }
+
+        if let Some(id) = self.pending_entry_delete {
+            let title = self
+                .active_session()
+                .and_then(|s| s.db.as_ref())
+                .and_then(|db| db.root.find_entry_by_uuid(id))
+                .map(|e| e.title.clone());
+            // Another tab came in front meanwhile: the question no longer makes sense.
+            let Some(title) = title else {
+                self.pending_entry_delete = None;
+                return;
+            };
+            match confirm_dialog(
+                ctx,
+                "entry_delete",
+                t.ins_delete_perm,
+                &fill(t.ins_delete_perm_confirm, &[&title]),
+                [t.cancel, t.ins_delete_perm],
+                &palette,
+            ) {
+                DialogResult::Open => {}
+                DialogResult::Cancelled => self.pending_entry_delete = None,
+                DialogResult::Confirmed => {
+                    self.pending_entry_delete = None;
+                    deferred.db = Some(VaultDbAction::DeleteEntryPermanent(id));
                 }
             }
         }
@@ -484,6 +526,7 @@ impl RustPassApp {
         };
         let search_ctx = SearchContext::from_database(&db);
         let rows = visible_rows(sess, &db, &search_ctx);
+        let selection_moved = sync_selection(sess, &rows, reveal_default);
 
         ui.add_space(16.0);
         let in_trash = !db.meta.recycle_bin_uuid.is_nil()
@@ -542,63 +585,66 @@ impl RustPassApp {
         }
 
         ui.spacing_mut().item_spacing.y = 3.0;
-        egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt("entry_rows")
-            .auto_shrink([false, false])
-            .show_rows(ui, row_height, rows.len(), |ui, range| {
-                for (group, entry) in &rows[range] {
-                    let group_name = group.rsplit('/').next().unwrap_or(group);
-                    let hide_group = group_name.is_empty()
-                        || matches!(sess.sidebar_filter, SidebarFilter::Group(_));
-                    let subtitle = match (hide_group, entry.username.is_empty()) {
-                        (true, false) => entry.username.clone(),
-                        (false, false) => format!("{group_name} · {}", entry.username),
-                        (_, true) => group_name.to_string(),
-                    };
-                    let warning = if entry.times.is_expired() {
-                        Some(t.warn_expired)
-                    } else if reused_query().matches(group, entry, &search_ctx) {
-                        Some(t.warn_reused)
-                    } else if weak_query().matches(group, entry, &search_ctx) {
-                        Some(t.warn_weak)
-                    } else {
-                        None
-                    };
-                    let icon = if sess.sidebar_filter == SidebarFilter::NotesOnly {
-                        Icon::Note
-                    } else {
-                        entry_icon(entry)
-                    };
-                    let response = ui
-                        .push_id(entry.uuid, |ui| {
-                            entry_row(
-                                ui,
-                                &EntryRow {
-                                    icon,
-                                    title: &entry.title,
-                                    subtitle: &subtitle,
-                                    selected: sess.selected_entry == Some(entry.uuid),
-                                    warning,
-                                },
-                                row_height,
-                                &palette,
-                            )
-                        })
-                        .inner;
-                    // egui pairs any two quick clicks: a click elsewhere followed by one here
-                    // must select the entry, not open it.
-                    let was_selected = sess.selected_entry == Some(entry.uuid);
-                    if response.clicked() || response.secondary_clicked() {
-                        sess.select_entry(Some(entry.uuid), reveal_default);
-                    }
-                    if response.double_clicked() && was_selected {
-                        deferred.action = Some(PaletteAction::EditEntry);
-                    }
-                    response.context_menu(|ui| {
-                        entry_menu(ui, &db, entry, t, deferred);
-                    });
+            .auto_shrink([false, false]);
+        if selection_moved {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show_rows(ui, row_height, rows.len(), |ui, range| {
+            for (group, entry) in &rows[range] {
+                let group_name = group.rsplit('/').next().unwrap_or(group);
+                let hide_group =
+                    group_name.is_empty() || matches!(sess.sidebar_filter, SidebarFilter::Group(_));
+                let subtitle = match (hide_group, entry.username.is_empty()) {
+                    (true, false) => entry.username.clone(),
+                    (false, false) => format!("{group_name} · {}", entry.username),
+                    (_, true) => group_name.to_string(),
+                };
+                let warning = if entry.times.is_expired() {
+                    Some(t.warn_expired)
+                } else if reused_query().matches(group, entry, &search_ctx) {
+                    Some(t.warn_reused)
+                } else if weak_query().matches(group, entry, &search_ctx) {
+                    Some(t.warn_weak)
+                } else {
+                    None
+                };
+                let icon = if sess.sidebar_filter == SidebarFilter::NotesOnly {
+                    Icon::Note
+                } else {
+                    entry_icon(entry)
+                };
+                let response = ui
+                    .push_id(entry.uuid, |ui| {
+                        entry_row(
+                            ui,
+                            &EntryRow {
+                                icon,
+                                title: &entry.title,
+                                subtitle: &subtitle,
+                                selected: sess.selected_entry == Some(entry.uuid),
+                                warning,
+                            },
+                            row_height,
+                            &palette,
+                        )
+                    })
+                    .inner;
+                // egui pairs any two quick clicks: a click elsewhere followed by one here
+                // must select the entry, not open it.
+                let was_selected = sess.selected_entry == Some(entry.uuid);
+                if response.clicked() || response.secondary_clicked() {
+                    sess.select_entry(Some(entry.uuid), reveal_default);
                 }
-            });
+                if response.double_clicked() && was_selected {
+                    deferred.action = Some(PaletteAction::EditEntry);
+                }
+                response.context_menu(|ui| {
+                    entry_menu(ui, &db, entry, t, deferred);
+                });
+            }
+        });
         drop(rows);
         sess.db = Some(db);
     }
@@ -791,7 +837,8 @@ impl DetailView<'_> {
                     .button(RichText::new(t.ins_delete_perm).color(palette.danger))
                     .clicked()
                 {
-                    self.deferred.db = Some(VaultDbAction::DeleteEntryPermanent(id));
+                    // Asks first, because the entry is already in the trash.
+                    self.deferred.action = Some(PaletteAction::DeleteEntry);
                 }
             });
             return;
@@ -1150,12 +1197,6 @@ enum GroupRequest {
     EmptyTrash,
 }
 
-enum DialogResult {
-    Open,
-    Cancelled,
-    Confirmed,
-}
-
 /// Shared raised-panel background with the subtle Relay diagonal gradient.
 fn paint_panel(ui: &egui::Ui, palette: &VaultPalette) {
     let light = if palette.dark {
@@ -1353,6 +1394,35 @@ fn visible_rows<'a>(
         rows.reverse();
     }
     rows
+}
+
+/// Keeps the detail pane and the shortcuts on an entry the list shows: a new filter or search that
+/// hides the selected entry moves to the first match. Returns whether it did.
+fn sync_selection(sess: &mut VaultSession, rows: &[(String, &Entry)], reveal: bool) -> bool {
+    let view = Some((sess.sidebar_filter.clone(), sess.search_query.clone()));
+    let new_view = sess.synced_view != view;
+    sess.synced_view = view;
+    let selected = sess.selected_entry;
+    if selected.is_some_and(|id| rows.iter().any(|(_, e)| e.uuid == id)) {
+        return false;
+    }
+    // Without a new filter the entry was deleted, moved or edited out of the list: selecting a
+    // neighbour would put the next `Delete` on an entry nobody chose.
+    let first = rows.first().filter(|_| new_view).map(|(_, e)| e.uuid);
+    sess.select_entry(first, reveal);
+    first.is_some()
+}
+
+/// Drops the filter and the search when they would hide the entry that was just created.
+pub(super) fn show_in_list(sess: &mut VaultSession, id: Uuid) {
+    let Some(ref db) = sess.db else {
+        return;
+    };
+    let rows = visible_rows(sess, db, &SearchContext::from_database(db));
+    if !rows.iter().any(|(_, e)| e.uuid == id) {
+        sess.sidebar_filter = SidebarFilter::AllEntries;
+        sess.search_query.clear();
+    }
 }
 
 fn render_sort_menu(ui: &mut egui::Ui, sess: &mut VaultSession, t: &Texts) {
@@ -1562,34 +1632,6 @@ fn name_dialog(
     }
 }
 
-fn confirm_dialog(
-    ctx: &egui::Context,
-    title: &str,
-    body: &str,
-    confirm: &str,
-    palette: &VaultPalette,
-    t: &Texts,
-) -> DialogResult {
-    let (result, dismissed) = modal_dialog(ctx, "group_dialog", title, 340.0, palette, |ui| {
-        ui.label(RichText::new(body).color(palette.text_muted));
-        ui.add_space(14.0);
-        let button =
-            secondary_button(confirm, palette).stroke(egui::Stroke::new(1.0, palette.danger));
-        let (ok, cancel) = dialog_buttons(ui, button, true, palette, t);
-        if ok {
-            DialogResult::Confirmed
-        } else if cancel {
-            DialogResult::Cancelled
-        } else {
-            DialogResult::Open
-        }
-    });
-    match result {
-        DialogResult::Open if dismissed => DialogResult::Cancelled,
-        other => other,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1743,6 +1785,86 @@ mod tests {
         assert_eq!(sess.sidebar_filter, SidebarFilter::AllEntries);
         assert!(!sess.dirty, "browsing tags must not mark the vault dirty");
     }
+
+    #[test]
+    fn a_filter_that_hides_the_selected_entry_moves_the_selection() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        render(&ctx, &mut app);
+        let id_of = |app: &RustPassApp, title: &str| {
+            let db = app.active_session().unwrap().db.as_ref().unwrap();
+            let entries = db.all_entries(true);
+            let found = entries.iter().find(|(_, e)| e.title == title);
+            found.map(|(_, e)| e.uuid).expect("entry")
+        };
+        let search = |app: &mut RustPassApp, text: &str| {
+            app.active_session_mut().unwrap().search_query = text.to_string();
+            render(&ctx, app);
+            app.active_session().unwrap().selected_entry
+        };
+        let (one, two) = (id_of(&app, "One"), id_of(&app, "Two"));
+        let sess = app.active_session_mut().unwrap();
+        sess.selected_entry = Some(one);
+        sess.reveal_inspector_pw = true;
+
+        assert_eq!(search(&mut app, "one"), Some(one), "still listed: kept");
+        assert!(app.active_session().unwrap().reveal_inspector_pw);
+        let selected = search(&mut app, "two");
+        let sess = app.active_session().unwrap();
+        let db = sess.db.as_ref().unwrap();
+        let rows = visible_rows(sess, db, &SearchContext::from_database(db));
+        assert!(rows.iter().any(|(_, e)| e.uuid == two) && rows.iter().all(|(_, e)| e.uuid != one));
+        assert_eq!(selected, Some(rows[0].1.uuid));
+        assert!(!app.active_session().unwrap().reveal_inspector_pw);
+
+        // Nothing listed: copy, edit and delete have no target.
+        assert_eq!(search(&mut app, "no such entry"), None);
+        app.trigger_action(PaletteAction::EditEntry);
+        app.trigger_action(PaletteAction::DeleteEntry);
+        assert!(!app.entry_editor.open && app.pending_entry_delete.is_none());
+        assert!(search(&mut app, "").is_some());
+
+        // The same holds for the sidebar.
+        let sess = app.active_session_mut().unwrap();
+        sess.selected_entry = Some(two);
+        sess.sidebar_filter = SidebarFilter::Tag("Rack".to_string());
+        render(&ctx, &mut app);
+        let sess = app.active_session().unwrap();
+        assert_eq!(sess.selected_entry, Some(one));
+        assert!(!sess.dirty, "browsing must not mark the vault dirty");
+    }
+
+    #[test]
+    fn an_entry_leaving_the_list_does_not_select_its_neighbour() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        let sess = app.active_session_mut().unwrap();
+        let bin = sess.db.as_ref().unwrap().meta.recycle_bin_uuid;
+        sess.sidebar_filter = SidebarFilter::Group(bin);
+        render(&ctx, &mut app);
+        let trashed = app.active_session().unwrap().selected_entry;
+        app.apply_db_action(VaultDbAction::RestoreEntry(trashed.expect("in the trash")));
+        render(&ctx, &mut app);
+        assert_eq!(app.active_session().unwrap().selected_entry, None);
+    }
+
+    #[test]
+    fn a_new_entry_is_listed_even_when_the_search_would_hide_it() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        let sess = app.active_session_mut().unwrap();
+        sess.search_query = "two".to_string();
+        let entry = Entry::new("Fresh");
+        let id = entry.uuid;
+        sess.db.as_mut().unwrap().root.entries.push(entry);
+        sess.selected_entry = Some(id);
+        show_in_list(sess, id);
+        render(&ctx, &mut app);
+        let sess = app.active_session().unwrap();
+        assert_eq!(sess.selected_entry, Some(id));
+        assert!(titles(sess).contains(&"Fresh".to_string()));
+    }
+
     /// Presses and releases the pointer at `pos`, `time` seconds after the start.
     fn click(ctx: &egui::Context, app: &mut RustPassApp, pos: egui::Pos2, time: f64) {
         for (step, pressed) in [None, Some(true), Some(false)].into_iter().enumerate() {

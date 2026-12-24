@@ -103,6 +103,8 @@ pub struct VaultSession {
     /// UI-only toggle to collapse the left group tree sidebar for wider entry/inspector view.
     pub sidebar_collapsed: bool,
     pub selected_entry: Option<Uuid>,
+    /// Filter and search text the selection was last checked against.
+    synced_view: Option<(SidebarFilter, String)>,
     pub search_query: String,
     pub sort_col: SortColumn,
     pub sort_asc: bool,
@@ -137,6 +139,7 @@ impl VaultSession {
             tags_expanded: false,
             sidebar_collapsed: false,
             selected_entry: first_entry,
+            synced_view: None,
             search_query: String::new(),
             sort_col: SortColumn::Title,
             sort_asc: true,
@@ -324,6 +327,8 @@ pub struct RustPassApp {
     pending_group_rename: Option<uuid::Uuid>,
     pending_group_delete: Option<uuid::Uuid>,
     pending_empty_trash: bool,
+    /// Entry whose permanent deletion waits for a confirmation.
+    pending_entry_delete: Option<Uuid>,
     bg_op: Option<BackgroundVaultOp>,
 }
 
@@ -384,6 +389,7 @@ impl RustPassApp {
             pending_group_rename: None,
             pending_group_delete: None,
             pending_empty_trash: false,
+            pending_entry_delete: None,
             bg_op: None,
         };
 
@@ -502,6 +508,7 @@ impl RustPassApp {
             pending_group_rename: None,
             pending_group_delete: None,
             pending_empty_trash: false,
+            pending_entry_delete: None,
             bg_op: None,
         };
 
@@ -915,6 +922,9 @@ impl RustPassApp {
     /// The window's own close button (or Alt+F4) follows the same path as the Quit command.
     /// Returns `true` when the window has to stay open for now.
     fn intercept_window_close(&mut self) -> bool {
+        if self.entry_editor.keep_unsaved_draft() {
+            return true;
+        }
         if !self.close_viewport_requested {
             self.request_close(PendingClose::Quit);
         }
@@ -1109,6 +1119,7 @@ impl RustPassApp {
             && !self.show_shortcuts
             && !self.show_about
             && !self.show_appearance
+            && !self.group_dialog_open()
             && ctx.input(|i| i.key_pressed(Key::Escape))
             && let Some(sess) = self.active_session_mut()
             && !sess.search_query.is_empty()
@@ -1244,6 +1255,7 @@ impl RustPassApp {
                     tags_expanded: false,
                     sidebar_collapsed: false,
                     selected_entry: None,
+                    synced_view: None,
                     search_query: String::new(),
                     sort_col: SortColumn::Title,
                     sort_asc: true,
@@ -1310,6 +1322,7 @@ impl RustPassApp {
                         group.entries.push(cloned);
                     }
                     sess.selected_entry = Some(new_id);
+                    vault_view::show_in_list(sess, new_id);
                     sess.dirty = true;
                     self.status_message = t.st_cloned.to_string();
                 }
@@ -1318,11 +1331,14 @@ impl RustPassApp {
                 if let Some(sess) = self.active_session_mut()
                     && let Some(ref mut db) = sess.db
                     && let Some(sel) = sess.selected_entry
-                    && db.delete_entry_by_uuid(sel, false).is_ok()
                 {
-                    sess.selected_entry = None;
-                    sess.dirty = true;
-                    self.status_message = texts(self.settings.language).st_trashed.to_string();
+                    if !db.meta.recycle_bin_enabled || db.is_in_recycle_bin(sel) {
+                        self.pending_entry_delete = Some(sel);
+                    } else if db.delete_entry_by_uuid(sel, false).is_ok() {
+                        sess.select_entry(None, false);
+                        sess.dirty = true;
+                        self.status_message = texts(self.settings.language).st_trashed.to_string();
+                    }
                 }
             }
             PaletteAction::CopyUsername => {
@@ -1676,12 +1692,16 @@ impl RustPassApp {
             &self.settings.password_generator,
         ) {
             let mut should_autosave = false;
+            let created = saved.is_new.then_some(saved.entry.uuid);
             if let Some(sess) = self.sessions.get_mut(self.active_tab)
                 && let Some(ref mut db) = sess.db
                 && apply_saved_entry(db, saved, &mut sess.selected_entry)
             {
                 sess.dirty = true;
                 sess.inspector_qr_cache = None;
+                if let Some(id) = created {
+                    vault_view::show_in_list(sess, id);
+                }
                 should_autosave = self.settings.auto_save_on_change && sess.path.is_some();
             }
             if should_autosave {
@@ -3174,7 +3194,10 @@ mod tests {
         press_delete(&mut app);
         assert_eq!(app.active_session().unwrap().selected_entry, selected);
 
+        // One frame without the dialog, which gives the keyboard back.
         app.pending_empty_trash = false;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
+        output.textures_delta.clear();
         press_delete(&mut app);
         assert_eq!(app.active_session().unwrap().selected_entry, None);
     }
@@ -3203,45 +3226,68 @@ mod tests {
         assert_eq!(app.welcome_pw, "one");
     }
 
-    #[test]
-    fn test_gui_entry_editor_leaves_by_its_close_button_only() {
-        let ctx = egui::Context::default();
-        ctx.enable_accesskit();
-        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
-        app.entry_editor
-            .open_new(Uuid::nil(), "", &AppSettings::default().password_generator);
-        let frame = |app: &mut RustPassApp, events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                events,
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |ui| app.render_frame(ui));
-            output.textures_delta.clear();
-            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-            nodes.into_iter().find_map(|(_, node)| {
-                let bounds = node.bounds().filter(|_| node.label() == Some("Esc"))?;
-                let (x, y) = (bounds.x0 + bounds.x1, bounds.y0 + bounds.y1);
-                Some(egui::pos2(x as f32 / 2.0, y as f32 / 2.0))
-            })
+    /// Renders one frame like the real window and returns the center of every named button.
+    fn frame_with_labels(
+        ctx: &egui::Context,
+        app: &mut RustPassApp,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 800.0),
+            )),
+            events,
+            ..Default::default()
         };
-        frame(&mut app, Vec::new());
-        frame(
-            &mut app,
-            vec![egui::Event::Key {
-                key: Key::Escape,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: Modifiers::NONE,
-            }],
-        );
-        assert!(app.entry_editor.open, "Escape must not discard the draft");
-        // The dialog moves while its size settles: read the button position afterwards.
+        let mut output = ctx.run_ui(input, |ui| {
+            app.handle_shortcuts(ui.ctx());
+            app.render_frame(ui);
+        });
+        output.textures_delta.clear();
+        let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+        let buttons = nodes
+            .into_iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Button);
+        let named = buttons.filter_map(|(_, node)| {
+            let (bounds, label) = (node.bounds()?, node.label()?.to_string());
+            let (x, y) = (bounds.x0 + bounds.x1, bounds.y0 + bounds.y1);
+            Some((label, egui::pos2(x as f32 / 2.0, y as f32 / 2.0)))
+        });
+        named.collect()
+    }
+
+    fn press_key(ctx: &egui::Context, app: &mut RustPassApp, key: Key) {
+        let event = |pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        // A dialog that just opened needs a few frames to settle and take the keyboard.
         for _ in 0..4 {
-            frame(&mut app, Vec::new());
+            frame_with_labels(ctx, app, Vec::new());
         }
-        let pos = frame(&mut app, Vec::new()).expect("close button");
-        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        frame_with_labels(ctx, app, vec![event(true)]);
+        frame_with_labels(ctx, app, vec![event(false)]);
+    }
+
+    /// Clicks the button named `label`; dialogs are centered, so theirs wins over one behind.
+    fn click_label(ctx: &egui::Context, app: &mut RustPassApp, label: &str) {
+        for _ in 0..4 {
+            frame_with_labels(ctx, app, Vec::new());
+        }
+        let labels = frame_with_labels(ctx, app, Vec::new());
+        let center = egui::pos2(640.0, 400.0);
+        let found = labels
+            .iter()
+            .filter(|(name, _)| name == label)
+            .min_by(|(_, a), (_, b)| a.distance(center).total_cmp(&b.distance(center)));
+        let pos = found
+            .unwrap_or_else(|| panic!("no control named {label}"))
+            .1;
+        frame_with_labels(ctx, app, vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
             let click = egui::Event::PointerButton {
                 pos,
@@ -3249,9 +3295,169 @@ mod tests {
                 pressed,
                 modifiers: Modifiers::NONE,
             };
-            frame(&mut app, vec![click]);
+            frame_with_labels(ctx, app, vec![click]);
         }
-        assert!(!app.entry_editor.open, "the close button leaves the editor");
+    }
+
+    fn accessible_showcase(ctx: &egui::Context) -> RustPassApp {
+        ctx.enable_accesskit();
+        let args = GuiCliArgs {
+            showcase: true,
+            ..Default::default()
+        };
+        let mut app = RustPassApp::new_for_test(ctx, args);
+        app.settings.language = Language::English;
+        app
+    }
+
+    #[test]
+    fn test_gui_untouched_editor_closes_without_a_question() {
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        let options = AppSettings::default().password_generator;
+        app.entry_editor.open_new(Uuid::nil(), "", &options);
+        press_key(&ctx, &mut app, Key::Escape);
+        assert!(app.entry_editor.open, "only the buttons leave the editor");
+        click_label(&ctx, &mut app, "Close");
+        assert!(!app.entry_editor.open);
+
+        // Looking at every tab of every entry is not a change either.
+        let db = app.active_session().unwrap().db.as_ref().unwrap();
+        let entries: Vec<_> = db
+            .all_entries(true)
+            .iter()
+            .map(|(_, e)| (*e).clone())
+            .collect();
+        for entry in entries {
+            app.entry_editor.open_edit(&entry);
+            for tab in ["One-time code", "Auto-Type", "General"] {
+                click_label(&ctx, &mut app, tab);
+            }
+            assert!(!app.entry_editor.keep_unsaved_draft(), "{}", entry.title);
+            click_label(&ctx, &mut app, "Cancel");
+            assert!(!app.entry_editor.open, "{}", entry.title);
+        }
+    }
+
+    #[test]
+    fn test_gui_changed_draft_is_discarded_only_after_a_question() {
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        app.trigger_action(PaletteAction::EditEntry);
+        app.entry_editor.draft.notes = "Typed for ten minutes".to_string();
+
+        for button in ["Cancel", "Close"] {
+            click_label(&ctx, &mut app, button);
+            assert!(app.entry_editor.open, "{button} must ask first");
+            // Escape, Enter and the first button all go back to the draft.
+            press_key(&ctx, &mut app, Key::Escape);
+            click_label(&ctx, &mut app, button);
+            press_key(&ctx, &mut app, Key::Enter);
+            click_label(&ctx, &mut app, button);
+            click_label(&ctx, &mut app, "Keep editing");
+            assert_eq!(app.entry_editor.draft.notes, "Typed for ten minutes");
+        }
+        // The question is gone, so the button of the editor is reachable again.
+        assert!(app.intercept_window_close(), "the window stays too");
+        assert!(!app.close_viewport_requested);
+        click_label(&ctx, &mut app, "Discard draft");
+        assert!(!app.entry_editor.open);
+        assert!(!app.active_session().unwrap().dirty);
+        assert!(!app.intercept_window_close());
+
+        // A field typed but not added yet counts too, and does not come back later.
+        app.trigger_action(PaletteAction::EditEntry);
+        app.entry_editor.new_attr_val = "not added yet".to_string();
+        click_label(&ctx, &mut app, "Cancel");
+        click_label(&ctx, &mut app, "Discard draft");
+        assert!(!app.entry_editor.open && app.entry_editor.new_attr_val.is_empty());
+    }
+
+    #[test]
+    fn test_gui_new_protected_field_is_masked_while_typed() {
+        fn texts_of(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(text) => out.push_str(text.galley.text()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts_of(s, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        app.trigger_action(PaletteAction::EditEntry);
+        app.entry_editor.active_tab = crate::ui::modals::EditorTab::Attributes;
+        app.entry_editor.new_attr_val = "dummy-new-secret".to_string();
+        let mut painted = |protected| {
+            app.entry_editor.new_attr_protected = protected;
+            let mut text = String::new();
+            for _ in 0..4 {
+                text.clear();
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
+                output.textures_delta.clear();
+                output
+                    .shapes
+                    .iter()
+                    .for_each(|s| texts_of(&s.shape, &mut text));
+            }
+            text
+        };
+        assert!(!painted(true).contains("dummy-new-secret"));
+        assert!(painted(false).contains("dummy-new-secret"));
+    }
+
+    #[test]
+    fn test_gui_permanent_deletion_always_asks() {
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        let first = app.active_session().unwrap().selected_entry.unwrap();
+        let exists = |app: &RustPassApp, id| {
+            let db = app.active_session().unwrap().db.as_ref().unwrap();
+            db.root.find_entry_by_uuid(id).is_some()
+        };
+
+        // Outside the trash, Delete still moves the entry there at once.
+        press_key(&ctx, &mut app, Key::Delete);
+        let sess = app.active_session_mut().unwrap();
+        assert!(sess.db.as_ref().unwrap().is_in_recycle_bin(first));
+        assert_eq!(sess.selected_entry, None);
+        let bin = sess.db.as_ref().unwrap().meta.recycle_bin_uuid;
+        sess.sidebar_filter = SidebarFilter::Group(bin);
+        frame_with_labels(&ctx, &mut app, Vec::new());
+        app.active_session_mut().unwrap().selected_entry = Some(first);
+
+        // In the trash, neither the key nor the button destroys it, whatever is pressed next.
+        press_key(&ctx, &mut app, Key::Delete);
+        assert_eq!(app.pending_entry_delete, Some(first));
+        for key in [Key::Delete, Key::Enter] {
+            press_key(&ctx, &mut app, key);
+            assert!(exists(&app, first));
+        }
+        assert_eq!(app.pending_entry_delete, None, "Enter answers Cancel");
+        click_label(&ctx, &mut app, "Delete Permanently");
+        assert_eq!(app.pending_entry_delete, Some(first));
+        press_key(&ctx, &mut app, Key::Escape);
+        assert!(exists(&app, first) && app.pending_entry_delete.is_none());
+        assert!(!ctx.egui_wants_keyboard_input());
+
+        press_key(&ctx, &mut app, Key::Delete);
+        click_label(&ctx, &mut app, "Delete Permanently");
+        assert!(!exists(&app, first));
+        assert_eq!(app.active_session().unwrap().selected_entry, None);
+        assert_eq!(app.status_message, "Entry permanently deleted");
+
+        // Without a recycle bin every deletion is permanent.
+        let sess = app.active_session_mut().unwrap();
+        sess.db.as_mut().unwrap().meta.recycle_bin_enabled = false;
+        sess.sidebar_filter = SidebarFilter::AllEntries;
+        frame_with_labels(&ctx, &mut app, Vec::new());
+        let next = app
+            .active_session()
+            .unwrap()
+            .selected_entry
+            .expect("first row");
+        press_key(&ctx, &mut app, Key::Delete);
+        assert_eq!(app.pending_entry_delete, Some(next));
+        assert!(exists(&app, next));
     }
 
     #[test]
