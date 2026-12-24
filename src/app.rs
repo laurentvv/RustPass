@@ -927,6 +927,20 @@ impl RustPassApp {
             self.focus_search_next = true;
             return;
         }
+        if !self.cmd_palette.open
+            && !self.entry_editor.open
+            && !self.generator_modal.open
+            && !self.audit_modal.open
+            && !self.db_settings_modal.open
+            && !self.show_shortcuts
+            && !self.show_about
+            && ctx.input(|i| i.key_pressed(Key::Escape))
+            && let Some(sess) = self.active_session_mut()
+            && !sess.search_query.is_empty()
+        {
+            sess.search_query.clear();
+            return;
+        }
         if consume(ctx, ctrl, Key::L) {
             // Lock any session (unsaved ones are saved first when they have a path;
             // a failed save keeps the vault open instead of losing the edits).
@@ -1843,11 +1857,25 @@ impl RustPassApp {
                                 {
                                     sess.search_query.clear();
                                 }
+                                let hint = match (sess.sidebar_filter, sess.db.as_ref()) {
+                                    (SidebarFilter::Group(gid), Some(db)) => db
+                                        .root
+                                        .find_group_by_uuid(gid)
+                                        .map(|g| crate::i18n::fill(t.search_in_scope, &[&g.name]))
+                                        .unwrap_or_else(|| t.search_placeholder.to_string()),
+                                    _ => t.search_placeholder.to_string(),
+                                };
                                 let search_resp = ui.add(
                                     egui::TextEdit::singleline(&mut sess.search_query)
                                         .desired_width(270.0)
-                                        .hint_text(t.search_placeholder),
+                                        .hint_text(hint),
                                 );
+                                if search_resp.has_focus()
+                                    && ui.input(|i| i.key_pressed(Key::Escape))
+                                {
+                                    sess.search_query.clear();
+                                    search_resp.surrender_focus();
+                                }
                                 if self.focus_search_next {
                                     search_resp.request_focus();
                                     self.focus_search_next = false;
