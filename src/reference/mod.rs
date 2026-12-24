@@ -221,10 +221,14 @@ pub fn parse_reference(raw: &str) -> Result<Reference, ParseError> {
         FieldSelector::Custom(field_seg)
     };
 
-    let entry = if segs.len() == 2 && segs[0] == "uuid" {
-        let u =
-            Uuid::parse_str(segs[1].trim_matches(['{', '}'])).map_err(|_| ParseError::Malformed)?;
-        EntryLocator::Uuid(u)
+    // `uuid/<uuid>` selects by identifier. Anything else after `uuid` is an ordinary path, so a
+    // top-level group that happens to be named `uuid` stays addressable.
+    let uuid = match segs.as_slice() {
+        [prefix, id] if prefix == "uuid" => Uuid::parse_str(id.trim_matches(['{', '}'])).ok(),
+        _ => None,
+    };
+    let entry = if let Some(uuid) = uuid {
+        EntryLocator::Uuid(uuid)
     } else {
         let title = segs.pop().ok_or(ParseError::Malformed)?;
         EntryLocator::Path {
@@ -278,7 +282,9 @@ impl CheckStatus {
 }
 
 fn is_recycle_bin(db: &Database, group: &Group) -> bool {
-    !db.meta.recycle_bin_uuid.is_nil() && group.uuid == db.meta.recycle_bin_uuid
+    db.meta.recycle_bin_enabled
+        && !db.meta.recycle_bin_uuid.is_nil()
+        && group.uuid == db.meta.recycle_bin_uuid
 }
 
 fn locate_entry<'a>(db: &'a Database, locator: &EntryLocator) -> Result<&'a Entry, CheckStatus> {
@@ -401,6 +407,9 @@ pub enum EnvFileError {
         /// 1-based line.
         line: usize,
     },
+    /// No assignment at all: checking nothing must not look like success.
+    #[error("no variables defined")]
+    Empty,
     /// Unexpected non-comment text after a closing quote.
     #[error("line {line}: unexpected text after closing quote")]
     TrailingCharacters {
@@ -475,6 +484,9 @@ pub fn parse_env_file(text: &str) -> Result<Vec<EnvBinding>, EnvFileError> {
             name: name.to_string(),
             value,
         });
+    }
+    if out.is_empty() {
+        return Err(EnvFileError::Empty);
     }
     Ok(out)
 }
@@ -551,13 +563,13 @@ pub fn suggest_env_name(entry_title: &str, field: &FieldSelector) -> String {
     }
 }
 
-/// `true` when a custom field key can be addressed by a reference: keys that collide
-/// (case-insensitively) with a standard field, `notes` or `otp` cannot.
+/// `true` when a reference ending in `key` selects the custom field of that exact name, as opposed
+/// to a standard field (`password`, `Password`…) or the unsupported `notes` and `otp`.
 #[must_use]
 pub fn custom_key_is_addressable(key: &str) -> bool {
-    !["title", "username", "password", "url", "notes", "otp"]
-        .iter()
-        .any(|reserved| key.eq_ignore_ascii_case(reserved))
+    StandardField::from_segment(key).is_none()
+        && !key.eq_ignore_ascii_case("notes")
+        && !key.eq_ignore_ascii_case("otp")
 }
 
 #[cfg(test)]
@@ -639,8 +651,11 @@ mod tests {
             Err(ParseError::Malformed)
         );
         assert_eq!(
-            parse_reference("rp://uuid/nope/password"),
-            Err(ParseError::Malformed)
+            parse_reference("rp://uuid/nope/password").unwrap().entry,
+            EntryLocator::Path {
+                groups: vec!["uuid".into()],
+                title: "nope".into()
+            }
         );
         assert_eq!(
             parse_reference("rp://A/notes"),
@@ -787,6 +802,20 @@ mod tests {
             parse_env_file("A=\"rp://G/E/url\" extra"),
             Err(EnvFileError::TrailingCharacters { line: 1 })
         );
+        assert_eq!(parse_env_file(""), Err(EnvFileError::Empty));
+        assert_eq!(parse_env_file("# only\n\n"), Err(EnvFileError::Empty));
+    }
+
+    #[test]
+    fn disabled_recycle_bin_does_not_flag_its_former_group() {
+        let (mut db, _) = fixture();
+        let group = db.root.children.iter().find(|g| g.name == "Monitoring");
+        db.meta.recycle_bin_uuid = group.unwrap().uuid;
+        let path = "rp://Monitoring/Grafana/url";
+        db.meta.recycle_bin_enabled = true;
+        assert_eq!(check_reference(&db, path), CheckStatus::InRecycleBin);
+        db.meta.recycle_bin_enabled = false;
+        assert_eq!(check_reference(&db, path), CheckStatus::Ok);
     }
 
     #[test]
@@ -826,7 +855,10 @@ mod tests {
             "RP_1PASSWORD_URL"
         );
         assert!(custom_key_is_addressable("API_TOKEN"));
-        assert!(!custom_key_is_addressable("PASSWORD"));
+        // Same rule as `check`, which resolves this exact key to the custom field.
+        assert!(custom_key_is_addressable("PASSWORD"));
+        assert!(!custom_key_is_addressable("password"));
+        assert!(!custom_key_is_addressable("Password"));
         assert!(!custom_key_is_addressable("Notes"));
     }
 }

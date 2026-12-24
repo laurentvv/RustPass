@@ -78,7 +78,7 @@
 | Binary | Role | Description |
 | :--- | :--- | :--- |
 | **`rustpass.exe`** | Desktop GUI | GPU-accelerated desktop password manager with multi-vault tabs, command palette (`Ctrl+Shift+P`), and live TOTP clock. |
-| **`rustpass-cli.exe`** | Automation CLI | Full-featured 25-subcommand CLI for scripting, headless servers, and terminal workflows. |
+| **`rustpass-cli.exe`** | Automation CLI | Full-featured 27-subcommand CLI for scripting, headless servers, and terminal workflows. |
 | **`rustpass-proxy.exe`** | Browser Proxy | High-throughput `u32 LE` JSON stdio Native Messaging host for browser auto-fill integration. |
 
 ---
@@ -185,7 +185,7 @@ Release binaries will be generated in `target/release/`:
 
 ## CLI Cheatsheet (`rustpass-cli`)
 
-`rustpass-cli` provides the 25 `keepassxc-cli` subcommands plus RustPass extras (`otp-import`, `check`) for automated vault operations:
+`rustpass-cli` provides 27 subcommands (the 25 `keepassxc-cli` ones plus `otp-import` and `check`) for automated vault operations:
 
 ```powershell
 # 1. Create a new KDBX v4.1 vault with Argon2id and a generated XML v2.0 keyfile
@@ -223,7 +223,8 @@ rustpass-cli import -f csv backup.csv imported.kdbx
 `rustpass-cli check` validates a project's environment variables against KDBX fields **without
 printing any value, writing a plaintext `.env` or modifying the database**. Keep a local,
 git-ignored `.env.rp` file of references (data only: no shell evaluation, interpolation or
-command substitution; duplicate names are rejected before unlocking):
+command substitution; duplicate names and files without any variable are rejected before
+unlocking):
 
 ```dotenv
 GRAFANA_URL=rp://Monitoring/Grafana/url
@@ -244,6 +245,7 @@ $ rustpass-cli check --json vault.kdbx     # {"version":1,"ok":false,"results":[
   each segment percent-encoded (`%20` space, `%2F` literal `/`). Duplicate group or entry names
   give `AMBIGUOUS_ENTRY`, never the first match.
 - **UUID form** `rp://uuid/<entry-uuid>/field`: survives entry moves and renames.
+  Anything other than a UUID after `uuid/` is read as a path.
 - **Fields**: `title`, `username`, `password`, `url` (or `Title`, `UserName`, `Password`, `URL`);
   anything else is a custom field matched by its exact key. A standard alias that collides with
   a custom field gives `AMBIGUOUS_FIELD`. `notes` and `otp` are `UNSUPPORTED_FIELD`.
@@ -292,7 +294,7 @@ RustPass/
 │   ├── app.rs               # egui/eframe 0.37 desktop application loop
 │   ├── audit.rs             # Security health audit scanner
 │   ├── autotype.rs          # Unicode Auto-Type sequence parser
-│   ├── cli.rs               # 25-subcommand CLI router & argument parsing
+│   ├── cli.rs               # 27-subcommand CLI router & argument parsing
 │   ├── crypto/              # Argon2id, AES, ChaCha20, and XML v2.0 KeyFiles
 │   ├── generator.rs         # CSPRNG & EFF Diceware passphrase generators
 │   ├── io.rs                # CSV & XML import/export engines

@@ -2560,6 +2560,10 @@ impl RustPassApp {
                             };
                             let mut fields: Vec<(String, FieldSelector)> = vec![
                                 (
+                                    "Title".to_string(),
+                                    FieldSelector::Standard(StandardField::Title),
+                                ),
+                                (
                                     "UserName".to_string(),
                                     FieldSelector::Standard(StandardField::UserName),
                                 ),
