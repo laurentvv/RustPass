@@ -15,6 +15,7 @@ use rustpass::reference::profile::{
     self, ApprovedBinding, Profile, ProfileStore, ProjectStatus, plain_path,
 };
 use rustpass::reference::{self, CheckStatus};
+use rustpass::runner;
 use rustpass::search::search_database;
 use rustpass::session::{self, Refusal, Session};
 use rustpass::timestamp::Timestamp;
@@ -41,8 +42,35 @@ pub(crate) fn main() -> ExitCode {
 }
 
 fn cli_main() -> ExitCode {
-    let args = CliRoot::parse();
-    match run(args.command) {
+    let command = match CliRoot::parse().command {
+        CliCommand::Run {
+            open,
+            env_file,
+            manifest,
+            profile,
+            profile_store,
+            no_masking,
+            command,
+        } => {
+            let options = RunOptions {
+                open,
+                env_file,
+                manifest,
+                profile,
+                store: profile_store,
+                mask: !no_masking,
+                command,
+            };
+            let code = run_program(options).unwrap_or_else(|(code, message)| {
+                eprintln!("Error: {message}");
+                code
+            });
+            // Windows exit codes do not fit in `ExitCode`. No secret is left in memory here.
+            std::process::exit(code);
+        }
+        command => command,
+    };
+    match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("Error: {err}");
@@ -55,6 +83,8 @@ fn cli_main() -> ExitCode {
 /// consume consecutive lines cleanly without losing buffered bytes.
 struct PromptReader {
     is_tty: bool,
+    /// Whether a password was taken from a pipe, whose rest is then lost for other programs.
+    read_from_pipe: bool,
     reader: BufReader<Stdin>,
 }
 
@@ -64,6 +94,7 @@ impl PromptReader {
         let is_tty = stdin.is_terminal();
         Self {
             is_tty,
+            read_from_pipe: false,
             reader: BufReader::new(stdin),
         }
     }
@@ -77,6 +108,7 @@ impl PromptReader {
             let pw = rpassword::read_password().map_err(RustPassError::Io)?;
             Ok(Zeroizing::new(pw))
         } else {
+            self.read_from_pipe = true;
             let mut line = Zeroizing::new(String::new());
             let n = self.reader.read_line(&mut line)?;
             if n == 0 && line.is_empty() {
@@ -347,6 +379,75 @@ fn print_status(status: &ProjectStatus, env_file: &Path) {
     }
 }
 
+/// Options of `rustpass-cli run`.
+struct RunOptions {
+    open: VaultOpenArgs,
+    env_file: PathBuf,
+    manifest: Option<PathBuf>,
+    profile: String,
+    store: Option<PathBuf>,
+    mask: bool,
+    command: Vec<std::ffi::OsString>,
+}
+
+/// Checks everything, then runs the program. The error holds the exit code to use.
+fn run_program(options: RunOptions) -> std::result::Result<i32, (i32, String)> {
+    let refused = |e: RustPassError| (runner::REFUSED, e.to_string());
+    let mut prompts = PromptReader::new();
+    let variables = approved_variables(&mut prompts, &options).map_err(refused)?;
+    let short: Vec<&str> = variables
+        .iter()
+        .filter(|v| v.protected && v.value.len() < runner::SHORTEST_MASKED)
+        .map(|v| v.name.as_str())
+        .collect();
+    if options.mask && !short.is_empty() {
+        eprintln!("Note: too short to be masked: {}", short.join(", "));
+    }
+    let launch = runner::Launch {
+        command: options.command,
+        mask: options.mask,
+        no_input: prompts.read_from_pipe,
+    };
+    drop(prompts);
+    runner::launch(&launch, variables)
+}
+
+/// Values for the program. The database is closed again when this returns.
+fn approved_variables(
+    prompts: &mut PromptReader,
+    options: &RunOptions,
+) -> Result<Vec<runner::Variable>> {
+    let manifest = options.manifest.as_deref().map(read_manifest).transpose()?;
+    let bindings = read_bindings(&options.env_file)?;
+    let problems = runner::refused_names(&bindings);
+    if !problems.is_empty() {
+        return Err(RustPassError::InvalidArgument(problems.join("\n  ")));
+    }
+    let profile = load_profile(options.store.clone(), &options.env_file, &options.profile)?;
+    let db = prompts.unlock_for_reading(&options.open, &profile.database)?;
+    ensure_approved_database(&profile, &db, &profile.database)?;
+    runner::environment(&db, &bindings, manifest.as_ref(), &profile).map_err(|results| {
+        let lines: Vec<String> = results
+            .iter()
+            .map(|r| format!("\n  {}  {}", r.name, r.status.code()))
+            .collect();
+        RustPassError::InvalidArgument(format!(
+            "variables not ready, nothing was started:{}",
+            lines.concat()
+        ))
+    })
+}
+
+fn read_manifest(path: &Path) -> Result<reference::manifest::ProjectManifest> {
+    reference::manifest::parse_manifest(&read_text(path)?)
+        .map_err(|e| RustPassError::InvalidArgument(format!("{}: {e}", path.display())))
+}
+
+fn read_bindings(path: &Path) -> Result<Vec<reference::EnvBinding>> {
+    reference::parse_env_file(&read_text(path)?)
+        .map_err(|e| RustPassError::InvalidArgument(format!("{}: {e}", path.display())))
+}
+
 /// Options of `rustpass-cli init`.
 struct InitOptions {
     open: VaultOpenArgs,
@@ -556,6 +657,9 @@ fn run(command: CliCommand) -> Result<()> {
     match command {
         CliCommand::Close => Ok(()),
 
+        // It needs its own exit codes, so `cli_main` handles it.
+        CliCommand::Run { .. } => unreachable!(),
+
         CliCommand::Read {
             open,
             profile,
@@ -670,23 +774,8 @@ fn run(command: CliCommand) -> Result<()> {
             database,
         } => {
             // Validate manifest and env file before prompting for the master password.
-            let parsed_manifest = match manifest {
-                Some(ref mpath) => {
-                    let mtext = std::fs::read_to_string(mpath).map_err(|e| {
-                        RustPassError::Io(e).with_context(format!("reading {}", mpath.display()))
-                    })?;
-                    Some(reference::manifest::parse_manifest(&mtext).map_err(|e| {
-                        RustPassError::InvalidArgument(format!("{}: {e}", mpath.display()))
-                    })?)
-                }
-                None => None,
-            };
-            let text = std::fs::read_to_string(&env_file).map_err(|e| {
-                RustPassError::Io(e).with_context(format!("reading {}", env_file.display()))
-            })?;
-            let bindings = reference::parse_env_file(&text).map_err(|e| {
-                RustPassError::InvalidArgument(format!("{}: {e}", env_file.display()))
-            })?;
+            let parsed_manifest = manifest.as_deref().map(read_manifest).transpose()?;
+            let bindings = read_bindings(&env_file)?;
             let profile = profile
                 .map(|name| load_profile(profile_store, &env_file, &name))
                 .transpose()?;

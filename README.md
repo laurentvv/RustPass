@@ -226,7 +226,7 @@ On Linux the names have no `.exe`.
 
 ## CLI Cheatsheet (`rustpass-cli`)
 
-`rustpass-cli` provides 33 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check`, `status`, `read`, `unlock`, `lock` and `docs`) for automated vault operations. `rp` is the same program under a shorter name.
+`rustpass-cli` provides 34 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check`, `status`, `read`, `unlock`, `lock`, `run` and `docs`) for automated vault operations. `rp` is the same program under a shorter name.
 
 ```powershell
 # 1. Create a new KDBX v4.1 vault with Argon2id and a generated XML v2.0 keyfile
@@ -338,7 +338,7 @@ outside the project, and pinned to the database, the entry and the exact referen
 
 Rotating a value or moving the entry needs no new approval. Profiles contain references and
 identifiers, never a value or a master password. Keep `.env.rp` out of Git, since references
-reveal entry names. RustPass does not start programs with these values: there is no `run` command.
+reveal entry names.
 
 The check makes no network requests: `OK` means the field exists and is non-empty, not that the
 remote service still accepts it.
@@ -354,7 +354,7 @@ $env:RUSTPASS_SESSION = rustpass-cli unlock --profile dev         # PowerShell
 rustpass-cli lock                                                 # ends every session
 ```
 
-`read`, `check` and `init` then work without the password; commands that save a database still ask
+`read`, `check`, `init` and `run` then work without the password; commands that save a database still ask
 for it. The token alone opens nothing, and neither does the file RustPass keeps: that file holds
 the database key encrypted under the token, never the password. Programs started from the same
 shell inherit the token, so close the session when you are done. The
@@ -364,6 +364,31 @@ Paths in `rp://` references start below the root group. Other commands also acce
 root group as an optional first segment: in a database whose root is `Lab`, `show lab.kdbx
 /Lab/Server` and `show lab.kdbx /Server` are the same entry, but the reference is
 `rp://Server/password`.
+
+#### Start a program with the values: `run`
+
+```sh
+rp run -- docker compose up -d             # profile dev
+rp run --profile staging -- ./report --weekly
+```
+
+`run` checks every variable of `.env.rp` first, as `check --profile` does. If one is not approved or
+not ready, it says which and starts nothing. Otherwise the program gets the values in its
+environment, never in its arguments or in a file.
+
+- The database is the one of the profile, and the program is what you typed after `--`. No file of
+  the project can choose either.
+- The program is started without a shell. On Windows, give scripts their extension: `npm.cmd`.
+- Values of protected fields are replaced by `<concealed by RustPass>` in the output of the program.
+  This catches accidents, not a program that encodes a value or writes it elsewhere. An interactive
+  program may need `--no-masking`, which gives it the terminal back.
+- Names that can take control of a program (`PATH`, `LD_PRELOAD`, `NODE_OPTIONS`...) are refused.
+- The exit code is the one of the program; 125 means that RustPass refused, 126 that the program
+  could not start and 127 that it was not found.
+
+**The program can read, log and send what it gets.** Approving a variable does not make a repository,
+a Compose file or a script trustworthy, and Docker keeps environment values in the configuration of
+its containers. The [security review](docs/security-run-inject.md) has the details.
 
 #### See the projects in the desktop app
 
@@ -439,6 +464,7 @@ RustPass/
 │   ├── search.rs            # Structured search query parser
 │   ├── layout.rs            # Sections of an entry, stored in its CustomData
 │   ├── links.rs             # Links between entries, stored in their CustomData
+│   ├── runner.rs            # Programs started with approved values, output masking
 │   ├── session.rs           # Unlock sessions of the command line
 │   ├── template.rs          # Entry templates, built-in or made by the user
 │   ├── totp/                # RFC 6238 TOTP, Steam Guard & QR code encoder

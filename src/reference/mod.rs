@@ -373,22 +373,56 @@ fn field_value<'a>(entry: &'a Entry, field: &FieldSelector) -> Result<&'a str, C
     }
 }
 
-/// Resolves the assignment `name=raw`, restricted to the approvals of `profile` when given.
-/// Callers must treat the value as a secret.
+/// Finds the field of the assignment `name=raw`, restricted to the approvals of `profile` when
+/// given.
+fn bound_field<'a>(
+    db: &'a Database,
+    name: &str,
+    raw: &str,
+    profile: Option<&Profile>,
+) -> Result<(&'a Entry, FieldSelector), CheckStatus> {
+    let reference = parse_reference(raw).map_err(|e| match e {
+        ParseError::UnsupportedField => CheckStatus::UnsupportedField,
+        ParseError::NotAReference | ParseError::Malformed => CheckStatus::InvalidReference,
+    })?;
+    let entry = match profile {
+        Some(profile) => profile.locate(db, name, raw, &reference)?,
+        None => locate_entry(db, &reference.entry)?,
+    };
+    Ok((entry, reference.field))
+}
+
+/// Resolves the assignment `name=raw`. Callers must treat the value as a secret.
 fn resolve_binding<'a>(
     db: &'a Database,
     name: &str,
     raw: &str,
     profile: Option<&Profile>,
 ) -> Result<&'a str, CheckStatus> {
-    let reference = parse_reference(raw).map_err(|e| match e {
-        ParseError::UnsupportedField => CheckStatus::UnsupportedField,
-        ParseError::NotAReference | ParseError::Malformed => CheckStatus::InvalidReference,
-    })?;
-    match profile {
-        Some(profile) => profile.resolve(db, name, raw, &reference),
-        None => resolve(db, &reference),
-    }
+    let (entry, field) = bound_field(db, name, raw, profile)?;
+    field_value(entry, &field)
+}
+
+/// Value of an approved binding, and whether the database marks its field as protected.
+pub(crate) fn resolve_protected<'a>(
+    db: &'a Database,
+    name: &str,
+    raw: &str,
+    profile: &Profile,
+) -> Result<(&'a str, bool), CheckStatus> {
+    let (entry, field) = bound_field(db, name, raw, Some(profile))?;
+    let value = field_value(entry, &field)?;
+    let protected = match field {
+        FieldSelector::Standard(StandardField::Password) => true,
+        FieldSelector::Standard(StandardField::UserName) => db.meta.protect_username,
+        FieldSelector::Standard(StandardField::Url) => db.meta.protect_url,
+        FieldSelector::Standard(StandardField::Title) => db.meta.protect_title,
+        FieldSelector::Custom(ref key) => {
+            let mut fields = entry.custom_attributes.iter();
+            fields.any(|a| &a.key == key && a.protected)
+        }
+    };
+    Ok((value, protected))
 }
 
 fn presence(resolved: Result<&str, CheckStatus>) -> CheckStatus {

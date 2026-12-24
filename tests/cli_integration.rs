@@ -1165,3 +1165,102 @@ fn a_session_replaces_the_password_until_lock() {
         out.stderr
     );
 }
+
+/// Command line that runs `windows` with `cmd` or `unix` with `sh`.
+fn shell<'a>(windows: &'a str, unix: &'a str) -> [&'a str; 4] {
+    if cfg!(windows) {
+        ["--", "cmd", "/c", windows]
+    } else {
+        ["--", "sh", "-c", unix]
+    }
+}
+
+#[test]
+fn run_gives_approved_values_to_the_program_only() {
+    const HIDDEN: &str = "<concealed by RustPass>";
+    let project = ProjectFixture::new("run");
+    let token = project.unlock();
+    let run = |args: &[&str], stdin: &str| project.run(&token, "run", args, stdin);
+    let lines = |text: &str| -> Vec<String> { text.lines().map(|l| l.trim().into()).collect() };
+
+    // Output and errors are masked, and the exit code is the one of the program.
+    let show = shell(
+        "echo %TOKEN%& echo %API_URL%& (1>&2 echo %TOKEN%)& exit 7",
+        "echo $TOKEN; echo $API_URL; echo $TOKEN >&2; exit 7",
+    );
+    let out = run(&show, "");
+    assert_eq!(out.code, Some(7), "{}", out.stderr);
+    assert_eq!(lines(&out.stdout), [HIDDEN, "https://api.example"]);
+    assert_eq!(lines(&out.stderr), [HIDDEN]);
+    let mut open = vec!["--no-masking"];
+    open.extend(show);
+    let out = run(&open, "");
+    assert_eq!(out.code, Some(7));
+    assert_eq!(lines(&out.stdout)[0], PROJECT_SECRET);
+
+    // The program gets its input, but never the session.
+    let probe = shell(
+        "if defined RUSTPASS_SESSION (echo leaked) else (findstr x)",
+        "if [ -n \"$RUSTPASS_SESSION\" ]; then echo leaked; else grep x; fi",
+    );
+    assert_eq!(run(&probe, "x marks\n").stdout.trim(), "x marks");
+    // A password read from the same pipe leaves nothing for it.
+    let stdin = format!("{PROJECT_MASTER}\nx marks\n");
+    let out = project.run("", "run", &probe, &stdin);
+    assert_eq!(out.stdout.trim(), "", "{}", out.stderr);
+    assert_eq!(out.code, Some(1), "{}", out.stderr);
+
+    let out = run(&["--", "rustpass-no-such-program"], "");
+    assert_eq!(out.code, Some(127));
+    assert!(!out.stderr.contains(PROJECT_SECRET), "{}", out.stderr);
+}
+
+#[test]
+fn run_starts_nothing_when_something_is_wrong() {
+    let project = ProjectFixture::new("run_refused");
+    let token = project.unlock();
+    let marker = project.dir.join("started");
+    let touch = format!("echo x>{}", marker.display());
+    let command = shell(&touch, &touch);
+    let refused = |token: &str, extra: &[&str], expected: &str| {
+        let args: Vec<&str> = extra.iter().chain(&command).copied().collect();
+        let out = project.run(token, "run", &args, "");
+        assert_eq!(out.code, Some(125), "{expected}: {}", out.stderr);
+        assert!(out.stderr.contains(expected), "{}", out.stderr);
+        assert!(!out.stderr.contains(PROJECT_SECRET) && out.stdout.is_empty());
+        assert!(!marker.exists(), "{expected}: the program was started");
+    };
+    let good = std::fs::read_to_string(&project.env_file).expect("env file");
+    let write = |text: &str| std::fs::write(&project.env_file, text).expect("env file");
+
+    refused("", &[], "EOF");
+    refused(&token, &["--profile", "prod"], "no profile 'prod'");
+    write(&format!("{good}NEW=rp://Lab/API/password\n"));
+    refused(&token, &[], "NEW  UNAPPROVED");
+    write(&good.replace("/url", "/username"));
+    refused(&token, &[], "API_URL  UNAPPROVED");
+    write(&good.replace("rp://Lab/API/url", PROJECT_SECRET));
+    refused(&token, &[], "API_URL  INVALID_REFERENCE");
+
+    // A shared manifest can ask for more, never for less.
+    write(&good);
+    let manifest = project.dir.join("project.toml");
+    let text = "version = 1\n[variables.SMTP_HOST]\ntype = \"nonempty\"\nrequired = true\n";
+    std::fs::write(&manifest, text).expect("manifest");
+    refused(
+        &token,
+        &["-m", manifest.to_str().unwrap()],
+        "SMTP_HOST  UNBOUND",
+    );
+
+    // Even approved, some names are refused, before any password is asked.
+    project
+        .approve("LD_PRELOAD=rp://Lab/API/url\nToken=rp://Lab/API/url\nTOKEN=rp://Lab/API/url\n");
+    refused("", &[], "LD_PRELOAD: this name can take control");
+    refused("", &[], "TOKEN: differs from Token only by case");
+
+    project.approve(&good);
+    let out = project.run(&token, "run", &command, "");
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(marker.exists(), "the same command works once all is well");
+}
