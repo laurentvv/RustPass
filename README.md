@@ -38,7 +38,7 @@
 ### Why RustPass?
 
 - 🛡️ **Zero Secret Leakage:** Master keys, intermediate KDF states, composite credentials, and decrypted secrets are wrapped in `zeroize::Zeroizing` buffers that are deterministically scrubbed from memory immediately upon drop or database locking.
-- ⚡ **Native GPU Desktop Experience:** Built on `egui`/`eframe` 0.37 with instant keyboard-first workflows, sub-millisecond search queries, multi-vault tabs, live RFC 6238 TOTP clocks with scannable QR codes, and 8 themes with automatic OS dark/light mode following.
+- ⚡ **Native GPU Desktop Experience:** Built on `egui`/`eframe` 0.38 with instant keyboard-first workflows, sub-millisecond search queries, multi-vault tabs, live RFC 6238 TOTP clocks with scannable QR codes, and 8 themes with automatic OS dark/light mode following.
 - 📂 **Standard KDBX Vault Compatibility:** Natively opens, edits, and creates standard `.kdbx` (v4.1, v4.0, and v3.1) database files. Seamlessly read and write your existing vaults with Argon2id, ChaCha20, and AES-KDF.
 - 💾 **Crash-Proof Atomic Saves:** Vault modifications are always written to an isolated `.kdbx.tmp` file and atomically renamed over the destination path to prevent file corruption in case of power interruption or disk failure.
 - 🌍 **Bilingual by Design:** English by default, with instant runtime switching between English and French (FR/EN).
@@ -350,7 +350,7 @@ RustPass/
 │   ├── licenses/            # Licenses of bundled third-party assets
 │   └── screenshots/         # GUI captures and the animated tour
 ├── src/
-│   ├── app.rs               # egui/eframe 0.37 desktop application loop
+│   ├── app.rs               # egui/eframe 0.38 desktop application loop
 │   ├── app/                 # Header and vault views (sidebar, list, detail) and start screens
 │   ├── audit.rs             # Security health audit scanner
 │   ├── autotype.rs          # Unicode Auto-Type sequence parser
