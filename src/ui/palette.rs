@@ -1,6 +1,8 @@
 //! Instant Command Palette (`Ctrl+Shift+P`) for keyboard-first vault workflows.
 
-use crate::i18n::{Language, texts};
+use crate::i18n::{Language, fill, texts};
+use crate::ui::themes::VaultPalette;
+use crate::ui::widgets::{input_field, modal_dialog};
 use eframe::egui::{self, Key, RichText};
 
 /// Action dispatched when the user triggers an item in the Command Palette.
@@ -191,7 +193,12 @@ impl CommandPaletteState {
     }
 
     /// Renders the Command Palette window and returns a chosen `PaletteAction` if triggered.
-    pub fn ui(&mut self, ctx: &egui::Context, lang: Language) -> Option<PaletteAction> {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        palette: &VaultPalette,
+        lang: Language,
+    ) -> Option<PaletteAction> {
         if !self.open {
             return None;
         }
@@ -221,6 +228,7 @@ impl CommandPaletteState {
             self.selected_index = 0;
         }
 
+        let moved = ctx.input(|i| i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp));
         if ctx.input(|i| i.key_pressed(Key::ArrowDown)) && !filtered.is_empty() {
             self.selected_index = (self.selected_index + 1) % filtered.len();
         }
@@ -234,17 +242,15 @@ impl CommandPaletteState {
         let mut chosen = None;
         let t = texts(lang);
 
-        egui::Window::new(t.command_palette)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size([520.0, 340.0])
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 64.0])
-            .show(ctx, |ui| {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.query)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Type a command…"),
-                );
+        let ((), dismissed) = modal_dialog(
+            ctx,
+            "command_palette",
+            t.palette_title,
+            520.0,
+            palette,
+            |ui| {
+                let (edit, _) =
+                    input_field(ui, &mut self.query, false, t.palette_hint, None, palette);
                 if self.focus_requested {
                     edit.request_focus();
                     self.focus_requested = false;
@@ -259,8 +265,15 @@ impl CommandPaletteState {
                 ui.add_space(6.0);
                 ui.separator();
                 egui::ScrollArea::vertical()
-                    .max_height(265.0)
+                    .max_height(300.0)
+                    // The window keeps its size while the query narrows the list.
+                    .min_scrolled_height(300.0)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if filtered.is_empty() {
+                            ui.add_space(8.0);
+                            ui.weak(fill(t.list_no_match, &[&self.query.trim()]));
+                        }
                         for (idx, item) in filtered.iter().enumerate() {
                             let is_sel = idx == self.selected_index;
                             let lbl = match lang {
@@ -283,15 +296,19 @@ impl CommandPaletteState {
                                         },
                                     );
                                 }
+                                if is_sel && moved {
+                                    resp.scroll_to_me(None);
+                                }
                                 if resp.clicked() {
                                     chosen = Some(item.action);
                                 }
                             });
                         }
                     });
-            });
+            },
+        );
 
-        if chosen.is_some() {
+        if chosen.is_some() || dismissed {
             self.open = false;
         }
         chosen

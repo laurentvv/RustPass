@@ -604,7 +604,8 @@ pub fn segmented<T: Copy + PartialEq>(
     palette: &VaultPalette,
 ) -> Option<T> {
     let mut clicked = None;
-    ui.horizontal(|ui| {
+    // Wraps in a narrow dialog instead of pushing it wider than the window.
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         for &(value, label) in choices {
             let selected = value == current;

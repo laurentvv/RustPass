@@ -23,6 +23,7 @@ use crate::ui::modals::{
 use crate::ui::palette::{CommandPaletteState, PaletteAction};
 use crate::ui::template_picker::TemplatePicker;
 use crate::ui::themes::{VaultPalette, apply_appearance};
+use crate::ui::widgets::{dialog_buttons, modal_dialog, primary_button, secondary_button};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, TextureHandle};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -927,11 +928,16 @@ impl RustPassApp {
             .filter(|s| s.dirty && !s.saving && s.path.is_none())
             .count();
         let palette = self.palette;
-        egui::Window::new(t.unsaved_changes_title)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+        let mut save = false;
+        let mut discard = false;
+        let mut cancel = false;
+        let ((), dismissed) = modal_dialog(
+            ctx,
+            "confirm_close",
+            t.unsaved_changes_title,
+            500.0,
+            &palette,
+            |ui| {
                 ui.label(format!("{dirty_count} {}", t.unsaved_changes_body));
                 if unsavable > 0 {
                     ui.colored_label(
@@ -939,34 +945,33 @@ impl RustPassApp {
                         format!("{unsavable} {}", t.unsaved_unsavable),
                     );
                 }
-                ui.add_space(8.0);
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(unsavable == 0, egui::Button::new(t.save_and_close))
-                        .clicked()
-                    {
-                        let remaining = self.save_all_dirty();
-                        if remaining == 0 {
-                            let quit = self.execute_pending_close();
-                            if quit {
-                                self.close_viewport_requested = true;
-                            }
-                        } else {
-                            self.status_message =
-                                format!("{remaining} vault(s) could not be saved");
-                        }
-                    }
-                    if ui.button(t.discard_changes).clicked() {
-                        let quit = self.execute_pending_close();
-                        if quit {
-                            self.close_viewport_requested = true;
-                        }
-                    }
-                    if ui.button(t.cancel).clicked() {
-                        self.pending_close = None;
-                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let confirm = primary_button(t.save_and_close, &palette);
+                        save = ui.add_enabled(unsavable == 0, confirm).clicked();
+                        let drop_edits = secondary_button(t.discard_changes, &palette)
+                            .stroke(egui::Stroke::new(1.0, palette.danger));
+                        discard = ui.add(drop_edits).clicked();
+                        cancel = ui.add(secondary_button(t.cancel, &palette)).clicked();
+                    });
                 });
-            });
+            },
+        );
+        if save {
+            let remaining = self.save_all_dirty();
+            if remaining > 0 {
+                self.status_message = format!("{remaining} vault(s) could not be saved");
+                return;
+            }
+        }
+        if save || discard {
+            if self.execute_pending_close() {
+                self.close_viewport_requested = true;
+            }
+        } else if cancel || dismissed {
+            self.pending_close = None;
+        }
     }
 
     /// Confirmation modal for plaintext exports (CSV / XML / HTML).
@@ -976,23 +981,26 @@ impl RustPassApp {
         };
         let t = texts(self.settings.language);
         let palette = self.palette;
-        egui::Window::new(t.export_warning_title)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
+        let ((export, cancel), dismissed) = modal_dialog(
+            ctx,
+            "confirm_export",
+            t.export_warning_title,
+            440.0,
+            &palette,
+            |ui| {
                 ui.colored_label(palette.danger, t.export_warning_body);
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(t.export_anyway).clicked() {
-                        self.pending_export = None;
-                        self.export_dialog(fmt, ext);
-                    }
-                    if ui.button(t.cancel).clicked() {
-                        self.pending_export = None;
-                    }
-                });
-            });
+                ui.add_space(14.0);
+                let confirm = secondary_button(t.export_anyway, &palette)
+                    .stroke(egui::Stroke::new(1.0, palette.danger));
+                dialog_buttons(ui, confirm, true, &palette, t)
+            },
+        );
+        if export {
+            self.pending_export = None;
+            self.export_dialog(fmt, ext);
+        } else if cancel || dismissed {
+            self.pending_export = None;
+        }
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -1197,7 +1205,15 @@ impl RustPassApp {
                     cloned.title = format!("{} (Copy)", cloned.title);
                     cloned.history.clear();
                     let new_id = cloned.uuid;
-                    db.root.entries.push(cloned);
+                    // The copy stays next to its original, not at the vault root.
+                    let parent = db
+                        .root
+                        .entry_group_path(sel)
+                        .and_then(|path| path.last().map(|(id, _)| *id))
+                        .unwrap_or(db.root.uuid);
+                    if let Some(group) = db.root.find_group_by_uuid_mut(parent) {
+                        group.entries.push(cloned);
+                    }
                     sess.selected_entry = Some(new_id);
                     sess.dirty = true;
                     self.status_message = "Cloned entry".to_string();
@@ -1520,7 +1536,10 @@ impl RustPassApp {
         }
 
         // Modals
-        if let Some(act) = self.cmd_palette.ui(&ctx, self.settings.language) {
+        if let Some(act) = self
+            .cmd_palette
+            .ui(&ctx, &self.palette, self.settings.language)
+        {
             self.trigger_action(act);
         }
 
@@ -1540,8 +1559,8 @@ impl RustPassApp {
             let mut should_autosave = false;
             if let Some(sess) = self.sessions.get_mut(self.active_tab)
                 && let Some(ref mut db) = sess.db
+                && apply_saved_entry(db, saved, &mut sess.selected_entry)
             {
-                apply_saved_entry(db, saved, &mut sess.selected_entry);
                 sess.dirty = true;
                 sess.inspector_qr_cache = None;
                 should_autosave = self.settings.auto_save_on_change && sess.path.is_some();
@@ -1633,11 +1652,13 @@ impl eframe::App for RustPassApp {
     }
 }
 
+/// Writes the editor's entry into the vault; `false` when it holds no change, so that saving
+/// an untouched entry adds neither a revision nor an unsaved mark.
 fn apply_saved_entry(
     db: &mut Database,
     payload: SavedEntryPayload,
     selected_entry: &mut Option<Uuid>,
-) {
+) -> bool {
     if payload.is_new {
         let new_id = payload.entry.uuid;
         if let Some(grp) = db.root.find_group_by_uuid_mut(payload.target_group_uuid) {
@@ -1650,6 +1671,9 @@ fn apply_saved_entry(
         let history_max = db.meta.history_max_items;
         let id = payload.entry.uuid;
         if let Some(existing) = db.root.find_entry_by_uuid_mut(id) {
+            if *existing == payload.entry {
+                return false;
+            }
             existing.push_history_snapshot(history_max);
             let preserved_history = existing.history.clone();
             *existing = payload.entry;
@@ -1658,6 +1682,7 @@ fn apply_saved_entry(
         }
         *selected_entry = Some(id);
     }
+    true
 }
 
 impl RustPassApp {
@@ -2018,6 +2043,16 @@ mod tests {
             orig_entry.password.as_str()
         );
 
+        // Saving an untouched entry adds no revision.
+        let same = SavedEntryPayload {
+            is_new: false,
+            target_group_uuid: db.root.uuid,
+            entry: updated.clone(),
+        };
+        assert!(!apply_saved_entry(db, same, &mut sess.selected_entry));
+        let untouched = db.root.find_entry_by_uuid(orig_entry_id).unwrap();
+        assert_eq!(untouched.history.len(), 1);
+
         // 2. Clone entry
         app.trigger_action(PaletteAction::CloneEntry);
         let cloned_id = app
@@ -2031,6 +2066,11 @@ mod tests {
         let cloned = db.root.find_entry_by_uuid(cloned_id).expect("cloned");
         assert!(cloned.title.ends_with("(Copy)"));
         assert_eq!(cloned.history.len(), 0);
+        assert_eq!(
+            db.root.entry_group_path(cloned_id),
+            db.root.entry_group_path(orig_entry_id),
+            "a copy belongs to the group of its original"
+        );
 
         // 3. Delete original entry (moves to recycle bin)
         let sess = app.active_session_mut().unwrap();

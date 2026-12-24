@@ -408,30 +408,44 @@ pub fn estimate_password(password: &str) -> PasswordEstimate {
     if len < 10 {
         warnings.push("Short password (< 10 characters)");
     }
+    PasswordEstimate::rated(len, bits, warnings)
+}
 
-    let level = if bits < 35.0 {
-        StrengthLevel::VeryWeak
-    } else if bits < 50.0 {
-        StrengthLevel::Weak
-    } else if bits < 70.0 {
-        StrengthLevel::Fair
-    } else if bits < 95.0 {
-        StrengthLevel::Strong
-    } else {
-        StrengthLevel::Excellent
-    };
+impl PasswordEstimate {
+    /// Rates a secret whose entropy is known because `RustPass` drew it at random.
+    ///
+    /// [`estimate_password`] counts characters, which greatly overrates a passphrase: an attacker
+    /// guesses whole words.
+    #[must_use]
+    pub fn from_known_entropy(secret: &str, bits: f64) -> Self {
+        Self::rated(secret.chars().count(), bits, Vec::new())
+    }
 
-    // Offline fast hash cluster baseline: 10^10 guesses/sec, average 0.5 * 2^bits
-    let guesses = 2.0f64.powf(bits.min(200.0)) * 0.5;
-    let seconds = guesses / 1e10;
-    let crack_time_display = format_duration_human(seconds);
+    fn rated(length: usize, bits: f64, warnings: Vec<&'static str>) -> Self {
+        let level = if bits < 35.0 {
+            StrengthLevel::VeryWeak
+        } else if bits < 50.0 {
+            StrengthLevel::Weak
+        } else if bits < 70.0 {
+            StrengthLevel::Fair
+        } else if bits < 95.0 {
+            StrengthLevel::Strong
+        } else {
+            StrengthLevel::Excellent
+        };
 
-    PasswordEstimate {
-        length: len,
-        entropy_bits: (bits * 100.0).round() / 100.0,
-        level,
-        crack_time_display,
-        warnings,
+        // Offline fast hash cluster baseline: 10^10 guesses/sec, average 0.5 * 2^bits
+        let guesses = 2.0f64.powf(bits.min(200.0)) * 0.5;
+        let seconds = guesses / 1e10;
+        let crack_time_display = format_duration_human(seconds);
+
+        Self {
+            length,
+            entropy_bits: (bits * 100.0).round() / 100.0,
+            level,
+            crack_time_display,
+            warnings,
+        }
     }
 }
 
@@ -508,5 +522,11 @@ mod tests {
         assert_eq!(weak.level, StrengthLevel::VeryWeak);
         let strong = estimate_password(phrase.as_str());
         assert!(strong.level >= StrengthLevel::Strong);
+
+        // Six EFF words plus two digits: about 87 bits, whatever the number of characters.
+        let known = PasswordEstimate::from_known_entropy(phrase.as_str(), bits);
+        assert!((80.0..95.0).contains(&known.entropy_bits));
+        assert_eq!(known.level, StrengthLevel::Strong);
+        assert!(known.entropy_bits < strong.entropy_bits);
     }
 }
