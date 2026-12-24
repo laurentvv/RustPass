@@ -21,6 +21,8 @@ pub struct MasterCredentials {
     pub keyfile_path: Option<PathBuf>,
     /// Optional pre-parsed 32-byte key file material.
     pub keyfile_key: Option<Zeroizing<[u8; 32]>>,
+    /// Composite key kept by an unlock session, used instead of everything above.
+    session_key: Option<Zeroizing<[u8; 32]>>,
 }
 
 impl MasterCredentials {
@@ -31,6 +33,7 @@ impl MasterCredentials {
             password: Some(ProtectedString::new(password)),
             keyfile_path: None,
             keyfile_key: None,
+            session_key: None,
         }
     }
 
@@ -44,11 +47,24 @@ impl MasterCredentials {
             password: password.map(ProtectedString::new),
             keyfile_path: keyfile_path.map(Path::to_path_buf),
             keyfile_key,
+            session_key: None,
         })
+    }
+
+    /// Credentials taken from an unlock session.
+    #[must_use]
+    pub fn from_composite_key(key: &Zeroizing<[u8; 32]>) -> Self {
+        Self {
+            session_key: Some(key.clone()),
+            ..Self::default()
+        }
     }
 
     /// Computes `CompositeKey = SHA-256(SHA-256(password) || keyfile_32_bytes)` over active components.
     pub fn composite_key(&self) -> Result<Zeroizing<[u8; 32]>> {
+        if let Some(ref key) = self.session_key {
+            return Ok(key.clone());
+        }
         let loaded;
         let resolved_kf = match (&self.keyfile_key, &self.keyfile_path) {
             (Some(k), _) => Some(k),

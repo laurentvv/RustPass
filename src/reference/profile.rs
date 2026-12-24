@@ -175,6 +175,8 @@ pub struct ProfileStatus {
     pub database: PathBuf,
     /// Whether that file is there.
     pub database_found: bool,
+    /// Whether the session of this shell opens it.
+    pub unlocked: bool,
     /// Number of assignments of the env file that are approved as written.
     pub approved: usize,
     /// Variables whose reference is new or differs from the approved one.
@@ -192,6 +194,8 @@ pub struct ProjectStatus {
     pub project: PathBuf,
     /// Number of assignments in the env file; `None` when there is no such file.
     pub variables: Option<usize>,
+    /// End of the unlock session of this shell, if there is a valid one.
+    pub session_expires: Option<String>,
     /// Profiles of the project.
     pub profiles: Vec<ProfileStatus>,
 }
@@ -215,6 +219,7 @@ impl Profile {
             name: self.name.clone(),
             database: self.database.clone(),
             database_found: self.database.is_file(),
+            unlocked: false,
             approved: approved.len(),
             unapproved: unapproved.iter().map(|b| b.name.clone()).collect(),
             unbound,

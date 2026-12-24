@@ -341,6 +341,34 @@ pub enum CliCommand {
         database: Option<PathBuf>,
     },
 
+    /// Open a session, so that `read`, `check` and `init` stop asking for the password.
+    ///
+    /// Prints a token to keep in the RUSTPASS_SESSION variable of the shell. Treat it as a secret.
+    #[command(name = "unlock")]
+    Unlock {
+        #[command(flatten)]
+        open: VaultOpenArgs,
+        /// Take the database from this profile of the project.
+        #[arg(long = "profile")]
+        profile: Option<String>,
+        /// Env file that locates the project of `--profile`.
+        #[arg(short = 'e', long = "env-file", default_value = crate::reference::DEFAULT_ENV_FILE)]
+        env_file: PathBuf,
+        /// Alternative location of the local profiles.
+        #[arg(long = "profile-store", requires = "profile")]
+        profile_store: Option<PathBuf>,
+        /// Lifetime of the session, 12 hours at most.
+        #[arg(long = "minutes", default_value_t = crate::session::DEFAULT_MINUTES)]
+        minutes: u32,
+        /// Path to the `.kdbx` database (default: the one recorded in the profile).
+        #[arg(required_unless_present = "profile")]
+        database: Option<PathBuf>,
+    },
+
+    /// End every session opened with `unlock`, from any shell.
+    #[command(name = "lock")]
+    Lock,
+
     /// Show the local profiles of a project and what still needs an approval, without opening
     /// any database.
     #[command(name = "status")]
