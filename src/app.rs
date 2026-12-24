@@ -1765,9 +1765,9 @@ impl RustPassApp {
                     ui.horizontal(|ui| {
                         if let Some(sess) = self.sessions.get_mut(self.active_tab) {
                             let label = if sess.sidebar_collapsed {
-                                format!("▸ {}", t.tb_show_tree)
+                                format!("» {}", t.tb_show_tree)
                             } else {
-                                format!("◂ {}", t.tb_hide_tree)
+                                format!("« {}", t.tb_hide_tree)
                             };
                             if ui.button(label).clicked() {
                                 sess.sidebar_collapsed = !sess.sidebar_collapsed;
@@ -2561,21 +2561,19 @@ impl RustPassApp {
                         }
                     }
 
+                    ui.label(
+                        RichText::new(&entry.title)
+                            .size(19.0)
+                            .strong()
+                            .color(palette.accent),
+                    );
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&entry.title)
-                                .size(19.0)
-                                .strong()
-                                .color(palette.accent),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button(t.btn_edit).clicked() {
-                                edit_selected = true;
-                            }
-                            if ui.small_button("Auto-Type").clicked() {
-                                autotype_selected = true;
-                            }
-                        });
+                        if ui.small_button(t.btn_edit).clicked() {
+                            edit_selected = true;
+                        }
+                        if ui.small_button("Auto-Type").clicked() {
+                            autotype_selected = true;
+                        }
                     });
 
                     if db.is_in_recycle_bin(entry.uuid) {
@@ -3244,7 +3242,7 @@ fn render_group_tree_node(
         ui.spacing_mut().item_spacing.x = 3.0;
         ui.add_space((depth as f32) * 14.0);
         if has_children {
-            let chevron = if is_collapsed { "▸" } else { "▾" };
+            let chevron = if is_collapsed { "›" } else { "▼" };
             if ui
                 .add_sized([16.0, 18.0], egui::Button::new(chevron).frame(false))
                 .clicked()
