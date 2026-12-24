@@ -1,6 +1,7 @@
 //! Main `RustPassApp` desktop application state and 3-pane `egui`/`eframe` layout.
 
 mod header;
+mod links;
 mod vault_view;
 mod welcome;
 
@@ -120,6 +121,8 @@ pub struct VaultSession {
     pub notes_markdown_preview: bool,
     pub inspector_qr_cache: Option<(String, TextureHandle)>,
     pub new_group_prompt: Option<String>,
+    /// UI-only: links being followed or chosen.
+    links: links::LinkState,
     /// `true` while the database is owned by a background save thread (db taken out).
     pub saving: bool,
     /// Lock as soon as the running background save succeeds.
@@ -155,6 +158,7 @@ impl VaultSession {
             notes_markdown_preview: true,
             inspector_qr_cache: None,
             new_group_prompt: None,
+            links: links::LinkState::default(),
             saving: false,
             lock_after_save: false,
         }
@@ -1110,7 +1114,8 @@ impl RustPassApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.cmd_palette.open || self.editor_in_front() || self.template_picker.open {
+        let linking = self.active_session().is_some_and(|s| s.links.picking());
+        if self.cmd_palette.open || self.editor_in_front() || self.template_picker.open || linking {
             return;
         }
 
@@ -1207,6 +1212,8 @@ impl RustPassApp {
             self.trigger_action(PaletteAction::CopyTotp);
         } else if consume(ctx, ctrl, Key::U) {
             self.trigger_action(PaletteAction::OpenUrl);
+        } else if consume(ctx, Modifiers::ALT, Key::ArrowLeft) {
+            self.trigger_action(PaletteAction::BackFromLink);
         }
     }
 
@@ -1305,6 +1312,7 @@ impl RustPassApp {
                     notes_markdown_preview: true,
                     inspector_qr_cache: None,
                     new_group_prompt: None,
+                    links: links::LinkState::default(),
                 });
                 self.active_tab = self.sessions.len() - 1;
             }
@@ -1374,6 +1382,8 @@ impl RustPassApp {
                     self.status_message = t.st_cloned.to_string();
                 }
             }
+            PaletteAction::LinkEntry => self.apply_link_action(links::LinkAction::Pick),
+            PaletteAction::BackFromLink => self.apply_link_action(links::LinkAction::Back),
             PaletteAction::DeleteEntry => {
                 if let Some(sess) = self.active_session_mut()
                     && let Some(ref mut db) = sess.db
@@ -3750,6 +3760,85 @@ mod tests {
             .apply_template(Template::BuiltIn(&TEMPLATES[1]).duplicate(""));
         let attrs = &app.entry_editor.draft.custom_attributes;
         assert!(attrs.iter().any(|a| a.key == "RAID password"));
+    }
+
+    #[test]
+    fn test_gui_links_are_added_followed_and_removed() {
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        let (source, target) = {
+            let sess = app.active_session_mut().unwrap();
+            let db = sess.db.as_mut().unwrap();
+            for n in 0..60 {
+                let entry = Entry::new(format!("Zz filler {n:02}"));
+                db.root.children[0].entries.push(entry);
+            }
+            let mut target = Entry::new("Backup server");
+            target.username = "operator".to_string();
+            let ids = (db.root.children[0].entries[0].uuid, target.uuid);
+            db.root.children[1].entries.push(target);
+            sess.sidebar_filter = SidebarFilter::Group(db.root.children[0].uuid);
+            sess.select_entry(Some(ids.0), false);
+            ids
+        };
+        let title = |app: &RustPassApp, id| {
+            let db = app.active_session().unwrap().db.as_ref().unwrap();
+            db.root.find_entry_by_uuid(id).unwrap().title.clone()
+        };
+        let source_title = title(&app, source);
+        let sess = |app: &RustPassApp| {
+            let sess = app.active_session().unwrap();
+            let state = (sess.sidebar_filter.clone(), sess.search_query.clone());
+            (sess.selected_entry, state, sess.links.scroll)
+        };
+
+        // Every word is looked up in the title, the account or the folder.
+        app.trigger_action(PaletteAction::LinkEntry);
+        frame_with_labels(&ctx, &mut app, Vec::new());
+        let typed = egui::Event::Text("OPERATOR backup".to_string());
+        frame_with_labels(&ctx, &mut app, vec![typed]);
+        press_key(&ctx, &mut app, Key::Enter);
+        let links = |app: &RustPassApp| {
+            let db = app.active_session().unwrap().db.as_ref().unwrap();
+            crate::links::of(db.root.find_entry_by_uuid(source).unwrap()).unwrap()
+        };
+        assert_eq!(links(&app), [target]);
+        assert!(app.active_session().unwrap().dirty);
+
+        // Following a link and coming back changes nothing in the vault.
+        app.active_session_mut().unwrap().dirty = false;
+        app.active_session_mut().unwrap().links.scroll_to = Some(links::ListScroll::Offset(400.0));
+        for _ in 0..3 {
+            frame_with_labels(&ctx, &mut app, Vec::new());
+        }
+        let before = sess(&app);
+        assert!((before.2 - 400.0).abs() < 1.0, "{}", before.2);
+        app.apply_link_action(links::LinkAction::Open(target));
+        for _ in 0..3 {
+            frame_with_labels(&ctx, &mut app, Vec::new());
+        }
+        assert_eq!(app.active_session().unwrap().selected_entry, Some(target));
+        click_label(&ctx, &mut app, &format!("Back to {source_title}"));
+        for _ in 0..3 {
+            frame_with_labels(&ctx, &mut app, Vec::new());
+        }
+        assert_eq!(sess(&app), before);
+        assert!(!app.active_session().unwrap().dirty, "browsing only");
+
+        // A link follows its target to another folder and into the trash, and outlives it.
+        for permanent in [false, true] {
+            let db = app.active_session_mut().unwrap().db.as_mut().unwrap();
+            db.delete_entry_by_uuid(target, permanent).unwrap();
+            frame_with_labels(&ctx, &mut app, Vec::new());
+            assert_eq!(links(&app), [target]);
+            app.apply_link_action(links::LinkAction::Open(target));
+            frame_with_labels(&ctx, &mut app, Vec::new());
+            let expected = if permanent { source } else { target };
+            assert_eq!(app.active_session().unwrap().selected_entry, Some(expected));
+            app.apply_link_action(links::LinkAction::Back);
+        }
+        app.apply_link_action(links::LinkAction::Remove(target));
+        assert!(links(&app).is_empty());
     }
 
     #[test]

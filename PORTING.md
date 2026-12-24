@@ -101,6 +101,9 @@ each with a security or data-integrity rationale:
   another `version`, is ignored on screen and written back unchanged. KDBX 3.1 has no custom data
   in entries, so items starting with `RustPass.` are left out of 3.1 files. A round trip through
   `keepassxc-cli edit` is tested in `tests/keepassxc_metadata.rs`.
+- **Links between entries** are stored the same way, item `RustPass.Links`:
+  `{"version":1,"entries":["<UUID>"]}`. Only the entry that has the link stores it; "Linked from" is
+  computed. A target that is missing is kept and shown as such.
 - **All vault crypto runs off the UI thread** (open/create/save/unlock/merge): the window
   stays responsive (spinner + localized progress) while Argon2 derives; a headless test
   drives the spawn → poll → apply cycle.

@@ -1768,6 +1768,11 @@ pub fn show_shortcuts_window(
                 "Open Command Palette",
                 "Ouvrir la palette de commandes",
             ),
+            (
+                "Alt + ←",
+                "Back from a Linked Entry",
+                "Revenir de l’entrée liée",
+            ),
             ("F1", "Show Keyboard Shortcuts", "Afficher les raccourcis"),
         ];
         egui::Grid::new("shortcuts_ref_grid")

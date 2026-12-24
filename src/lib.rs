@@ -18,6 +18,7 @@ pub mod i18n;
 pub mod io;
 pub mod kdbx;
 pub mod layout;
+pub mod links;
 pub mod model;
 pub mod proxy;
 pub mod reference;

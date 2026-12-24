@@ -1,5 +1,6 @@
 //! Unlocked vault layout: navigation sidebar, two-line entry list and entry detail pane.
 
+use super::links::{self, LinkAction, ListScroll};
 use super::{RustPassApp, SidebarFilter, SortColumn, VaultDbAction, VaultSession};
 use crate::generator::{StrengthLevel, estimate_password};
 use crate::i18n::{Language, Texts, fill, texts};
@@ -40,6 +41,7 @@ struct Deferred {
     open_url: Option<String>,
     /// `rp://` reference to copy. It names a field and never contains its value.
     reference: Option<String>,
+    link: Option<LinkAction>,
 }
 
 /// Query behind the "weak or reused" filter and the warning shown on list rows.
@@ -67,7 +69,7 @@ fn column_max(ui: &egui::Ui, share: f32, min: f32, max: f32) -> f32 {
 }
 
 /// Maps the standard `KeePass` icon number of an entry to the closest vector icon.
-fn entry_icon(entry: &Entry) -> Icon {
+pub(super) fn entry_icon(entry: &Entry) -> Icon {
     match keepass_icon(entry.icon_id) {
         Icon::Key if entry.password.is_empty() && !entry.notes.trim().is_empty() => Icon::Note,
         icon => icon,
@@ -132,6 +134,7 @@ impl RustPassApp {
         });
 
         self.render_group_dialogs(ctx, &mut deferred);
+        self.render_link_picker(ctx);
         self.apply_deferred(deferred);
     }
 
@@ -149,6 +152,9 @@ impl RustPassApp {
         }
         if let Some(url) = deferred.open_url {
             self.open_website(&url);
+        }
+        if let Some(action) = deferred.link {
+            self.apply_link_action(action);
         }
         if let Some(action) = deferred.db {
             self.apply_db_action(action);
@@ -598,7 +604,22 @@ impl RustPassApp {
         if selection_moved {
             area = area.vertical_scroll_offset(0.0);
         }
-        area.show_rows(ui, row_height, rows.len(), |ui, range| {
+        match sess.links.scroll_to.take() {
+            Some(ListScroll::Offset(offset)) => area = area.vertical_scroll_offset(offset),
+            Some(ListScroll::Selection) => {
+                let index = rows
+                    .iter()
+                    .position(|(_, e)| Some(e.uuid) == sess.selected_entry);
+                let top = index.unwrap_or(0) as f32 * (row_height + ui.spacing().item_spacing.y);
+                let height = ui.available_height();
+                // Rows already on screen stay where they are.
+                if top < sess.links.scroll || top + row_height > sess.links.scroll + height {
+                    area = area.vertical_scroll_offset((top - height / 3.0).max(0.0));
+                }
+            }
+            None => {}
+        }
+        let shown = area.show_rows(ui, row_height, rows.len(), |ui, range| {
             for (group, entry) in &rows[range] {
                 let group_name = group.rsplit('/').next().unwrap_or(group);
                 let hide_group =
@@ -652,6 +673,7 @@ impl RustPassApp {
                 });
             }
         });
+        sess.links.scroll = shown.state.clamped_offset().y;
         drop(rows);
         sess.db = Some(db);
     }
@@ -715,6 +737,16 @@ struct DetailView<'a> {
 
 impl DetailView<'_> {
     fn show(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if let Some(from) = links::way_back(self.sess)
+            && let Some(from) = self.db.root.find_entry_by_uuid(from)
+        {
+            let label = fill(self.t.lnk_back, &[&from.title]);
+            let back = accent_button(ui, Some(Icon::ArrowLeft), &label, &self.palette);
+            if back.on_hover_text("Alt+←").clicked() {
+                self.deferred.link = Some(LinkAction::Back);
+            }
+            ui.add_space(4.0);
+        }
         self.breadcrumb(ui);
         ui.add_space(6.0);
         self.title(ui);
@@ -724,6 +756,8 @@ impl DetailView<'_> {
         let layout = EntryLayout::of(self.entry).unwrap_or_default();
         self.credentials(ui, ctx, &layout);
         self.attributes(ui, &layout);
+        let link = links::show(ui, self.db, self.entry, &self.palette, self.t);
+        self.deferred.link = self.deferred.link.take().or(link);
         self.attachments(ui);
         self.notes(ui);
 
@@ -1531,6 +1565,11 @@ fn entry_menu(ui: &mut egui::Ui, db: &Database, entry: &Entry, t: &Texts, deferr
         (true, t.perform_autotype, PaletteAction::PerformAutoType),
         (true, t.edit_entry, PaletteAction::EditEntry),
         (true, t.clone_entry, PaletteAction::CloneEntry),
+        (
+            links::supported(db.version),
+            t.lnk_menu,
+            PaletteAction::LinkEntry,
+        ),
         (true, t.delete_entry, PaletteAction::DeleteEntry),
     ] {
         if action == PaletteAction::EditEntry {
