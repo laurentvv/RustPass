@@ -188,7 +188,7 @@ impl EntryEditorModal {
     }
 
     /// Whether closing now would lose something typed since the editor opened.
-    fn has_unsaved_draft(&self) -> bool {
+    pub(crate) fn has_unsaved_draft(&self) -> bool {
         self.open
             && (!self.new_attr_key.trim().is_empty()
                 || !self.new_attr_val.is_empty()
@@ -199,6 +199,54 @@ impl EntryEditorModal {
     pub(crate) fn keep_unsaved_draft(&mut self) -> bool {
         self.confirm_discard = self.has_unsaved_draft();
         self.confirm_discard
+    }
+
+    /// Whether the question about a changed draft is on screen.
+    pub(crate) fn asks_to_discard(&self) -> bool {
+        self.confirm_discard
+    }
+
+    /// Stands in for [`Self::ui`] while the vault of the draft is locked: shows nothing of the
+    /// entry, keeps a changed draft and forgets an unchanged one.
+    pub(crate) fn ui_hidden(
+        &mut self,
+        ctx: &egui::Context,
+        palette: &VaultPalette,
+        t: &'static Texts,
+    ) {
+        if !self.has_unsaved_draft() {
+            self.close();
+            return;
+        }
+        self.show_password = false;
+        self.revealed.clear();
+        self.qr_cache = None;
+        self.ask_to_discard(ctx, palette, t, t.ed_hidden_draft);
+    }
+
+    /// Shows the question about a changed draft, when there is one to answer.
+    fn ask_to_discard(
+        &mut self,
+        ctx: &egui::Context,
+        palette: &VaultPalette,
+        t: &'static Texts,
+        body: &str,
+    ) {
+        if !self.confirm_discard {
+            return;
+        }
+        match confirm_dialog(
+            ctx,
+            "discard_draft",
+            t.ed_discard_title,
+            body,
+            [t.ed_keep_editing, t.ed_discard],
+            palette,
+        ) {
+            DialogResult::Open => {}
+            DialogResult::Cancelled => self.confirm_discard = false,
+            DialogResult::Confirmed => self.close(),
+        }
     }
 
     /// Prepares the new entry opened by [`Self::open_new`] with the fields of `template`.
@@ -355,24 +403,12 @@ impl EntryEditorModal {
         if committed.is_some() || ((cancelled || closed) && !self.keep_unsaved_draft()) {
             self.close();
         }
-        if self.confirm_discard {
-            let name = match self.draft.title.trim() {
-                "" => title,
-                name => name,
-            };
-            match confirm_dialog(
-                ctx,
-                "discard_draft",
-                t.ed_discard_title,
-                &fill(t.ed_discard_body, &[&name]),
-                [t.ed_keep_editing, t.ed_discard],
-                palette,
-            ) {
-                DialogResult::Open => {}
-                DialogResult::Cancelled => self.confirm_discard = false,
-                DialogResult::Confirmed => self.close(),
-            }
-        }
+        let name = match self.draft.title.trim() {
+            "" => title,
+            name => name,
+        };
+        let body = fill(t.ed_discard_body, &[&name]);
+        self.ask_to_discard(ctx, palette, t, &body);
         committed
     }
 

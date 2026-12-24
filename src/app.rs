@@ -102,6 +102,8 @@ pub struct VaultSession {
     pub tags_expanded: bool,
     /// UI-only toggle to collapse the left group tree sidebar for wider entry/inspector view.
     pub sidebar_collapsed: bool,
+    /// Tells the tabs apart, whatever their order and whether they are locked.
+    id: Uuid,
     pub selected_entry: Option<Uuid>,
     /// Filter and search text the selection was last checked against.
     synced_view: Option<(SidebarFilter, String)>,
@@ -138,6 +140,7 @@ impl VaultSession {
             collapsed_groups,
             tags_expanded: false,
             sidebar_collapsed: false,
+            id: Uuid::new_v4(),
             selected_entry: first_entry,
             synced_view: None,
             search_query: String::new(),
@@ -312,6 +315,8 @@ pub struct RustPassApp {
     clipboard_guard: Option<PendingClipboardClear>,
     cmd_palette: CommandPaletteState,
     entry_editor: EntryEditorModal,
+    /// Tab the open entry editor belongs to.
+    editor_session: Option<Uuid>,
     template_picker: TemplatePicker,
     generator_modal: GeneratorModal,
     audit_modal: SecurityAuditModal,
@@ -374,6 +379,7 @@ impl RustPassApp {
             clipboard_guard: None,
             cmd_palette: CommandPaletteState::default(),
             entry_editor: EntryEditorModal::default(),
+            editor_session: None,
             template_picker: TemplatePicker::default(),
             generator_modal: gen_modal,
             audit_modal: SecurityAuditModal::default(),
@@ -493,6 +499,7 @@ impl RustPassApp {
             clipboard_guard: None,
             cmd_palette: CommandPaletteState::default(),
             entry_editor: EntryEditorModal::default(),
+            editor_session: None,
             template_picker: TemplatePicker::default(),
             generator_modal: gen_modal,
             audit_modal: SecurityAuditModal::default(),
@@ -820,7 +827,13 @@ impl RustPassApp {
                     locked_any = true;
                 }
                 if locked_any {
-                    self.status_message = texts(self.settings.language).st_idle_locked.to_string();
+                    let t = texts(self.settings.language);
+                    let draft = self.editor_hidden() && self.entry_editor.has_unsaved_draft();
+                    self.status_message = if draft {
+                        t.st_idle_locked_draft.to_string()
+                    } else {
+                        t.st_idle_locked.to_string()
+                    };
                 }
                 if kept_unsaved > 0 {
                     self.status_message =
@@ -901,9 +914,34 @@ impl RustPassApp {
         self.status_message = status;
     }
 
+    /// Whether the open entry editor must stay off the screen, because its vault is locked or
+    /// another tab is in front. Its draft waits in memory until that vault is back.
+    fn editor_hidden(&self) -> bool {
+        let shown = |id| {
+            self.active_session()
+                .is_some_and(|s| s.id == id && (s.db.is_some() || s.saving))
+        };
+        self.entry_editor.open && self.editor_session.is_some_and(|id| !shown(id))
+    }
+
+    /// Whether the entry editor, or its question about a hidden draft, owns the keyboard.
+    fn editor_in_front(&self) -> bool {
+        self.entry_editor.open && (self.entry_editor.asks_to_discard() || !self.editor_hidden())
+    }
+
     /// Requests a close action, routing through the unsaved-changes confirmation
     /// when any session is dirty.
     fn request_close(&mut self, close: PendingClose) {
+        let ends_draft = match close {
+            PendingClose::Tab(tab) => self
+                .sessions
+                .get(tab)
+                .is_some_and(|s| self.editor_session == Some(s.id)),
+            PendingClose::NewVault | PendingClose::Quit => true,
+        };
+        if ends_draft && self.entry_editor.keep_unsaved_draft() {
+            return;
+        }
         self.pending_close = Some(close);
         self.settle_pending_close();
     }
@@ -922,9 +960,6 @@ impl RustPassApp {
     /// The window's own close button (or Alt+F4) follows the same path as the Quit command.
     /// Returns `true` when the window has to stay open for now.
     fn intercept_window_close(&mut self) -> bool {
-        if self.entry_editor.keep_unsaved_draft() {
-            return true;
-        }
         if !self.close_viewport_requested {
             self.request_close(PendingClose::Quit);
         }
@@ -1072,7 +1107,7 @@ impl RustPassApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.cmd_palette.open || self.entry_editor.open || self.template_picker.open {
+        if self.cmd_palette.open || self.editor_in_front() || self.template_picker.open {
             return;
         }
 
@@ -1112,7 +1147,6 @@ impl RustPassApp {
             return;
         }
         if !self.cmd_palette.open
-            && !self.entry_editor.open
             && !self.generator_modal.open
             && !self.audit_modal.open
             && !self.db_settings_modal.open
@@ -1223,6 +1257,7 @@ impl RustPassApp {
             SidebarFilter::Group(id) => *id,
             _ => db.root.uuid,
         };
+        self.editor_session = Some(sess.id);
         self.entry_editor.open_new(
             group,
             &db.meta.default_username,
@@ -1254,6 +1289,7 @@ impl RustPassApp {
                     collapsed_groups: HashSet::new(),
                     tags_expanded: false,
                     sidebar_collapsed: false,
+                    id: Uuid::new_v4(),
                     selected_entry: None,
                     synced_view: None,
                     search_query: String::new(),
@@ -1287,16 +1323,23 @@ impl RustPassApp {
             PaletteAction::SaveDatabase => self.save_active_vault(false),
             PaletteAction::LockVault => self.lock_active_vault(),
             PaletteAction::AddEntry => {
-                if self.active_session().is_some_and(|s| s.db.is_some()) {
+                if self.active_session().is_some_and(|s| s.db.is_some())
+                    && !self.entry_editor.keep_unsaved_draft()
+                {
                     self.template_picker.show();
                 }
             }
             PaletteAction::EditEntry => {
+                // The draft of a locked tab must not be overwritten.
+                if self.entry_editor.keep_unsaved_draft() {
+                    return;
+                }
                 if let Some(sess) = self.sessions.get(self.active_tab)
                     && let Some(ref db) = sess.db
                     && let Some(sel) = sess.selected_entry
                     && let Some(entry) = db.root.find_entry_by_uuid(sel)
                 {
+                    self.editor_session = Some(sess.id);
                     self.entry_editor.open_edit(entry);
                 }
             }
@@ -1685,7 +1728,10 @@ impl RustPassApp {
             self.start_new_entry(template);
         }
 
-        if let Some(saved) = self.entry_editor.ui(
+        if self.editor_hidden() {
+            let t = texts(self.settings.language);
+            self.entry_editor.ui_hidden(&ctx, &self.palette, t);
+        } else if let Some(saved) = self.entry_editor.ui(
             &ctx,
             &self.palette,
             texts(self.settings.language),
@@ -1833,6 +1879,9 @@ fn apply_saved_entry(
             *existing = payload.entry;
             existing.history = preserved_history;
             existing.times.touch_modified();
+        } else {
+            // The file changed on disk while the vault was locked: keep what was typed.
+            db.root.entries.push(payload.entry);
         }
         *selected_entry = Some(id);
     }
@@ -3371,6 +3420,99 @@ mod tests {
         click_label(&ctx, &mut app, "Cancel");
         click_label(&ctx, &mut app, "Discard draft");
         assert!(!app.entry_editor.open && app.entry_editor.new_attr_val.is_empty());
+    }
+
+    /// Lets the vault in front lock by inactivity; returns its content to unlock it again.
+    fn lock_by_inactivity(ctx: &egui::Context, app: &mut RustPassApp) -> Database {
+        let sess = app.active_session_mut().unwrap();
+        // Only a vault with a file locks. It has no change, so nothing is written there.
+        sess.path = Some(temp_test_file("never_written.kdbx"));
+        let db = sess.db.clone().unwrap();
+        let idle = Duration::from_secs(app.settings.auto_lock_idle_seconds + 5);
+        app.last_interaction = Instant::now() - idle;
+        app.poll_clipboard_and_autolock(ctx);
+        assert!(app.active_session().unwrap().db.is_none(), "locked");
+        db
+    }
+
+    #[test]
+    fn test_gui_draft_is_hidden_by_the_idle_lock_and_comes_back() {
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        let id = app.active_session().unwrap().selected_entry.unwrap();
+        let on_screen = |app: &mut RustPassApp, label: &str| {
+            for _ in 0..4 {
+                frame_with_labels(&ctx, app, Vec::new());
+            }
+            let labels = frame_with_labels(&ctx, app, Vec::new());
+            labels.iter().any(|(name, _)| name == label)
+        };
+
+        // Nothing typed: the editor closes and forgets the entry.
+        app.trigger_action(PaletteAction::EditEntry);
+        let db = lock_by_inactivity(&ctx, &mut app);
+        assert!(!on_screen(&mut app, "Save"));
+        assert!(!app.entry_editor.open && app.entry_editor.password_plain.is_empty());
+        app.active_session_mut().unwrap().db = Some(db);
+
+        app.trigger_action(PaletteAction::EditEntry);
+        app.entry_editor.draft.notes = "Typed before lunch".to_string();
+        app.entry_editor.show_password = true;
+        assert!(on_screen(&mut app, "Save"));
+        let db = lock_by_inactivity(&ctx, &mut app);
+        assert_eq!(
+            app.status_message,
+            texts(Language::English).st_idle_locked_draft
+        );
+        assert!(!on_screen(&mut app, "Save"), "hidden while locked");
+        assert!(app.entry_editor.open && !app.entry_editor.show_password);
+
+        // Closing the tab or the program would lose it: both ask, without naming the entry.
+        app.request_close(PendingClose::Tab(0));
+        assert!(on_screen(&mut app, "Discard draft"));
+        press_key(&ctx, &mut app, Key::Escape);
+        assert_eq!(app.sessions.len(), 1);
+        assert!(app.intercept_window_close());
+        click_label(&ctx, &mut app, "Keep editing");
+
+        // Another vault neither shows it nor takes its place.
+        let other = accessible_showcase(&egui::Context::default());
+        app.sessions.extend(other.sessions);
+        app.active_tab = 1;
+        assert!(!on_screen(&mut app, "Discard draft"));
+        assert!(!app.editor_in_front(), "shortcuts work in the other vault");
+        for action in [PaletteAction::EditEntry, PaletteAction::AddEntry] {
+            app.trigger_action(action);
+            assert!(on_screen(&mut app, "Discard draft") && !app.template_picker.open);
+            click_label(&ctx, &mut app, "Keep editing");
+        }
+        // That vault can be closed without a question about the draft.
+        app.request_close(PendingClose::Tab(1));
+        assert_eq!(app.sessions.len(), 1);
+
+        // Unlocked again: the draft is back and can be saved.
+        app.active_session_mut().unwrap().db = Some(db);
+        assert!(on_screen(&mut app, "Save"));
+        click_label(&ctx, &mut app, "Save");
+        assert!(!app.entry_editor.open);
+        let db = app.active_session().unwrap().db.as_ref().unwrap();
+        let saved = db.root.find_entry_by_uuid(id).expect("entry");
+        assert_eq!(saved.notes, "Typed before lunch");
+    }
+
+    #[test]
+    fn test_saving_a_draft_whose_entry_is_gone_adds_it_back() {
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        let id = app.active_session().unwrap().selected_entry.unwrap();
+        app.trigger_action(PaletteAction::EditEntry);
+        app.entry_editor.draft.notes = "Still here".to_string();
+        let sess = app.active_session_mut().unwrap();
+        let db = sess.db.as_mut().unwrap();
+        db.delete_entry_by_uuid(id, true).unwrap();
+        click_label(&ctx, &mut app, "Save");
+        let db = app.active_session().unwrap().db.as_ref().unwrap();
+        assert_eq!(db.root.find_entry_by_uuid(id).unwrap().notes, "Still here");
     }
 
     #[test]
