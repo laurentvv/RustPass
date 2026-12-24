@@ -47,33 +47,38 @@ impl TemplatePicker {
 
         let (cancelled, dismissed) =
             modal_dialog(ctx, "template_picker", t.tpl_title, 640.0, palette, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui(vec2(220.0, 0.0), |ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for (index, template) in TEMPLATES.iter().enumerate() {
-                                let row = nav_row(
-                                    ui,
-                                    template_icon(template),
-                                    template.name.get(lang),
-                                    index == self.selected,
-                                    None,
-                                    palette,
-                                );
-                                if row.clicked() {
-                                    self.selected = index;
-                                }
-                                confirmed |= row.double_clicked();
-                            }
-                        });
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 190.0).max(120.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.allocate_ui(vec2(220.0, 0.0), |ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    for (index, template) in TEMPLATES.iter().enumerate() {
+                                        let row = nav_row(
+                                            ui,
+                                            template_icon(template),
+                                            template.name.get(lang),
+                                            index == self.selected,
+                                            None,
+                                            palette,
+                                        );
+                                        // Two quick clicks on two templates are not a double-click.
+                                        confirmed |= row.double_clicked() && self.selected == index;
+                                        if row.clicked() {
+                                            self.selected = index;
+                                        }
+                                    }
+                                });
+                            });
+                            ui.add_space(10.0);
+                            ui.vertical(|ui| {
+                                card(ui, palette, |ui| {
+                                    preview(ui, &TEMPLATES[self.selected], palette, lang);
+                                });
+                            });
+                        })
                     });
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        card(ui, palette, |ui| {
-                            preview(ui, &TEMPLATES[self.selected], palette, lang);
-                        });
-                    });
-                });
                 ui.add_space(14.0);
                 let (ok, cancel) =
                     dialog_buttons(ui, primary_button(t.tpl_use, palette), true, palette, t);

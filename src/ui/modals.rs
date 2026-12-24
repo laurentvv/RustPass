@@ -232,7 +232,7 @@ impl EntryEditorModal {
         // A click outside or Escape must not throw away what was typed: only the close and
         // cancel buttons leave the editor.
         let ((committed, cancelled), _) =
-            modal_dialog(ctx, "entry_editor", title, 660.0, palette, |ui| {
+            modal_dialog(ctx, "entry_editor", title, 740.0, palette, |ui| {
                 let attributes = format!(
                     "{} ({})",
                     t.ed_tab_attributes,

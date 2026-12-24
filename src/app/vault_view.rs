@@ -52,6 +52,15 @@ fn has_totp(entry: &Entry) -> bool {
     entry.otp.as_ref().is_some_and(|o| !o.is_empty()) || entry.get_attribute("TOTP Seed").is_some()
 }
 
+/// Largest share of the remaining width the sidebar, then the entry list, may take. What is left
+/// keeps the detail pane readable in a small window or with large text.
+const SIDEBAR_SHARE: f32 = 0.36;
+const LIST_SHARE: f32 = 0.48;
+
+fn column_max(ui: &egui::Ui, share: f32, min: f32, max: f32) -> f32 {
+    (ui.available_width() * share).clamp(min, max)
+}
+
 /// Maps the standard `KeePass` icon number of an entry to the closest vector icon.
 fn entry_icon(entry: &Entry) -> Icon {
     match keepass_icon(entry.icon_id) {
@@ -69,7 +78,7 @@ impl RustPassApp {
             egui::Panel::left("rustpass_sidebar")
                 .resizable(true)
                 .default_size(262.0)
-                .size_range(200.0..=420.0)
+                .size_range(200.0..=column_max(root_ui, SIDEBAR_SHARE, 200.0, 420.0))
                 .show_separator_line(false)
                 .frame(egui::Frame::NONE)
                 .show(root_ui, |ui| {
@@ -81,7 +90,7 @@ impl RustPassApp {
         egui::Panel::left("rustpass_entry_list")
             .resizable(true)
             .default_size(316.0)
-            .size_range(230.0..=560.0)
+            .size_range(200.0..=column_max(root_ui, LIST_SHARE, 200.0, 560.0))
             .show_separator_line(false)
             .frame(
                 egui::Frame::NONE
@@ -710,6 +719,12 @@ impl DetailView<'_> {
 
     fn title(&mut self, ui: &mut egui::Ui) {
         let (t, palette) = (self.t, self.palette);
+        let name = semibold_text(&self.entry.title, 27.0).color(palette.text_primary);
+        let name = |ui: &mut egui::Ui| {
+            ui.add(egui::Label::new(name.clone()).wrap());
+        };
+        // A narrow pane gives the title a line of its own rather than breaking it inside words.
+        let narrow = ui.available_width() < 270.0;
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -723,16 +738,16 @@ impl DetailView<'_> {
                 {
                     self.deferred.action = Some(PaletteAction::EditEntry);
                 }
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    ui.add(
-                        egui::Label::new(
-                            semibold_text(&self.entry.title, 27.0).color(palette.text_primary),
-                        )
-                        .wrap(),
-                    );
-                });
+                if !narrow {
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        name(ui);
+                    });
+                }
             });
         });
+        if narrow {
+            name(ui);
+        }
         if !self.entry.tags.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
@@ -1678,6 +1693,28 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| app.render_frame(ui));
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn columns_leave_room_for_the_detail_pane() {
+        // Smallest window (920 px) at the largest text size (120 %).
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(920.0 / 1.2, 560.0 / 1.2),
+            )),
+            ..Default::default()
+        };
+        let mut left = 0.0;
+        let mut output = ctx.run_ui(input, |ui| {
+            let width = ui.available_width();
+            let sidebar = column_max(ui, SIDEBAR_SHARE, 200.0, 420.0);
+            ui.set_max_width(width - sidebar);
+            left = width - sidebar - column_max(ui, LIST_SHARE, 200.0, 560.0);
+        });
+        output.textures_delta.clear();
+        assert!(left >= 240.0, "only {left} px left for the entry");
     }
 
     #[test]
