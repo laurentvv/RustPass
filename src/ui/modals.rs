@@ -76,9 +76,17 @@ struct ActiveTemplate {
     username: Option<&'static str>,
     password: Option<&'static str>,
     url: Option<&'static str>,
+    /// Title of the section made of the standard credential fields, if the template has one.
+    credentials: Option<&'static str>,
     /// Custom attributes by section title.
     sections: Vec<(&'static str, Vec<TemplateField>)>,
     lang: Language,
+}
+
+/// Heading above the fields of one template section.
+fn section_title(ui: &mut egui::Ui, title: &str, palette: &VaultPalette) {
+    ui.add_space(6.0);
+    ui.label(semibold_text(title, 14.5).color(palette.text_primary));
 }
 
 impl ActiveTemplate {
@@ -162,6 +170,7 @@ impl EntryEditorModal {
             username: name(FieldKind::Username),
             password: name(FieldKind::Password),
             url: name(FieldKind::Url),
+            credentials: template.credentials_title().map(|l| l.get(lang)),
             sections: Vec::new(),
             lang,
         };
@@ -370,6 +379,9 @@ impl EntryEditorModal {
                 self.focus_title = false;
             }
         });
+        if let Some(title) = names.and_then(|n| n.credentials) {
+            section_title(ui, title, palette);
+        }
         form_row(ui, username_label, palette, |ui| {
             input_field(ui, &mut self.draft.username, false, "", None, palette);
         });
@@ -464,8 +476,7 @@ impl EntryEditorModal {
             return;
         };
         for (title, fields) in &template.sections {
-            ui.add_space(6.0);
-            ui.label(semibold_text(*title, 14.5).color(palette.text_primary));
+            section_title(ui, title, palette);
             for field in fields {
                 let (key, kind) = (field.key(), field.kind);
                 let Some(attr) = self
