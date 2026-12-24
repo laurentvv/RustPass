@@ -10,7 +10,7 @@ use crate::i18n::{Language, texts};
 use crate::io::{ExportFormat, export_database, import_csv_into, import_keepass_xml};
 use crate::model::{Attachment, Database, Entry, Group, ProtectedString};
 use crate::search::{SearchContext, SearchQuery};
-use crate::settings::{AppSettings, ThemeChoice};
+use crate::settings::{AppSettings, ThemeChoice, UiDensity};
 use crate::totp::TotpConfig;
 use crate::ui::fonts::configure_fonts;
 use crate::ui::modals::{
@@ -18,7 +18,7 @@ use crate::ui::modals::{
     build_qr_texture, show_about_window, show_shortcuts_window,
 };
 use crate::ui::palette::{CommandPaletteState, PaletteAction};
-use crate::ui::themes::{VaultPalette, apply_theme, strength_color};
+use crate::ui::themes::{VaultPalette, apply_appearance, strength_color};
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, TextureHandle};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -286,8 +286,18 @@ impl RustPassApp {
     /// Initializes `RustPassApp`, loading fonts, theme, user settings, and optional CLI startup vault.
     pub fn new(cc: &eframe::CreationContext<'_>, cli_args: GuiCliArgs) -> Self {
         configure_fonts(&cc.egui_ctx);
-        let settings = AppSettings::load();
-        let palette = apply_theme(&cc.egui_ctx, settings.theme);
+        let mut settings = AppSettings::load();
+        if let Some(ref raw_theme) = cli_args.theme
+            && let Some(parsed) = ThemeChoice::from_cli_str(raw_theme)
+        {
+            settings.theme = parsed;
+        }
+        let palette = apply_appearance(
+            &cc.egui_ctx,
+            settings.theme,
+            settings.density,
+            settings.font_scale_pct,
+        );
 
         let gen_modal = GeneratorModal::new(
             settings.password_generator.clone(),
@@ -388,8 +398,18 @@ impl RustPassApp {
     #[cfg(test)]
     pub fn new_for_test(ctx: &egui::Context, cli_args: GuiCliArgs) -> Self {
         configure_fonts(ctx);
-        let settings = AppSettings::default();
-        let palette = apply_theme(ctx, settings.theme);
+        let mut settings = AppSettings::default();
+        if let Some(ref raw_theme) = cli_args.theme
+            && let Some(parsed) = ThemeChoice::from_cli_str(raw_theme)
+        {
+            settings.theme = parsed;
+        }
+        let palette = apply_appearance(
+            ctx,
+            settings.theme,
+            settings.density,
+            settings.font_scale_pct,
+        );
 
         let gen_modal = GeneratorModal::new(
             settings.password_generator.clone(),
@@ -1450,7 +1470,12 @@ impl eframe::App for RustPassApp {
             let now = Instant::now();
             if now.duration_since(self.follow_system_last_poll) >= Duration::from_secs(5) {
                 self.follow_system_last_poll = now;
-                self.palette = apply_theme(ctx, ThemeChoice::FollowSystem);
+                self.palette = apply_appearance(
+                    ctx,
+                    ThemeChoice::FollowSystem,
+                    self.settings.density,
+                    self.settings.font_scale_pct,
+                );
             }
             ctx.request_repaint_after(Duration::from_secs(5));
         }
@@ -1716,7 +1741,46 @@ impl RustPassApp {
                                 .radio_value(&mut self.settings.theme, choice, choice.label())
                                 .clicked()
                             {
-                                self.palette = apply_theme(ctx, choice);
+                                self.palette = apply_appearance(
+                                    ctx,
+                                    choice,
+                                    self.settings.density,
+                                    self.settings.font_scale_pct,
+                                );
+                                self.settings.save();
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.menu_button(t.density_menu, |ui| {
+                        for d in UiDensity::ALL {
+                            if ui
+                                .radio_value(&mut self.settings.density, d, d.label())
+                                .clicked()
+                            {
+                                self.palette = apply_appearance(
+                                    ctx,
+                                    self.settings.theme,
+                                    d,
+                                    self.settings.font_scale_pct,
+                                );
+                                self.settings.save();
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.menu_button(t.font_size_menu, |ui| {
+                        for (pct, lbl) in [(90u16, "90%"), (100u16, "100%"), (110u16, "110%")] {
+                            if ui
+                                .radio_value(&mut self.settings.font_scale_pct, pct, lbl)
+                                .clicked()
+                            {
+                                self.palette = apply_appearance(
+                                    ctx,
+                                    self.settings.theme,
+                                    self.settings.density,
+                                    pct,
+                                );
                                 self.settings.save();
                                 ui.close();
                             }
@@ -2657,8 +2721,10 @@ impl RustPassApp {
 
                     // Grouped Credentials Card
                     egui::Frame::group(ui.style())
-                        .inner_margin(egui::Margin::same(8))
-                        .corner_radius(6.0)
+                        .fill(palette.bg_surface)
+                        .stroke(egui::Stroke::new(1.0, palette.border))
+                        .inner_margin(egui::Margin::same(10))
+                        .corner_radius(8.0)
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.label(
@@ -2749,8 +2815,10 @@ impl RustPassApp {
                         ctx.request_repaint_after(Duration::from_secs(1));
                         ui.add_space(8.0);
                         egui::Frame::group(ui.style())
-                            .inner_margin(egui::Margin::same(8))
-                            .corner_radius(6.0)
+                            .fill(palette.bg_surface)
+                            .stroke(egui::Stroke::new(1.0, palette.border))
+                            .inner_margin(egui::Margin::same(10))
+                            .corner_radius(8.0)
                             .show(ui, |ui| {
                                 ui.set_min_width(ui.available_width());
                                 ui.weak(t.ins_2fa);
@@ -3006,278 +3074,289 @@ impl RustPassApp {
 
         // 3. Center Entry Table
         let mut ctx_action: Option<PaletteAction> = None;
-        egui::CentralPanel::default().show(root_ui, |ui| {
-            let Some(sess) = self.sessions.get_mut(self.active_tab) else {
-                return;
-            };
-            let Some(ref db) = sess.db else {
-                return;
-            };
-
-            let parsed_q = SearchQuery::parse(&sess.search_query);
-            let search_ctx = SearchContext::from_database(db);
-
-            // Collect entries matching sidebar filter + search query
-            let candidates: Vec<(String, &Entry)> = match sess.sidebar_filter {
-                SidebarFilter::Group(gid) => {
-                    let mut out = Vec::new();
-                    if let Some(grp) = db.root.find_group_by_uuid(gid) {
-                        grp.collect_entries(&grp.name, &mut out);
-                    }
-                    out
-                }
-                SidebarFilter::AllEntries
-                | SidebarFilter::NotesOnly
-                | SidebarFilter::TotpOnly
-                | SidebarFilter::WeakOrReused
-                | SidebarFilter::ExpiredOnly => db.all_entries(false),
-            };
-
-            // Constant query: parse once per process instead of once per frame.
-            static WEAK_OR_REUSED_Q: std::sync::OnceLock<SearchQuery> = std::sync::OnceLock::new();
-            let weak_q = WEAK_OR_REUSED_Q.get_or_init(|| SearchQuery::parse("is:weak | is:reused"));
-            let mut rows: Vec<(String, &Entry, f64, StrengthLevel)> = candidates
-                .into_iter()
-                .filter(|(g_path, entry)| {
-                    let sidebar_ok = match sess.sidebar_filter {
-                        SidebarFilter::NotesOnly => !entry.notes.trim().is_empty(),
-                        SidebarFilter::TotpOnly => {
-                            entry.otp.as_ref().is_some_and(|o| !o.is_empty())
-                                || entry.get_attribute("TOTP Seed").is_some()
-                        }
-                        SidebarFilter::WeakOrReused => weak_q.matches(g_path, entry, &search_ctx),
-                        SidebarFilter::ExpiredOnly => entry.times.is_expired(),
-                        _ => true,
-                    };
-                    sidebar_ok && parsed_q.matches(g_path, entry, &search_ctx)
-                })
-                .map(|(g, e)| {
-                    // One estimate per row: reuse it for both the cell text and color.
-                    let est = estimate_password(e.password.as_str());
-                    (g, e, est.entropy_bits, est.level)
-                })
-                .collect();
-
-            rows.sort_by(|a, b| {
-                let cmp = match sess.sort_col {
-                    SortColumn::Title => a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase()),
-                    SortColumn::Username => {
-                        a.1.username
-                            .to_lowercase()
-                            .cmp(&b.1.username.to_lowercase())
-                    }
-                    SortColumn::Url => a.1.url.to_lowercase().cmp(&b.1.url.to_lowercase()),
-                    SortColumn::Strength => a.2.total_cmp(&b.2),
-                    SortColumn::Modified => {
-                        a.1.times
-                            .last_modification_time
-                            .cmp(&b.1.times.last_modification_time)
-                    }
+        let center_frame = egui::Frame::central_panel(root_ui.style()).fill(palette.bg_canvas);
+        egui::CentralPanel::default()
+            .frame(center_frame)
+            .show(root_ui, |ui| {
+                let Some(sess) = self.sessions.get_mut(self.active_tab) else {
+                    return;
                 };
-                if sess.sort_asc { cmp } else { cmp.reverse() }
-            });
+                let Some(ref db) = sess.db else {
+                    return;
+                };
 
-            // Active search scope bar (visible when scoped to a folder or smart filter)
-            if sess.sidebar_filter != SidebarFilter::AllEntries {
-                let mut reset_scope = false;
+                let parsed_q = SearchQuery::parse(&sess.search_query);
+                let search_ctx = SearchContext::from_database(db);
+
+                // Collect entries matching sidebar filter + search query
+                let candidates: Vec<(String, &Entry)> = match sess.sidebar_filter {
+                    SidebarFilter::Group(gid) => {
+                        let mut out = Vec::new();
+                        if let Some(grp) = db.root.find_group_by_uuid(gid) {
+                            grp.collect_entries(&grp.name, &mut out);
+                        }
+                        out
+                    }
+                    SidebarFilter::AllEntries
+                    | SidebarFilter::NotesOnly
+                    | SidebarFilter::TotpOnly
+                    | SidebarFilter::WeakOrReused
+                    | SidebarFilter::ExpiredOnly => db.all_entries(false),
+                };
+
+                // Constant query: parse once per process instead of once per frame.
+                static WEAK_OR_REUSED_Q: std::sync::OnceLock<SearchQuery> =
+                    std::sync::OnceLock::new();
+                let weak_q =
+                    WEAK_OR_REUSED_Q.get_or_init(|| SearchQuery::parse("is:weak | is:reused"));
+                let mut rows: Vec<(String, &Entry, f64, StrengthLevel)> = candidates
+                    .into_iter()
+                    .filter(|(g_path, entry)| {
+                        let sidebar_ok = match sess.sidebar_filter {
+                            SidebarFilter::NotesOnly => !entry.notes.trim().is_empty(),
+                            SidebarFilter::TotpOnly => {
+                                entry.otp.as_ref().is_some_and(|o| !o.is_empty())
+                                    || entry.get_attribute("TOTP Seed").is_some()
+                            }
+                            SidebarFilter::WeakOrReused => {
+                                weak_q.matches(g_path, entry, &search_ctx)
+                            }
+                            SidebarFilter::ExpiredOnly => entry.times.is_expired(),
+                            _ => true,
+                        };
+                        sidebar_ok && parsed_q.matches(g_path, entry, &search_ctx)
+                    })
+                    .map(|(g, e)| {
+                        // One estimate per row: reuse it for both the cell text and color.
+                        let est = estimate_password(e.password.as_str());
+                        (g, e, est.entropy_bits, est.level)
+                    })
+                    .collect();
+
+                rows.sort_by(|a, b| {
+                    let cmp = match sess.sort_col {
+                        SortColumn::Title => {
+                            a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase())
+                        }
+                        SortColumn::Username => {
+                            a.1.username
+                                .to_lowercase()
+                                .cmp(&b.1.username.to_lowercase())
+                        }
+                        SortColumn::Url => a.1.url.to_lowercase().cmp(&b.1.url.to_lowercase()),
+                        SortColumn::Strength => a.2.total_cmp(&b.2),
+                        SortColumn::Modified => {
+                            a.1.times
+                                .last_modification_time
+                                .cmp(&b.1.times.last_modification_time)
+                        }
+                    };
+                    if sess.sort_asc { cmp } else { cmp.reverse() }
+                });
+
+                // Active search scope bar (visible when scoped to a folder or smart filter)
+                if sess.sidebar_filter != SidebarFilter::AllEntries {
+                    let mut reset_scope = false;
+                    ui.horizontal(|ui| {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(t.scope_label)
+                                .size(11.5)
+                                .color(palette.text_muted),
+                        );
+                        let scope_text = match sess.sidebar_filter {
+                            SidebarFilter::Group(gid) => {
+                                if let Some(path) = db.root.group_path(gid) {
+                                    if path.is_empty() {
+                                        db.root.name.clone()
+                                    } else {
+                                        path.iter()
+                                            .map(|(_, n)| n.as_str())
+                                            .collect::<Vec<_>>()
+                                            .join(" › ")
+                                    }
+                                } else {
+                                    db.root.name.clone()
+                                }
+                            }
+                            SidebarFilter::NotesOnly => t.notes_entries.to_string(),
+                            SidebarFilter::TotpOnly => t.totp_entries.to_string(),
+                            SidebarFilter::WeakOrReused => t.weak_entries.to_string(),
+                            SidebarFilter::ExpiredOnly => t.expired_entries.to_string(),
+                            SidebarFilter::AllEntries => t.all_entries.to_string(),
+                        };
+                        ui.label(RichText::new(scope_text).size(12.0).strong());
+                        ui.weak(format!("({})", rows.len()));
+                        if ui.small_button(t.all_entries).clicked() {
+                            reset_scope = true;
+                        }
+                    });
+                    ui.separator();
+                    if reset_scope {
+                        sess.sidebar_filter = SidebarFilter::AllEntries;
+                    }
+                }
+
+                // Responsive Sortable Column Widths (`break-ui`: zero horizontal clipping across viewport sizes)
+                let avail = (ui.available_width() - 48.0).max(360.0);
+                let w_strength = 68.0_f32;
+                let w_modified = 84.0_f32;
+                let flex = (avail - w_strength - w_modified).max(200.0);
+                let w_title = flex * 0.38;
+                let w_user = flex * 0.28;
+                let w_url = flex * 0.34;
+
+                // Sortable Column Header Row
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(t.scope_label)
-                            .size(11.5)
-                            .color(palette.text_muted),
-                    );
-                    let scope_text = match sess.sidebar_filter {
-                        SidebarFilter::Group(gid) => {
-                            if let Some(path) = db.root.group_path(gid) {
-                                if path.is_empty() {
-                                    db.root.name.clone()
-                                } else {
-                                    path.iter()
-                                        .map(|(_, n)| n.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join(" › ")
-                                }
+                    for (col, label, width) in [
+                        (SortColumn::Title, t.col_title, w_title),
+                        (SortColumn::Username, t.col_username, w_user),
+                        (SortColumn::Url, t.col_url, w_url),
+                        (SortColumn::Strength, t.col_strength, w_strength),
+                        (SortColumn::Modified, t.col_modified, w_modified),
+                    ] {
+                        let arrow = if sess.sort_col == col {
+                            if sess.sort_asc { " ▲" } else { " ▼" }
+                        } else {
+                            ""
+                        };
+                        let btn = ui.add_sized(
+                            [width, 22.0],
+                            egui::Button::new(RichText::new(format!("{label}{arrow}")).strong()),
+                        );
+                        if btn.clicked() {
+                            if sess.sort_col == col {
+                                sess.sort_asc = !sess.sort_asc;
                             } else {
-                                db.root.name.clone()
+                                sess.sort_col = col;
+                                sess.sort_asc = true;
                             }
                         }
-                        SidebarFilter::NotesOnly => t.notes_entries.to_string(),
-                        SidebarFilter::TotpOnly => t.totp_entries.to_string(),
-                        SidebarFilter::WeakOrReused => t.weak_entries.to_string(),
-                        SidebarFilter::ExpiredOnly => t.expired_entries.to_string(),
-                        SidebarFilter::AllEntries => t.all_entries.to_string(),
-                    };
-                    ui.label(RichText::new(scope_text).size(12.0).strong());
-                    ui.weak(format!("({})", rows.len()));
-                    if ui.small_button(t.all_entries).clicked() {
-                        reset_scope = true;
                     }
                 });
                 ui.separator();
-                if reset_scope {
-                    sess.sidebar_filter = SidebarFilter::AllEntries;
-                }
-            }
 
-            // Responsive Sortable Column Widths (`break-ui`: zero horizontal clipping across viewport sizes)
-            let avail = (ui.available_width() - 48.0).max(360.0);
-            let w_strength = 68.0_f32;
-            let w_modified = 84.0_f32;
-            let flex = (avail - w_strength - w_modified).max(200.0);
-            let w_title = flex * 0.38;
-            let w_user = flex * 0.28;
-            let w_url = flex * 0.34;
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (_g_path, entry, bits, level) in rows {
+                            let is_selected = sess.selected_entry == Some(entry.uuid);
+                            let has_2fa = entry.otp.is_some();
+                            let bg = if is_selected {
+                                palette.selection_bg
+                            } else {
+                                Color32::TRANSPARENT
+                            };
 
-            // Sortable Column Header Row
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                for (col, label, width) in [
-                    (SortColumn::Title, t.col_title, w_title),
-                    (SortColumn::Username, t.col_username, w_user),
-                    (SortColumn::Url, t.col_url, w_url),
-                    (SortColumn::Strength, t.col_strength, w_strength),
-                    (SortColumn::Modified, t.col_modified, w_modified),
-                ] {
-                    let arrow = if sess.sort_col == col {
-                        if sess.sort_asc { " ▲" } else { " ▼" }
-                    } else {
-                        ""
-                    };
-                    let btn = ui.add_sized(
-                        [width, 22.0],
-                        egui::Button::new(RichText::new(format!("{label}{arrow}")).strong()),
-                    );
-                    if btn.clicked() {
-                        if sess.sort_col == col {
-                            sess.sort_asc = !sess.sort_asc;
-                        } else {
-                            sess.sort_col = col;
-                            sess.sort_asc = true;
-                        }
-                    }
-                }
-            });
-            ui.separator();
-
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for (_g_path, entry, bits, level) in rows {
-                        let is_selected = sess.selected_entry == Some(entry.uuid);
-                        let has_2fa = entry.otp.is_some();
-                        let bg = if is_selected {
-                            palette.selection_bg
-                        } else {
-                            Color32::TRANSPARENT
-                        };
-
-                        let frame_resp = egui::Frame::NONE
-                            .fill(bg)
-                            .inner_margin(egui::Margin::symmetric(6, 4))
-                            .corner_radius(4.0)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let title_badge = if has_2fa {
-                                        format!("{} [2FA]", entry.title)
-                                    } else {
-                                        entry.title.clone()
-                                    };
-                                    ui.add_sized(
-                                        [w_title, 20.0],
-                                        egui::Label::new(RichText::new(title_badge).strong())
-                                            .truncate(),
-                                    );
-                                    ui.add_sized(
-                                        [w_user, 20.0],
-                                        egui::Label::new(
-                                            RichText::new(&entry.username).monospace().size(12.5),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.add_sized(
-                                        [w_url, 20.0],
-                                        egui::Label::new(
-                                            RichText::new(&entry.url)
-                                                .size(12.0)
-                                                .color(palette.text_muted),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.add_sized(
-                                        [w_strength, 20.0],
-                                        egui::Label::new(
-                                            RichText::new(format!("{bits:.0} b"))
-                                                .monospace()
-                                                .color(strength_color(level, &palette)),
-                                        ),
-                                    );
-                                    ui.add_sized(
-                                        [w_modified, 20.0],
-                                        egui::Label::new(
-                                            RichText::new(
-                                                entry
-                                                    .times
-                                                    .last_modification_time
-                                                    .format("%Y-%m-%d")
-                                                    .to_string(),
+                            let frame_resp = egui::Frame::NONE
+                                .fill(bg)
+                                .inner_margin(egui::Margin::symmetric(6, 4))
+                                .corner_radius(4.0)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let title_badge = if has_2fa {
+                                            format!("{} [2FA]", entry.title)
+                                        } else {
+                                            entry.title.clone()
+                                        };
+                                        ui.add_sized(
+                                            [w_title, 20.0],
+                                            egui::Label::new(RichText::new(title_badge).strong())
+                                                .truncate(),
+                                        );
+                                        ui.add_sized(
+                                            [w_user, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(&entry.username)
+                                                    .monospace()
+                                                    .size(12.5),
                                             )
-                                            .size(12.0)
-                                            .weak(),
-                                        ),
-                                    );
+                                            .truncate(),
+                                        );
+                                        ui.add_sized(
+                                            [w_url, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(&entry.url)
+                                                    .size(12.0)
+                                                    .color(palette.text_muted),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.add_sized(
+                                            [w_strength, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(format!("{bits:.0} b"))
+                                                    .monospace()
+                                                    .color(strength_color(level, &palette)),
+                                            ),
+                                        );
+                                        ui.add_sized(
+                                            [w_modified, 20.0],
+                                            egui::Label::new(
+                                                RichText::new(
+                                                    entry
+                                                        .times
+                                                        .last_modification_time
+                                                        .format("%Y-%m-%d")
+                                                        .to_string(),
+                                                )
+                                                .size(12.0)
+                                                .weak(),
+                                            ),
+                                        );
+                                    });
                                 });
-                            });
 
-                        let interact = ui.interact(
-                            frame_resp.response.rect,
-                            ui.scope_id().with(entry.uuid),
-                            egui::Sense::click(),
-                        );
-                        if interact.clicked() && sess.selected_entry != Some(entry.uuid) {
-                            sess.selected_entry = Some(entry.uuid);
-                            sess.reveal_inspector_pw = !self.settings.mask_passwords_by_default;
-                            sess.inspector_qr_cache = None;
-                        }
-                        if interact.double_clicked() {
-                            sess.selected_entry = Some(entry.uuid);
-                            ctx_action = Some(PaletteAction::EditEntry);
-                        }
-                        interact.context_menu(|ui| {
-                            sess.selected_entry = Some(entry.uuid);
-                            if ui.button(t.copy_password).clicked() {
-                                ui.close();
-                                ctx_action = Some(PaletteAction::CopyPassword);
+                            let interact = ui.interact(
+                                frame_resp.response.rect,
+                                ui.scope_id().with(entry.uuid),
+                                egui::Sense::click(),
+                            );
+                            if interact.clicked() && sess.selected_entry != Some(entry.uuid) {
+                                sess.selected_entry = Some(entry.uuid);
+                                sess.reveal_inspector_pw = !self.settings.mask_passwords_by_default;
+                                sess.inspector_qr_cache = None;
                             }
-                            if ui.button(t.copy_username).clicked() {
-                                ui.close();
-                                ctx_action = Some(PaletteAction::CopyUsername);
-                            }
-                            if ui.button(t.copy_totp).clicked() {
-                                ui.close();
-                                ctx_action = Some(PaletteAction::CopyTotp);
-                            }
-                            if ui.button(t.perform_autotype).clicked() {
-                                ui.close();
-                                ctx_action = Some(PaletteAction::PerformAutoType);
-                            }
-                            ui.separator();
-                            if ui.button(t.edit_entry).clicked() {
-                                ui.close();
+                            if interact.double_clicked() {
+                                sess.selected_entry = Some(entry.uuid);
                                 ctx_action = Some(PaletteAction::EditEntry);
                             }
-                            if ui.button(t.clone_entry).clicked() {
-                                ui.close();
-                                ctx_action = Some(PaletteAction::CloneEntry);
-                            }
-                            if ui.button(t.delete_entry).clicked() {
-                                ui.close();
-                                ctx_action = Some(PaletteAction::DeleteEntry);
-                            }
-                        });
-                    }
-                });
-        });
+                            interact.context_menu(|ui| {
+                                sess.selected_entry = Some(entry.uuid);
+                                if ui.button(t.copy_password).clicked() {
+                                    ui.close();
+                                    ctx_action = Some(PaletteAction::CopyPassword);
+                                }
+                                if ui.button(t.copy_username).clicked() {
+                                    ui.close();
+                                    ctx_action = Some(PaletteAction::CopyUsername);
+                                }
+                                if ui.button(t.copy_totp).clicked() {
+                                    ui.close();
+                                    ctx_action = Some(PaletteAction::CopyTotp);
+                                }
+                                if ui.button(t.perform_autotype).clicked() {
+                                    ui.close();
+                                    ctx_action = Some(PaletteAction::PerformAutoType);
+                                }
+                                ui.separator();
+                                if ui.button(t.edit_entry).clicked() {
+                                    ui.close();
+                                    ctx_action = Some(PaletteAction::EditEntry);
+                                }
+                                if ui.button(t.clone_entry).clicked() {
+                                    ui.close();
+                                    ctx_action = Some(PaletteAction::CloneEntry);
+                                }
+                                if ui.button(t.delete_entry).clicked() {
+                                    ui.close();
+                                    ctx_action = Some(PaletteAction::DeleteEntry);
+                                }
+                            });
+                        }
+                    });
+            });
 
         if let Some(act) = ctx_action {
             self.trigger_action(act);

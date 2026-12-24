@@ -1,8 +1,8 @@
 //! Visual themes and color tokens for the `RustPass` desktop interface.
 
 use crate::generator::StrengthLevel;
-use crate::settings::ThemeChoice;
-use eframe::egui::{self, Color32, CornerRadius, Stroke};
+use crate::settings::{ThemeChoice, UiDensity};
+use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
 
 /// Resolved semantic color palette used by custom vault widgets.
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +75,21 @@ pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
             warning: rgb(245, 158, 11),
             danger: rgb(239, 68, 68),
         },
+        ThemeChoice::RelayDark => VaultPalette {
+            dark: true,
+            bg_canvas: rgb(9, 19, 17),
+            bg_sidebar: rgb(13, 27, 24),
+            bg_surface: rgb(18, 37, 33),
+            bg_elevated: rgb(24, 49, 43),
+            selection_bg: rgb(21, 61, 52),
+            border: rgb(31, 61, 54),
+            text_primary: rgb(232, 244, 240),
+            text_muted: rgb(134, 168, 159),
+            accent: rgb(34, 197, 155),
+            success: rgb(52, 211, 153),
+            warning: rgb(245, 158, 11),
+            danger: rgb(248, 113, 113),
+        },
         ThemeChoice::ObsidianDark => VaultPalette {
             dark: true,
             bg_canvas: rgb(15, 16, 22),
@@ -120,6 +135,21 @@ pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
             warning: rgb(181, 137, 0),
             danger: rgb(220, 50, 47),
         },
+        ThemeChoice::WorkspaceLight => VaultPalette {
+            dark: false,
+            bg_canvas: rgb(248, 250, 252),
+            bg_sidebar: rgb(241, 245, 249),
+            bg_surface: rgb(255, 255, 255),
+            bg_elevated: rgb(238, 242, 247),
+            selection_bg: rgb(219, 234, 254),
+            border: rgb(203, 213, 225),
+            text_primary: rgb(15, 23, 42),
+            text_muted: rgb(100, 116, 139),
+            accent: rgb(37, 99, 235),
+            success: rgb(22, 163, 74),
+            warning: rgb(217, 119, 6),
+            danger: rgb(220, 38, 38),
+        },
         ThemeChoice::FluentLight => VaultPalette {
             dark: false,
             bg_canvas: rgb(249, 250, 251),
@@ -153,8 +183,18 @@ pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
     }
 }
 
-/// Applies `palette` onto an `egui::Context` with refined spacing and widget strokes.
+/// Applies `choice` with default density and 100% font scale.
 pub fn apply_theme(ctx: &egui::Context, choice: ThemeChoice) -> VaultPalette {
+    apply_appearance(ctx, choice, UiDensity::Standard, 100)
+}
+
+/// Applies `choice`, `density`, and `font_scale_pct` (`90..=120`) onto an `egui::Context`.
+pub fn apply_appearance(
+    ctx: &egui::Context,
+    choice: ThemeChoice,
+    density: UiDensity,
+    font_scale_pct: u16,
+) -> VaultPalette {
     let p = resolve_palette(choice);
     let mut v = if p.dark {
         egui::Visuals::dark()
@@ -181,21 +221,55 @@ pub fn apply_theme(ctx: &egui::Context, choice: ThemeChoice) -> VaultPalette {
     v.widgets.inactive.weak_bg_fill = p.bg_elevated;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
-    v.widgets.inactive.corner_radius = CornerRadius::same(5);
+    v.widgets.inactive.corner_radius = CornerRadius::same(6);
 
     v.widgets.hovered.bg_fill = p.selection_bg;
     v.widgets.hovered.weak_bg_fill = p.selection_bg;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
-    v.widgets.hovered.corner_radius = CornerRadius::same(5);
+    v.widgets.hovered.corner_radius = CornerRadius::same(6);
 
     v.widgets.active.bg_fill = p.selection_bg;
     v.widgets.active.weak_bg_fill = p.selection_bg;
     v.widgets.active.bg_stroke = Stroke::new(1.5, p.accent);
     v.widgets.active.fg_stroke = Stroke::new(1.0, p.text_primary);
-    v.widgets.active.corner_radius = CornerRadius::same(5);
+    v.widgets.active.corner_radius = CornerRadius::same(6);
 
     ctx.set_visuals(v);
+
+    let scale = (f32::from(font_scale_pct.clamp(85, 125))) / 100.0;
+    ctx.all_styles_mut(|style| {
+        match density {
+            UiDensity::Compact => {
+                style.spacing.item_spacing = egui::vec2(6.0, 3.0);
+                style.spacing.button_padding = egui::vec2(6.0, 2.0);
+            }
+            UiDensity::Standard => {
+                style.spacing.item_spacing = egui::vec2(8.0, 5.0);
+                style.spacing.button_padding = egui::vec2(8.0, 4.0);
+            }
+            UiDensity::Comfortable => {
+                style.spacing.item_spacing = egui::vec2(10.0, 7.0);
+                style.spacing.button_padding = egui::vec2(10.0, 6.0);
+            }
+        }
+        style
+            .text_styles
+            .insert(TextStyle::Small, FontId::proportional(11.0 * scale));
+        style
+            .text_styles
+            .insert(TextStyle::Body, FontId::proportional(13.5 * scale));
+        style
+            .text_styles
+            .insert(TextStyle::Button, FontId::proportional(13.0 * scale));
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, FontId::monospace(13.0 * scale));
+        style
+            .text_styles
+            .insert(TextStyle::Heading, FontId::proportional(18.0 * scale));
+    });
+
     p
 }
 

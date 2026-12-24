@@ -5,6 +5,34 @@ use crate::i18n::Language;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Interface spacing density preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+impl UiDensity {
+    /// All selectable density presets.
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Standard, Self::Comfortable];
+
+    /// Display label in the View → Density menu.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Standard => "Standard",
+            Self::Comfortable => "Comfortable",
+        }
+    }
+}
+
+const fn default_font_scale_pct() -> u16 {
+    100
+}
+
 /// Selectable visual themes in `RustPass`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeChoice {
@@ -13,12 +41,16 @@ pub enum ThemeChoice {
     /// KeePassXC-inspired Emerald Dark (deep slate + emerald accent).
     #[default]
     EmeraldDark,
+    /// Relay Dark (deep forest surfaces + crisp emerald accent).
+    RelayDark,
     /// High-contrast Obsidian Dark (`#12151C` + warm amber-rust accent).
     ObsidianDark,
     /// Windows 11 Fluent Dark.
     FluentDark,
     /// Solarized Dark.
     SolarizedDark,
+    /// Workspace Light (soft slate sidebar + crisp white cards + blue accent).
+    WorkspaceLight,
     /// Windows 11 Fluent Light.
     FluentLight,
     /// Crisp Classic Light with emerald accent.
@@ -27,12 +59,14 @@ pub enum ThemeChoice {
 
 impl ThemeChoice {
     /// All selectable themes in menu order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::FollowSystem,
         Self::EmeraldDark,
+        Self::RelayDark,
         Self::ObsidianDark,
         Self::FluentDark,
         Self::SolarizedDark,
+        Self::WorkspaceLight,
         Self::FluentLight,
         Self::ClassicLight,
     ];
@@ -43,11 +77,30 @@ impl ThemeChoice {
         match self {
             Self::FollowSystem => "Follow Windows Theme",
             Self::EmeraldDark => "Emerald Vault Dark (Default)",
+            Self::RelayDark => "Relay Dark",
             Self::ObsidianDark => "Obsidian Rust Dark",
             Self::FluentDark => "Fluent Dark",
             Self::SolarizedDark => "Solarized Dark",
+            Self::WorkspaceLight => "Workspace Light",
             Self::FluentLight => "Fluent Light",
             Self::ClassicLight => "Classic Emerald Light",
+        }
+    }
+
+    /// Parses a CLI `--theme` identifier (case-insensitive).
+    #[must_use]
+    pub fn from_cli_str(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "system" | "follow" => Some(Self::FollowSystem),
+            "emerald" | "emerald-dark" => Some(Self::EmeraldDark),
+            "relay" | "relay-dark" => Some(Self::RelayDark),
+            "obsidian" | "obsidian-dark" => Some(Self::ObsidianDark),
+            "fluent-dark" => Some(Self::FluentDark),
+            "solarized" | "solarized-dark" => Some(Self::SolarizedDark),
+            "workspace" | "workspace-light" => Some(Self::WorkspaceLight),
+            "fluent-light" => Some(Self::FluentLight),
+            "classic" | "classic-light" => Some(Self::ClassicLight),
+            _ => None,
         }
     }
 }
@@ -57,6 +110,12 @@ impl ThemeChoice {
 pub struct AppSettings {
     /// Selected visual theme.
     pub theme: ThemeChoice,
+    /// Interface spacing density.
+    #[serde(default)]
+    pub density: UiDensity,
+    /// UI font scale percentage (`90`, `100`, or `110`).
+    #[serde(default = "default_font_scale_pct")]
+    pub font_scale_pct: u16,
     /// Selected interface language.
     pub language: Language,
     /// Seconds before copied secrets are automatically wiped from the OS clipboard (`0` = disabled).
@@ -79,6 +138,8 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::EmeraldDark,
+            density: UiDensity::Standard,
+            font_scale_pct: 100,
             language: Language::English,
             clipboard_clear_seconds: 12,
             auto_lock_idle_seconds: 300,
