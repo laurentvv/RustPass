@@ -102,22 +102,29 @@ impl RustPassApp {
 
         egui::CentralPanel::no_frame().show(root_ui, |ui| {
             paint_panel(ui, &palette);
-            egui::ScrollArea::vertical()
+            let mut area = egui::ScrollArea::vertical()
                 .id_salt("entry_detail")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    egui::Frame::NONE
-                        .inner_margin(egui::Margin {
-                            left: 30,
-                            right: 26,
-                            top: 20,
-                            bottom: 28,
-                        })
-                        .show(ui, |ui| {
-                            ui.set_max_width(ui.available_width().min(820.0));
-                            self.render_detail(ui, ctx, &mut deferred);
-                        });
-                });
+                .auto_shrink([false, false]);
+            // Another entry opens at its title, wherever the previous one was scrolled to.
+            let shown = self.active_session().and_then(|s| s.selected_entry);
+            let last = egui::Id::unique("entry_detail_shown");
+            if ui.data(|d| d.get_temp::<Option<uuid::Uuid>>(last)) != Some(shown) {
+                ui.data_mut(|d| d.insert_temp(last, shown));
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show(ui, |ui| {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin {
+                        left: 30,
+                        right: 26,
+                        top: 20,
+                        bottom: 28,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width().min(820.0));
+                        self.render_detail(ui, ctx, &mut deferred);
+                    });
+            });
         });
 
         self.render_group_dialogs(ctx, &mut deferred);

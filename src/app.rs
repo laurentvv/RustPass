@@ -2516,6 +2516,77 @@ mod tests {
     }
 
     #[test]
+    fn test_gui_another_entry_opens_at_its_title() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        // Draws one frame and returns how far down the entry's title is.
+        let title_y = |app: &mut RustPassApp, title: &str, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1240.0, 560.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.render_frame(ui));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.expect("enabled");
+            tree.nodes
+                .iter()
+                .filter(|(_, n)| n.value() == Some(title) || n.label() == Some(title))
+                .filter_map(|(_, n)| n.bounds())
+                .filter(|b| b.x0 > 580.0)
+                .map(|b| b.y0)
+                .next()
+        };
+        let uuid_of = |app: &RustPassApp, title: &str| {
+            let db = app.active_session().unwrap().db.as_ref().unwrap();
+            let all = db.all_entries(false);
+            all.iter().find(|(_, e)| e.title == title).unwrap().1.uuid
+        };
+        let (first, second) = ("ESXi-Node-01", "GitHub Enterprise");
+        let ids = (uuid_of(&app, first), uuid_of(&app, second));
+
+        app.active_session_mut().unwrap().selected_entry = Some(ids.0);
+        for _ in 0..3 {
+            title_y(&mut app, first, vec![]);
+        }
+        let top = title_y(&mut app, first, vec![]).expect("title drawn");
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        };
+        let over = egui::Event::PointerMoved(egui::pos2(900.0, 300.0));
+        title_y(&mut app, first, vec![over]);
+        title_y(&mut app, first, vec![wheel]);
+        for _ in 0..20 {
+            title_y(&mut app, first, vec![]);
+        }
+        assert!(
+            title_y(&mut app, first, vec![]).is_none_or(|y| y < top - 50.0),
+            "the page scrolled"
+        );
+
+        app.active_session_mut().unwrap().selected_entry = Some(ids.1);
+        for _ in 0..3 {
+            title_y(&mut app, second, vec![]);
+        }
+        let y = title_y(&mut app, second, vec![]).expect("title drawn");
+        assert!((y - top).abs() < 1.0, "title at {y}, expected {top}");
+    }
+
+    #[test]
     fn test_gui_window_close_button_protects_edits() {
         let ctx = egui::Context::default();
         let cli = || GuiCliArgs {
