@@ -124,6 +124,17 @@ impl EntryTemplate {
             .find(|f| f.kind == kind && !kind.is_custom())
             .map(|f| f.label)
     }
+
+    /// Title of the section holding only standard credentials, such as "iDRAC / IPMI".
+    /// Notes are left out: the editor already names them.
+    #[must_use]
+    pub fn credentials_title(&self) -> Option<Label> {
+        let standard = |f: &TemplateField| !f.kind.is_custom() && f.kind != FieldKind::Notes;
+        self.sections
+            .iter()
+            .find(|s| !s.fields.is_empty() && s.fields.iter().all(standard))
+            .map(|s| s.title)
+    }
 }
 
 const fn f(kind: FieldKind, en: &'static str, fr: &'static str) -> TemplateField {
@@ -322,6 +333,21 @@ pub const TEMPLATES: &[EntryTemplate] = &[
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn every_section_title_has_a_place_in_the_editor() {
+        for template in TEMPLATES {
+            let standard_only: Vec<_> = template
+                .sections
+                .iter()
+                .filter(|s| s.fields.iter().all(|f| !f.kind.is_custom()))
+                .filter(|s| s.fields.iter().any(|f| f.kind != FieldKind::Notes))
+                .map(|s| s.title)
+                .collect();
+            let shown: Vec<_> = template.credentials_title().into_iter().collect();
+            assert_eq!(standard_only, shown, "{}", template.name.en);
+        }
+    }
 
     #[test]
     fn template_fields_map_to_distinct_kdbx_strings() {
