@@ -5,6 +5,7 @@
 `RustPass` was engineered via the **REAP (`universal-asset-ripper` + `clean-room-port`)** black-box reconnaissance workflow against an installed Windows x86_64 binary distribution of **KeePassXC 2.8.0** (`C:\Program Files\KeePassXC`).
 
 1. **Zero Upstream Source Inspection**: No GPLv2/GPLv3 C++ source files from KeePassXC were read, translated, or copied, and no icons, translations (`.qm`), or UI assets from `C:\Program Files\KeePassXC` are embedded in this repository.
+   - *Exception recorded on 2026-12-24*: while choosing how to store additional URLs and sections, short excerpts of KeePassXC 2.7.10 sources (attribute names, `CustomData` reading and writing) were viewed online. No code was copied. The conventions used here rest on independent evidence instead: the KeePass format documentation (`Entry/CustomData`), the `KP2A_URL` and `CustomData` strings found in the installed `keepassxc-cli.exe` 2.8.0, and the black-box tests in `tests/keepassxc_metadata.rs`.
 2. **Public Format & Cryptographic Specifications**:
    - KeePass KDBX 3.1 & KDBX 4.0/4.1 binary container specification (magic signature `0x9AA2D903 0xB54BFB67`, outer TLV headers, `VariantDictionary`, SHA-256 + HMAC-SHA-256 header authentication, 64-byte per-block derived HMAC-SHA-256 block stream, GZip inner header + `KeePassFile` XML schema, Base64 `i64 LE` timestamps from `0001-01-01T00:00:00Z`).
    - Key File v2.0 `.keyx` XML schema (`SHA-256(key)[0..4]` uppercase hex `Hash` attribute) and v1.00 / hex / raw / SHA-256 keyfile derivation.
@@ -90,6 +91,9 @@ each with a security or data-integrity rationale:
   `<CustomData>` (KeePassXC-Browser settings), `<PreviousParentGroup>`, `<QualityCheck>` and
   the UI-state group references (`EntryTemplatesGroup`, `LastSelectedGroup`,
   `LastTopVisibleGroup`) are parsed and written back instead of being reset.
+- **Additional URLs** use the custom fields `KP2A_URL`, `KP2A_URL_1`… shared by KeePassXC and
+  Keepass2Android. The main URL stays in `URL`. `RustPass` lists and searches them, but its own
+  browser proxy still matches the main URL only; the other applications may fill on all of them.
 - **All vault crypto runs off the UI thread** (open/create/save/unlock/merge): the window
   stays responsive (spinner + localized progress) while Argon2 derives; a headless test
   drives the spawn → poll → apply cycle.

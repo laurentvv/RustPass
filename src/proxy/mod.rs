@@ -684,6 +684,22 @@ mod tests {
     }
 
     #[test]
+    fn additional_urls_do_not_allow_browser_filling() {
+        let mut db = test_db();
+        db.resolve_entry_mut("Web/GitHub")
+            .expect("entry")
+            .add_additional_url("https://other.example");
+        let mut session = BrowserSession::new(Some(&db));
+        session.allow_plaintext_logins = true;
+        let request =
+            |url: &str| decode_frame(&json!({"action": "get-logins", "url": url, "nonce": "n"}));
+        let main = handle_browser_message(&request("https://github.com"), &mut session);
+        assert_eq!(main["count"], 1);
+        let other = handle_browser_message(&request("https://other.example"), &mut session);
+        assert!(!other.to_string().contains("ghp_secret"), "{other}");
+    }
+
+    #[test]
     fn native_messaging_frame_roundtrip_and_login_lookup_in_explicit_test_mode() {
         let db = test_db();
         let decoded = decode_frame(&json!({

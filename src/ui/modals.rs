@@ -19,8 +19,8 @@ use crate::ui::markdown::render_markdown_preview;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
 use crate::ui::vectors::Icon;
 use crate::ui::widgets::{
-    dialog_buttons, form_dialog, form_row, icon_button, input_field, modal_dialog, primary_button,
-    segmented, semibold_text,
+    accent_button, dialog_buttons, form_dialog, form_row, icon_button, input_field, modal_dialog,
+    primary_button, segmented, semibold_text,
 };
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 use std::collections::BTreeSet;
@@ -339,6 +339,9 @@ impl EntryEditorModal {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
+        entry
+            .custom_attributes
+            .retain(|a| !a.value.is_empty() || !a.is_additional_url());
         if let Some(ref template) = self.template {
             entry
                 .custom_attributes
@@ -437,6 +440,7 @@ impl EntryEditorModal {
             let hint = "https://example.com";
             input_field(ui, &mut self.draft.url, false, hint, None, palette);
         });
+        self.ui_additional_urls(ui, palette, t);
 
         self.ui_template_fields(ui, palette, t);
 
@@ -479,6 +483,38 @@ impl EntryEditorModal {
                 notes_preview(&mut cols[1], &self.draft.notes, palette, "ed_md_split");
             }),
         }
+    }
+
+    /// Websites besides the main one, stored the way `KeePassXC` does.
+    fn ui_additional_urls(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
+        let mut removed = None;
+        let mut number = 1;
+        for (index, attr) in self.draft.custom_attributes.iter_mut().enumerate() {
+            if !attr.is_additional_url() {
+                continue;
+            }
+            number += 1;
+            let label = crate::i18n::fill(t.ins_url_n, &[&number]);
+            form_row(ui, &label, palette, |ui| {
+                let mut value = attr.value.as_str().to_string();
+                let remove = Some((Icon::Trash, t.ed_remove_url));
+                let (field, clicked) = input_field(ui, &mut value, false, "", remove, palette);
+                if field.changed() {
+                    attr.value = ProtectedString::new(value);
+                }
+                if clicked {
+                    removed = Some(index);
+                }
+            });
+        }
+        if let Some(index) = removed {
+            self.draft.custom_attributes.remove(index);
+        }
+        form_row(ui, "", palette, |ui| {
+            if accent_button(ui, Some(Icon::Plus), t.ed_add_url, palette).clicked() {
+                self.draft.add_additional_url("");
+            }
+        });
     }
 
     /// Extra fields of the chosen template, grouped by section.
