@@ -25,7 +25,7 @@ pub enum PickerAction {
 
 /// Change asked in the menu of a template.
 enum Edit {
-    Open(TemplateEditor),
+    Open(Box<TemplateEditor>),
     Place { other: String, after: bool },
     Hide(bool),
     AskDelete,
@@ -138,7 +138,7 @@ impl TemplatePicker {
                 ui.horizontal(|ui| {
                     if accent_button(ui, Some(Icon::Plus), t.tpl_new, palette).clicked() {
                         let blank = CustomTemplate::new(t.tpl_new);
-                        edit = Some(Edit::Open(TemplateEditor::create(blank)));
+                        edit = Some(Edit::Open(Box::new(TemplateEditor::create(blank))));
                     }
                     if !settings.hidden.is_empty() {
                         let label = fill(t.tpl_show_hidden, &[&settings.hidden.len()]);
@@ -184,7 +184,7 @@ impl TemplatePicker {
             self.open = false;
         }
         match edit? {
-            Edit::Open(editor) => self.editor = Some(editor),
+            Edit::Open(editor) => self.editor = Some(*editor),
             Edit::AskDelete => self.confirm_delete = true,
             Edit::Place { other, after } => {
                 settings.place(&self.selected, &other, after);
@@ -229,10 +229,10 @@ impl TemplatePicker {
                     };
                     if let Template::Custom(custom) = template {
                         let editor = TemplateEditor::edit((*custom).clone());
-                        item(ui, true, t.tpl_edit, Edit::Open(editor));
+                        item(ui, true, t.tpl_edit, Edit::Open(Box::new(editor)));
                     }
                     let copy = template.duplicate(&fill(t.tpl_copy_name, &[&name]));
-                    let copy = Edit::Open(TemplateEditor::create(copy));
+                    let copy = Edit::Open(Box::new(TemplateEditor::create(copy)));
                     item(ui, true, t.tpl_duplicate, copy);
                     ui.separator();
                     let mut place =
