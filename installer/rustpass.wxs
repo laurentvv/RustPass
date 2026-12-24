@@ -2,8 +2,8 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
     Name="RustPass"
-    Manufacturer="Laurent VOLFF"
-    Version="0.1.0"
+    Manufacturer="laurentvv"
+    Version="0.2.0"
     UpgradeCode="94B2D810-4D3C-4E91-9A2E-8C71E5A03F12"
     Scope="perMachine">
 
