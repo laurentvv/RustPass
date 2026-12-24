@@ -94,6 +94,8 @@ cargo test
 cargo build --release
 ```
 
+Linux is checked from Windows through WSL (Ubuntu): copy the tree inside WSL, then run the same commands with `--locked`. WSLg shows the desktop app. A change to `Cargo.toml` is not done before that build passes, because Windows needs none of the X11/Wayland features and hides their absence.
+
 ### Business invariants (never break)
 - **Zero plaintext master keys or passwords leaked**: wrap composite keys, master passwords, and protected entry values in `zeroize::Zeroizing` in memory; never log secrets or write unencrypted vault secrets to settings files.
 - **Atomic vault writes**: always write `.kdbx` saves to a sibling `.kdbx.tmp` file and atomically rename over the destination path so an interrupted write never corrupts an existing vault.
