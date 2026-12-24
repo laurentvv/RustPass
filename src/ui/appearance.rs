@@ -36,7 +36,8 @@ pub fn show_appearance_dialog(
         640.0,
         palette,
         |ui| {
-            theme_grid(ui, &mut settings.theme, palette);
+            // Scoped: the card spacing must not reach the rows below.
+            ui.scope(|ui| theme_grid(ui, &mut settings.theme, palette));
             ui.add_space(8.0);
             card_divider(ui, palette);
             form_row(ui, t.appearance_follow_system, palette, |ui| {
