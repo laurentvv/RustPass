@@ -140,11 +140,12 @@ impl RustPassApp {
         let Some(sess) = self.active_session_mut() else {
             return;
         };
-        let scope = match (sess.sidebar_filter, sess.db.as_ref()) {
+        let scope = match (&sess.sidebar_filter, sess.db.as_ref()) {
             (SidebarFilter::Group(gid), Some(db)) => {
-                db.root.find_group_by_uuid(gid).map(|g| g.name.clone())
+                db.root.find_group_by_uuid(*gid).map(|g| g.name.clone())
             }
             (SidebarFilter::NotesOnly, _) => Some(t.notes_entries.to_string()),
+            (SidebarFilter::Tag(tag), _) => Some(format!("#{tag}")),
             _ => None,
         };
         let hint = scope.map_or_else(

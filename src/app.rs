@@ -63,10 +63,12 @@ impl egui::Plugin for ClipboardOutput {
 }
 
 /// Sidebar selection mode inside an unlocked vault tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarFilter {
     AllEntries,
     Group(Uuid),
+    /// Entries of every group carrying exactly this tag.
+    Tag(String),
     NotesOnly,
     TotpOnly,
     WeakOrReused,
@@ -94,6 +96,8 @@ pub struct VaultSession {
     pub sidebar_filter: SidebarFilter,
     /// UI-only set of collapsed group UUIDs (never mutates the KDBX model or marks dirty).
     pub collapsed_groups: HashSet<Uuid>,
+    /// UI-only: whether the sidebar lists the individual tags.
+    pub tags_expanded: bool,
     /// UI-only toggle to collapse the left group tree sidebar for wider entry/inspector view.
     pub sidebar_collapsed: bool,
     pub selected_entry: Option<Uuid>,
@@ -128,6 +132,7 @@ impl VaultSession {
             unlock_error: None,
             sidebar_filter: SidebarFilter::AllEntries,
             collapsed_groups,
+            tags_expanded: false,
             sidebar_collapsed: false,
             selected_entry: first_entry,
             search_query: String::new(),
@@ -1093,8 +1098,8 @@ impl RustPassApp {
         let Some(ref db) = sess.db else {
             return;
         };
-        let group = match sess.sidebar_filter {
-            SidebarFilter::Group(id) => id,
+        let group = match &sess.sidebar_filter {
+            SidebarFilter::Group(id) => *id,
             _ => db.root.uuid,
         };
         self.entry_editor.open_new(
@@ -1126,6 +1131,7 @@ impl RustPassApp {
                     unlock_error: None,
                     sidebar_filter: SidebarFilter::AllEntries,
                     collapsed_groups: HashSet::new(),
+                    tags_expanded: false,
                     sidebar_collapsed: false,
                     selected_entry: None,
                     search_query: String::new(),
