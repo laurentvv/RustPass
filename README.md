@@ -92,7 +92,7 @@
 | Binary | Role | Description |
 | :--- | :--- | :--- |
 | **`rustpass.exe`** | Desktop GUI | GPU-accelerated desktop password manager with multi-vault tabs, command palette (`Ctrl+Shift+P`), and live TOTP clock. |
-| **`rustpass-cli.exe`** | Automation CLI | Full-featured 25-subcommand CLI for scripting, headless servers, and terminal workflows. |
+| **`rustpass-cli.exe`** | Automation CLI | Full-featured 29-subcommand CLI for scripting, headless servers, and terminal workflows. |
 | **`rustpass-proxy.exe`** | Browser Proxy | High-throughput `u32 LE` JSON stdio Native Messaging host for browser auto-fill integration. |
 
 ---
@@ -199,7 +199,7 @@ Release binaries will be generated in `target/release/`:
 
 ## CLI Cheatsheet (`rustpass-cli`)
 
-`rustpass-cli` provides 25 scriptable subcommands for automated vault operations:
+`rustpass-cli` provides 29 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check` and `docs`) for automated vault operations:
 
 ```powershell
 # 1. Create a new KDBX v4.1 vault with Argon2id and a generated XML v2.0 keyfile
@@ -231,6 +231,80 @@ rustpass-cli merge --same-credentials -k vault.keyx target.kdbx source.kdbx
 rustpass-cli export -k vault.keyx -f csv vault.kdbx backup.csv
 rustpass-cli import -f csv backup.csv imported.kdbx
 ```
+
+### Project variables: `rp://` references and `check`
+
+`rustpass-cli check` validates a project's environment variables against KDBX fields **without
+printing any value, writing a plaintext `.env` or modifying the database**. Keep a local,
+git-ignored `.env.rp` file of references (data only: no shell evaluation, interpolation or
+command substitution; duplicate names and files without any variable are rejected before
+unlocking):
+
+```dotenv
+GRAFANA_URL=rp://Monitoring/Grafana/url
+GRAFANA_TOKEN=rp://Monitoring/Grafana/API_TOKEN
+DB_PASSWORD=rp://uuid/550e8400-e29b-41d4-a716-446655440000/password
+```
+
+```console
+$ rustpass-cli check vault.kdbx            # reads ./.env.rp (or -e FILE)
+GRAFANA_URL    OK
+GRAFANA_TOKEN  MISSING_FIELD
+DB_PASSWORD    OK
+2 of 3 variables ready
+$ rustpass-cli check --manifest rustpass.project.toml --json vault.kdbx
+$ rustpass-cli docs --manifest rustpass.project.toml -o docs/env.md --check
+```
+
+- **Shared manifest (`rustpass.project.toml`)**: optional Git-tracked TOML schema (`version = 1`, `[variables.<NAME>]` with `type = "https_url" | "url" | "secret" | "nonempty"`, `required = true | false`, `description`). `rustpass-cli docs --check` validates Markdown setup tables offline without unlocking any vault.
+
+- **Path form** `rp://Group/Sub/Entry/field`: from the root group (root excluded), case-sensitive,
+  each segment percent-encoded (`%20` space, `%2F` literal `/`). Duplicate group or entry names
+  give `AMBIGUOUS_ENTRY`, never the first match.
+- **UUID form** `rp://uuid/<entry-uuid>/field`: survives entry moves and renames.
+  Anything other than a UUID after `uuid/` is read as a path.
+- **Fields**: `title`, `username`, `password`, `url` (or `Title`, `UserName`, `Password`, `URL`);
+  anything else is a custom field matched by its exact key. A standard alias that collides with
+  a custom field gives `AMBIGUOUS_FIELD`. `notes` and `otp` are `UNSUPPORTED_FIELD`.
+- **Statuses**: `OK`, `EMPTY`, `MISSING_ENTRY`, `MISSING_FIELD`, `AMBIGUOUS_ENTRY`,
+  `AMBIGUOUS_FIELD`, `IN_RECYCLE_BIN`, `INVALID_REFERENCE`, `UNSUPPORTED_FIELD`; with a manifest
+  also `UNBOUND`, `OPTIONAL_UNSET`, `INVALID_VALUE`. Exit code is 0 only when every variable is
+  `OK` or an unset optional.
+- **Desktop**: the **Reference** entry of the `···` and right-click menus copies a field's path reference, UUID reference
+  or a `NAME=rp://...` line (no secret value, no clipboard auto-clear needed).
+
+#### Map a project once: `init` and local profiles
+
+`rustpass-cli init` reads the variable **names** of `.env.example` (or of a manifest given with
+`--from`), suggests matching fields and writes the `.env.rp` file. It never selects a field by
+itself and writes nothing before you confirm the whole list:
+
+```console
+$ rustpass-cli init --profile dev vault.kdbx
+
+GRAFANA_TOKEN
+  1) rp://Monitoring/Grafana/API_TOKEN
+  2) rp://Monitoring/Grafana/password
+  Number, words to search, rp:// reference, or Enter to skip: 1
+...
+Write .env.rp and approve? [y/N] y
+$ rustpass-cli check --profile dev         # the profile remembers the database
+```
+
+The approvals are stored in your user configuration directory (`RustPass/project-profiles.json`),
+outside the project, and pinned to the database, the entry and the exact reference. With
+`--profile`, `check` therefore also reports:
+
+- `UNAPPROVED`: the variable is new or its reference changed, for example after a `git pull`. Run
+  `init` again; it only asks about what changed.
+- `ENTRY_CHANGED`: another entry now sits at the approved path. It is never used silently.
+
+Rotating a value or moving the entry needs no new approval. Profiles contain references and
+identifiers, never a value or a master password. Keep `.env.rp` out of Git, since references
+reveal entry names. RustPass does not start programs with these values: there is no `run` command.
+
+The check makes no network requests: `OK` means the field exists and is non-empty, not that the
+remote service still accepts it.
 
 ---
 
@@ -271,7 +345,7 @@ RustPass/
 │   ├── app/                 # Header and vault views (sidebar, list, detail) and start screens
 │   ├── audit.rs             # Security health audit scanner
 │   ├── autotype.rs          # Unicode Auto-Type sequence parser
-│   ├── cli.rs               # 25-subcommand CLI router & argument parsing
+│   ├── cli.rs               # 29-subcommand CLI router & argument parsing
 │   ├── crypto/              # Argon2id, AES, ChaCha20, and XML v2.0 KeyFiles
 │   ├── generator.rs         # CSPRNG & EFF Diceware passphrase generators
 │   ├── io.rs                # CSV & XML import/export engines

@@ -11,11 +11,14 @@ use rustpass::io::{ExportFormat, export_database, import_csv_into, import_keepas
 use rustpass::model::{
     Attachment, Database, Entry, Group, KdbxVersion, KdfConfig, ProtectedString,
 };
+use rustpass::reference::profile::{self, ApprovedBinding, Profile, ProfileStore};
+use rustpass::reference::{self, CheckStatus};
 use rustpass::search::search_database;
 use rustpass::totp::TotpConfig;
 use rustpass::totp::migration as otp_migration;
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, IsTerminal, Stdin, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zeroize::Zeroizing;
 
@@ -86,6 +89,20 @@ impl PromptReader {
         }
     }
 
+    /// Asks a question whose answer is not a secret.
+    fn read_answer(&mut self, prompt: &str) -> Result<String> {
+        print!("{prompt}");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        if self.reader.read_line(&mut line)? == 0 {
+            // Without someone to answer, nothing gets approved.
+            return Err(RustPassError::InvalidArgument(
+                "input ended before the end of the setup; nothing was written".into(),
+            ));
+        }
+        Ok(line.trim().to_string())
+    }
+
     fn read_confirmed_secret(&mut self, label: &str, quiet: bool) -> Result<Zeroizing<String>> {
         let first = self.read_secret(&format!("Enter {label}: "), quiet)?;
         if self.is_tty {
@@ -141,11 +158,399 @@ impl PromptReader {
     }
 }
 
+/// Number of matches offered for one variable.
+const MAX_SUGGESTIONS: usize = 5;
+
+/// Loads the approvals of `name` for the project that owns `env_file`.
+fn load_profile(store_path: Option<PathBuf>, env_file: &Path, name: &str) -> Result<Profile> {
+    let store = ProfileStore::load(&profile_store_path(store_path)?)?;
+    let project = profile::project_dir(env_file)?;
+    store.find(&project, name).cloned().ok_or_else(|| {
+        RustPassError::InvalidArgument(format!(
+            "no profile '{name}' for this project; run: rustpass-cli init --profile {name} <database>"
+        ))
+    })
+}
+
+fn profile_store_path(explicit: Option<PathBuf>) -> Result<PathBuf> {
+    explicit
+        .or_else(ProfileStore::default_path)
+        .ok_or_else(|| RustPassError::InvalidArgument("no user configuration directory".into()))
+}
+
+fn read_text(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path)
+        .map_err(|e| RustPassError::Io(e).with_context(format!("reading {}", path.display())))
+}
+
+/// Options of `rustpass-cli init`.
+struct InitOptions {
+    open: VaultOpenArgs,
+    example: Option<PathBuf>,
+    env_file: PathBuf,
+    profile: String,
+    store: Option<PathBuf>,
+    database: PathBuf,
+}
+
+/// Maps the variables of a project to fields and records the user's approval outside of it.
+///
+/// Nothing is written before the final confirmation, and no field value is ever displayed.
+fn run_init(prompts: &mut PromptReader, options: InitOptions) -> Result<()> {
+    let InitOptions {
+        open,
+        example,
+        env_file,
+        profile: profile_name,
+        store,
+        database,
+    } = options;
+    if !profile::valid_profile_name(&profile_name) {
+        return Err(RustPassError::InvalidArgument(
+            "a profile name uses letters, digits, '-' and '_' only".into(),
+        ));
+    }
+
+    // Everything that can fail without the master password is checked first.
+    let project = profile::project_dir(&env_file)?;
+    let env_text = if env_file.exists() {
+        read_text(&env_file)?
+    } else {
+        String::new()
+    };
+    let bindings = match reference::parse_env_file(&env_text) {
+        Ok(bindings) => bindings,
+        Err(reference::EnvFileError::Empty) => Vec::new(),
+        Err(e) => {
+            return Err(RustPassError::InvalidArgument(format!(
+                "{}: {e}",
+                env_file.display()
+            )));
+        }
+    };
+    let default_example = project.join(profile::DEFAULT_EXAMPLE_FILE);
+    let example = example.or_else(|| default_example.exists().then_some(default_example));
+    let mut names = match example {
+        Some(ref path) if path.extension().is_some_and(|e| e == "toml") => {
+            reference::manifest::parse_manifest(&read_text(path)?)
+                .map_err(|e| RustPassError::InvalidArgument(format!("{}: {e}", path.display())))?
+                .variables
+                .into_iter()
+                .map(|v| v.name)
+                .collect()
+        }
+        Some(ref path) => profile::example_names(&read_text(path)?),
+        None => Vec::new(),
+    };
+    for binding in &bindings {
+        if !names.contains(&binding.name) {
+            names.push(binding.name.clone());
+        }
+    }
+    if names.is_empty() {
+        return Err(RustPassError::InvalidArgument(format!(
+            "no variable to map: add names to {} or pass --from <FILE>",
+            profile::DEFAULT_EXAMPLE_FILE
+        )));
+    }
+    let store_path = profile_store_path(store)?;
+    let mut store = ProfileStore::load(&store_path)?;
+    let database = database.canonicalize().map_err(|e| {
+        RustPassError::Io(e).with_context(format!("locating {}", database.display()))
+    })?;
+
+    let (db, _) = prompts.unlock_vault(&open, &database)?;
+    let previous = store
+        .find(&project, &profile_name)
+        .filter(|p| p.database_id == db.root.uuid);
+    let mut approved = BTreeMap::new();
+    let mut review: Vec<(String, String)> = Vec::new();
+    println!("Profile {profile_name}: {} variables", names.len());
+
+    for name in &names {
+        let current = bindings.iter().find(|b| &b.name == name);
+        if let (Some(binding), Some(profile)) = (current, previous) {
+            let report =
+                reference::check_bindings(&db, std::slice::from_ref(binding), Some(profile));
+            let status = report.results[0].status;
+            if matches!(status, CheckStatus::Ok | CheckStatus::Empty) {
+                println!("\n{name}  already approved");
+                approved.insert(name.clone(), profile.bindings[name].clone());
+                continue;
+            }
+        }
+        println!("\n{name}");
+        if let Some(binding) = choose_reference(prompts, &db, name, current)? {
+            review.push((name.clone(), binding.reference.clone()));
+            approved.insert(name.clone(), binding);
+        }
+    }
+
+    println!("\n{} of {} variables mapped", approved.len(), names.len());
+    if review.is_empty() {
+        println!("Nothing new to approve");
+        return Ok(());
+    }
+    println!("To approve for profile {profile_name}:");
+    for (name, reference) in &review {
+        println!("  {name}  ->  {reference}");
+    }
+    let question = format!("Write {} and approve? [y/N] ", env_file.display());
+    let answer = prompts.read_answer(&question)?;
+    if !matches!(answer.to_lowercase().as_str(), "y" | "yes") {
+        println!("Cancelled, nothing was written");
+        return Ok(());
+    }
+
+    // Only assignments that differ are rewritten.
+    review.retain(|(name, reference)| {
+        !bindings
+            .iter()
+            .any(|b| &b.name == name && &b.value == reference)
+    });
+    if !review.is_empty() {
+        profile::write_atomic(&env_file, &profile::update_env_text(&env_text, &review))?;
+    }
+    store.insert(Profile {
+        project,
+        name: profile_name.clone(),
+        database,
+        database_id: db.root.uuid,
+        bindings: approved,
+    });
+    store.save(&store_path)?;
+    println!("Approved. Next: rustpass-cli check --profile {profile_name}");
+    println!(
+        "Keep {} out of Git: references reveal entry names",
+        env_file.display()
+    );
+    Ok(())
+}
+
+/// Asks for the field that supplies `name`; `None` when the user skips the variable.
+fn choose_reference(
+    prompts: &mut PromptReader,
+    db: &Database,
+    name: &str,
+    current: Option<&reference::EnvBinding>,
+) -> Result<Option<ApprovedBinding>> {
+    // The file may hold a literal secret instead of a reference: never echo that.
+    let current = current.map(|b| (b, profile::approve(db, &b.value)));
+    let usable = match current {
+        Some((_, Ok(ref binding))) => {
+            println!("  in the file: {} (not approved yet)", binding.reference);
+            Some(binding.clone())
+        }
+        Some((_, Err(status))) => {
+            println!("  in the file: {}", status.code());
+            None
+        }
+        None => None,
+    };
+    let mut offered = profile::suggest_references(db, name, MAX_SUGGESTIONS);
+    loop {
+        for (index, reference) in offered.iter().enumerate() {
+            println!("  {}) {reference}", index + 1);
+        }
+        let enter = if usable.is_some() { "keep" } else { "skip" };
+        let answer = prompts.read_answer(&format!(
+            "  Number, words to search, rp:// reference, or Enter to {enter}: "
+        ))?;
+        if answer.is_empty() {
+            return Ok(usable);
+        }
+        let chosen = if let Ok(number) = answer.parse::<usize>() {
+            match number.checked_sub(1).and_then(|i| offered.get(i)) {
+                Some(reference) => reference.clone(),
+                None => {
+                    println!("  No such number");
+                    continue;
+                }
+            }
+        } else if answer
+            .get(..reference::SCHEME.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(reference::SCHEME))
+        {
+            answer
+        } else {
+            offered = profile::search_references(db, &answer, MAX_SUGGESTIONS);
+            if offered.is_empty() {
+                println!("  No matching field");
+            }
+            continue;
+        };
+        match profile::approve(db, &chosen) {
+            Ok(binding) => return Ok(Some(binding)),
+            Err(status) => println!("  {}", status.code()),
+        }
+    }
+}
+
 fn run(command: CliCommand) -> Result<()> {
     let mut prompts = PromptReader::new();
 
     match command {
         CliCommand::Close => Ok(()),
+
+        CliCommand::Check {
+            open,
+            env_file,
+            manifest,
+            profile,
+            profile_store,
+            json,
+            database,
+        } => {
+            // Validate manifest and env file before prompting for the master password.
+            let parsed_manifest = match manifest {
+                Some(ref mpath) => {
+                    let mtext = std::fs::read_to_string(mpath).map_err(|e| {
+                        RustPassError::Io(e).with_context(format!("reading {}", mpath.display()))
+                    })?;
+                    Some(reference::manifest::parse_manifest(&mtext).map_err(|e| {
+                        RustPassError::InvalidArgument(format!("{}: {e}", mpath.display()))
+                    })?)
+                }
+                None => None,
+            };
+            let text = std::fs::read_to_string(&env_file).map_err(|e| {
+                RustPassError::Io(e).with_context(format!("reading {}", env_file.display()))
+            })?;
+            let bindings = reference::parse_env_file(&text).map_err(|e| {
+                RustPassError::InvalidArgument(format!("{}: {e}", env_file.display()))
+            })?;
+            let profile = profile
+                .map(|name| load_profile(profile_store, &env_file, &name))
+                .transpose()?;
+            let database = database
+                .or_else(|| profile.as_ref().map(|p| p.database.clone()))
+                .ok_or_else(|| RustPassError::InvalidArgument("missing database".into()))?;
+            let (db, _) = prompts.unlock_vault(&open, &database)?;
+            if profile
+                .as_ref()
+                .is_some_and(|p| p.database_id != db.root.uuid)
+            {
+                return Err(RustPassError::InvalidArgument(format!(
+                    "{} is not the database approved for this profile; run init again to use it",
+                    database.display()
+                )));
+            }
+            let approvals = profile.as_ref();
+            let report = match parsed_manifest {
+                Some(ref m) => {
+                    reference::manifest::check_with_manifest(&db, m, &bindings, approvals)
+                }
+                None => reference::check_bindings(&db, &bindings, approvals),
+            };
+            drop(db);
+
+            if json {
+                let out = serde_json::to_string_pretty(&report)
+                    .map_err(|e| RustPassError::InvalidArgument(e.to_string()))?;
+                println!("{out}");
+            } else {
+                let width = report
+                    .results
+                    .iter()
+                    .map(|r| r.name.len())
+                    .max()
+                    .unwrap_or(0);
+                for r in &report.results {
+                    println!("{:<width$}  {}", r.name, r.status.code());
+                }
+                println!(
+                    "{} of {} variables ready",
+                    report.ready_count(),
+                    report.results.len()
+                );
+            }
+            if report.ok {
+                Ok(())
+            } else {
+                Err(RustPassError::InvalidArgument(format!(
+                    "{} of {} variables not ready",
+                    report.results.len() - report.ready_count(),
+                    report.results.len()
+                )))
+            }
+        }
+
+        CliCommand::Init {
+            open,
+            from,
+            env_file,
+            profile,
+            profile_store,
+            database,
+        } => run_init(
+            &mut prompts,
+            InitOptions {
+                open,
+                example: from,
+                env_file,
+                profile,
+                store: profile_store,
+                database,
+            },
+        ),
+
+        CliCommand::Docs {
+            manifest,
+            output,
+            check,
+        } => {
+            let mtext = std::fs::read_to_string(&manifest).map_err(|e| {
+                RustPassError::Io(e).with_context(format!("reading {}", manifest.display()))
+            })?;
+            let parsed = reference::manifest::parse_manifest(&mtext).map_err(|e| {
+                RustPassError::InvalidArgument(format!("{}: {e}", manifest.display()))
+            })?;
+            let table = reference::manifest::render_markdown_docs(&parsed);
+
+            match output {
+                None => {
+                    if check {
+                        return Err(RustPassError::InvalidArgument(
+                            "--check requires --output <FILE>".to_string(),
+                        ));
+                    }
+                    print!("{table}");
+                    Ok(())
+                }
+                Some(path) => {
+                    let existing = if path.exists() {
+                        std::fs::read_to_string(&path).map_err(|e| {
+                            RustPassError::Io(e).with_context(format!("reading {}", path.display()))
+                        })?
+                    } else {
+                        String::new()
+                    };
+                    let expected = if existing.is_empty() {
+                        table
+                    } else {
+                        reference::manifest::sync_markdown_document(&existing, &table)
+                    };
+                    if check {
+                        let norm = |s: &str| s.replace("\r\n", "\n");
+                        if norm(&existing) == norm(&expected) {
+                            println!("{} is up to date", path.display());
+                            Ok(())
+                        } else {
+                            Err(RustPassError::InvalidArgument(format!(
+                                "{} is out of date with {}",
+                                path.display(),
+                                manifest.display()
+                            )))
+                        }
+                    } else {
+                        std::fs::write(&path, expected).map_err(|e| {
+                            RustPassError::Io(e).with_context(format!("writing {}", path.display()))
+                        })?;
+                        Ok(())
+                    }
+                }
+            }
+        }
 
         CliCommand::Generate {
             quiet: _,

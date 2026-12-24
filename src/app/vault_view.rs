@@ -4,6 +4,9 @@ use super::{RustPassApp, SidebarFilter, SortColumn, VaultDbAction, VaultSession}
 use crate::generator::{StrengthLevel, estimate_password};
 use crate::i18n::{Language, Texts, fill, texts};
 use crate::model::{Attachment, Database, Entry, Group};
+use crate::reference::{
+    FieldSelector, Reference, StandardField, custom_key_is_addressable, suggest_env_name,
+};
 use crate::search::{SearchContext, SearchQuery};
 use crate::settings::UiDensity;
 use crate::template::attribute_label;
@@ -31,6 +34,8 @@ struct Deferred {
     action: Option<PaletteAction>,
     copy: Option<(&'static str, String)>,
     status: Option<String>,
+    /// `rp://` reference to copy. It names a field and never contains its value.
+    reference: Option<String>,
 }
 
 /// Query behind the "weak or reused" filter and the warning shown on list rows.
@@ -113,6 +118,11 @@ impl RustPassApp {
     fn apply_deferred(&mut self, deferred: Deferred) {
         if let Some((label, secret)) = deferred.copy {
             self.copy_with_auto_clear(label, &secret);
+        }
+        if let Some(reference) = deferred.reference {
+            // Not a secret: no timed clearing, and the message must say so.
+            let message = texts(self.settings.language).ins_ref_copied;
+            self.copy_plain(message, &reference);
         }
         if let Some(message) = deferred.status {
             self.status_message = message;
@@ -541,9 +551,7 @@ impl RustPassApp {
                         deferred.action = Some(PaletteAction::EditEntry);
                     }
                     response.context_menu(|ui| {
-                        if let Some(action) = entry_menu(ui, entry, t) {
-                            deferred.action = Some(action);
-                        }
+                        entry_menu(ui, &db, entry, t, deferred);
                     });
                 }
             });
@@ -681,9 +689,7 @@ impl DetailView<'_> {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let more = icon_button(ui, Icon::More, &palette, t.more_actions);
                 egui::Popup::menu(&more).show(|ui| {
-                    if let Some(action) = entry_menu(ui, self.entry, t) {
-                        self.deferred.action = Some(action);
-                    }
+                    entry_menu(ui, self.db, self.entry, t, self.deferred);
                 });
                 if accent_button(ui, Some(Icon::Edit), t.btn_edit, &palette)
                     .on_hover_text(t.edit_entry)
@@ -1259,8 +1265,7 @@ fn render_sort_menu(ui: &mut egui::Ui, sess: &mut VaultSession, t: &Texts) {
 }
 
 /// Entry actions shared by the list context menu and the detail "more" menu.
-fn entry_menu(ui: &mut egui::Ui, entry: &Entry, t: &Texts) -> Option<PaletteAction> {
-    let mut picked = None;
+fn entry_menu(ui: &mut egui::Ui, db: &Database, entry: &Entry, t: &Texts, deferred: &mut Deferred) {
     for (enabled, label, action) in [
         (
             !entry.username.is_empty(),
@@ -1284,14 +1289,56 @@ fn entry_menu(ui: &mut egui::Ui, entry: &Entry, t: &Texts) -> Option<PaletteActi
         (true, t.delete_entry, PaletteAction::DeleteEntry),
     ] {
         if action == PaletteAction::EditEntry {
+            ui.menu_button(t.ins_ref_menu, |ui| {
+                if let Some(reference) = reference_menu(ui, db, entry, t) {
+                    deferred.reference = Some(reference);
+                }
+            });
             ui.separator();
         }
         if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
             ui.close();
-            picked = Some(action);
+            deferred.action = Some(action);
         }
     }
-    picked
+}
+
+/// Copies an `rp://` reference to one field of `entry`, for `.env.rp` files and scripts.
+fn reference_menu(ui: &mut egui::Ui, db: &Database, entry: &Entry, t: &Texts) -> Option<String> {
+    let standard = [
+        (t.lbl_title_req, StandardField::Title),
+        (t.ins_username, StandardField::UserName),
+        (t.ins_password, StandardField::Password),
+        (t.ins_url, StandardField::Url),
+    ];
+    let custom = entry
+        .custom_attributes
+        .iter()
+        .filter(|a| custom_key_is_addressable(&a.key))
+        .map(|a| (a.key.as_str(), FieldSelector::Custom(a.key.clone())));
+    let mut copied = None;
+    for (label, field) in standard
+        .into_iter()
+        .map(|(label, field)| (label, FieldSelector::Standard(field)))
+        .chain(custom)
+    {
+        ui.menu_button(label, |ui| {
+            let path = || Reference::path_to(db, entry.uuid, field.clone()).map(|r| r.to_string());
+            if ui.button(t.ins_ref_path).clicked() {
+                copied = path();
+                ui.close();
+            }
+            if ui.button(t.ins_ref_uuid).clicked() {
+                copied = Some(Reference::uuid_to(entry.uuid, field.clone()).to_string());
+                ui.close();
+            }
+            if ui.button(t.ins_ref_env).clicked() {
+                copied = path().map(|r| format!("{}={r}", suggest_env_name(&entry.title, &field)));
+                ui.close();
+            }
+        });
+    }
+    copied
 }
 
 fn value_label(ui: &mut egui::Ui, value: &str, monospace: bool) {
