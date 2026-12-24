@@ -286,7 +286,7 @@ pub enum CliCommand {
     },
 
     /// Check `rp://` references in an env file against a database, read-only, without printing
-    /// any value (exit code 0 only when every variable is `OK`).
+    /// any value (exit code 0 only when every required variable is valid).
     #[command(name = "check")]
     Check {
         #[command(flatten)]
@@ -294,11 +294,29 @@ pub enum CliCommand {
         /// Env file of `NAME=rp://...` assignments.
         #[arg(short = 'e', long = "env-file", default_value = crate::reference::DEFAULT_ENV_FILE)]
         env_file: PathBuf,
+        /// Optional shared TOML manifest (`rustpass.project.toml`) for typed & optional checks.
+        #[arg(short = 'm', long = "manifest")]
+        manifest: Option<PathBuf>,
         /// Emit a versioned JSON report (names and status codes only).
         #[arg(long = "json")]
         json: bool,
         /// Path to the `.kdbx` database.
         database: PathBuf,
+    },
+
+    /// Generate or verify Markdown variable documentation from a shared project manifest
+    /// (offline, no KDBX unlock required).
+    #[command(name = "docs")]
+    Docs {
+        /// Path to the shared project manifest.
+        #[arg(short = 'm', long = "manifest", default_value = crate::reference::manifest::DEFAULT_MANIFEST_FILE)]
+        manifest: PathBuf,
+        /// Target Markdown file to update or check (prints table to stdout when omitted).
+        #[arg(short = 'o', long = "output")]
+        output: Option<PathBuf>,
+        /// Fail with a non-zero exit code if `--output` is out of date with the manifest.
+        #[arg(long = "check")]
+        check: bool,
     },
 
     /// Close interactive session (`open` shell helper).

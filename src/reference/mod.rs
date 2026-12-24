@@ -16,6 +16,8 @@
 //! Nothing in this module returns, prints or embeds a resolved value in an error: callers get a
 //! [`CheckStatus`] code only.
 
+pub mod manifest;
+
 use crate::model::{Database, Entry, Group};
 use serde::Serialize;
 use std::fmt;
@@ -257,6 +259,12 @@ pub enum CheckStatus {
     InvalidReference,
     /// The reference selects `notes` or `otp`.
     UnsupportedField,
+    /// A required manifest variable has no binding in the env file.
+    Unbound,
+    /// An optional manifest variable is unbound or empty.
+    OptionalUnset,
+    /// The resolved value does not match the manifest's declared type (value is never echoed).
+    InvalidValue,
 }
 
 impl CheckStatus {
@@ -273,6 +281,9 @@ impl CheckStatus {
             Self::InRecycleBin => "IN_RECYCLE_BIN",
             Self::InvalidReference => "INVALID_REFERENCE",
             Self::UnsupportedField => "UNSUPPORTED_FIELD",
+            Self::Unbound => "UNBOUND",
+            Self::OptionalUnset => "OPTIONAL_UNSET",
+            Self::InvalidValue => "INVALID_VALUE",
         }
     }
 }
@@ -409,7 +420,7 @@ pub enum EnvFileError {
     },
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
@@ -500,12 +511,12 @@ pub struct CheckReport {
 }
 
 impl CheckReport {
-    /// Number of variables with status `OK`.
+    /// Number of variables passing validation (`OK` or `OPTIONAL_UNSET`).
     #[must_use]
     pub fn ready_count(&self) -> usize {
         self.results
             .iter()
-            .filter(|r| r.status == CheckStatus::Ok)
+            .filter(|r| matches!(r.status, CheckStatus::Ok | CheckStatus::OptionalUnset))
             .count()
     }
 }

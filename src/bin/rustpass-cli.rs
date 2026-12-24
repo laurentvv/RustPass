@@ -151,10 +151,22 @@ fn run(command: CliCommand) -> Result<()> {
         CliCommand::Check {
             open,
             env_file,
+            manifest,
             json,
             database,
         } => {
-            // Validate the env file before prompting for the master password.
+            // Validate manifest and env file before prompting for the master password.
+            let parsed_manifest = match manifest {
+                Some(ref mpath) => {
+                    let mtext = std::fs::read_to_string(mpath).map_err(|e| {
+                        RustPassError::Io(e).with_context(format!("reading {}", mpath.display()))
+                    })?;
+                    Some(reference::manifest::parse_manifest(&mtext).map_err(|e| {
+                        RustPassError::InvalidArgument(format!("{}: {e}", mpath.display()))
+                    })?)
+                }
+                None => None,
+            };
             let text = std::fs::read_to_string(&env_file).map_err(|e| {
                 RustPassError::Io(e).with_context(format!("reading {}", env_file.display()))
             })?;
@@ -162,7 +174,10 @@ fn run(command: CliCommand) -> Result<()> {
                 RustPassError::InvalidArgument(format!("{}: {e}", env_file.display()))
             })?;
             let (db, _) = prompts.unlock_vault(&open, &database)?;
-            let report = reference::check_bindings(&db, &bindings);
+            let report = match parsed_manifest {
+                Some(ref m) => reference::manifest::check_with_manifest(&db, m, &bindings),
+                None => reference::check_bindings(&db, &bindings),
+            };
             drop(db);
 
             if json {
@@ -193,6 +208,64 @@ fn run(command: CliCommand) -> Result<()> {
                     report.results.len() - report.ready_count(),
                     report.results.len()
                 )))
+            }
+        }
+
+        CliCommand::Docs {
+            manifest,
+            output,
+            check,
+        } => {
+            let mtext = std::fs::read_to_string(&manifest).map_err(|e| {
+                RustPassError::Io(e).with_context(format!("reading {}", manifest.display()))
+            })?;
+            let parsed = reference::manifest::parse_manifest(&mtext).map_err(|e| {
+                RustPassError::InvalidArgument(format!("{}: {e}", manifest.display()))
+            })?;
+            let table = reference::manifest::render_markdown_docs(&parsed);
+
+            match output {
+                None => {
+                    if check {
+                        return Err(RustPassError::InvalidArgument(
+                            "--check requires --output <FILE>".to_string(),
+                        ));
+                    }
+                    print!("{table}");
+                    Ok(())
+                }
+                Some(path) => {
+                    let existing = if path.exists() {
+                        std::fs::read_to_string(&path).map_err(|e| {
+                            RustPassError::Io(e).with_context(format!("reading {}", path.display()))
+                        })?
+                    } else {
+                        String::new()
+                    };
+                    let expected = if existing.is_empty() {
+                        table
+                    } else {
+                        reference::manifest::sync_markdown_document(&existing, &table)
+                    };
+                    if check {
+                        let norm = |s: &str| s.replace("\r\n", "\n");
+                        if norm(&existing) == norm(&expected) {
+                            println!("{} is up to date", path.display());
+                            Ok(())
+                        } else {
+                            Err(RustPassError::InvalidArgument(format!(
+                                "{} is out of date with {}",
+                                path.display(),
+                                manifest.display()
+                            )))
+                        }
+                    } else {
+                        std::fs::write(&path, expected).map_err(|e| {
+                            RustPassError::Io(e).with_context(format!("writing {}", path.display()))
+                        })?;
+                        Ok(())
+                    }
+                }
             }
         }
 

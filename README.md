@@ -237,8 +237,11 @@ GRAFANA_URL    OK
 GRAFANA_TOKEN  MISSING_FIELD
 DB_PASSWORD    OK
 2 of 3 variables ready
-$ rustpass-cli check --json vault.kdbx     # {"version":1,"ok":false,"results":[{"name":...,"status":...}]}
+$ rustpass-cli check --manifest rustpass.project.toml --json vault.kdbx
+$ rustpass-cli docs --manifest rustpass.project.toml -o docs/env.md --check
 ```
+
+- **Shared manifest (`rustpass.project.toml`)**: optional Git-tracked TOML schema (`version = 1`, `[variables.<NAME>]` with `type = "https_url" | "url" | "secret" | "nonempty"`, `required = true | false`, `description`). `rustpass-cli docs --check` validates Markdown setup tables offline without unlocking any vault.
 
 - **Path form** `rp://Group/Sub/Entry/field`: from the root group (root excluded), case-sensitive,
   each segment percent-encoded (`%20` space, `%2F` literal `/`). Duplicate group or entry names

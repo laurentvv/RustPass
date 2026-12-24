@@ -539,3 +539,203 @@ fn check_validates_rp_references_without_leaking_values() {
     assert_eq!(before, std::fs::read(&vault).expect("reread vault"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `rustpass-cli check --manifest` + `rustpass-cli docs --check` + move/rotation/duplicate tests.
+#[test]
+fn manifest_check_docs_and_entry_lifecycle_invariants() {
+    use rustpass::crypto::kdf::MasterCredentials;
+    use rustpass::model::{CustomAttribute, Database, Entry, ProtectedString};
+    use rustpass::reference::manifest::{DOCS_END_MARKER, DOCS_START_MARKER};
+
+    const SECRET: &str = "RotSecret-9a8b7c-DUMMY";
+    const BAD_URL: &str = "http://insecure-internal-leak-777.local";
+    const MASTER: &str = "ManifestMaster#2026";
+
+    let dir = temp_test_dir("manifest");
+    let vault = dir.join("proj.kdbx");
+    let vault_str = vault.to_str().expect("utf8 path");
+    let bin = rustpass_cli_bin();
+
+    let mut db = Database::new("Proj");
+    let mut grafana = Entry::new("Grafana");
+    grafana.url = BAD_URL.to_string();
+    grafana.password = ProtectedString::new(SECRET);
+    grafana.custom_attributes.push(CustomAttribute {
+        key: "API_TOKEN".to_string(),
+        value: ProtectedString::new(SECRET),
+        protected: true,
+    });
+    let grafana_uuid = grafana.uuid;
+    db.add_entry_at_path("Monitoring/Grafana", grafana)
+        .expect("add grafana");
+    // Two entries with duplicate title in the same group
+    let dup_grp = db.mkdir_p("Dup");
+    dup_grp.entries.push(Entry::new("Same"));
+    dup_grp.entries.push(Entry::new("Same"));
+
+    let creds = MasterCredentials::new(Some(MASTER.to_string()), None).expect("creds");
+    db.save_atomic(&vault, &creds).expect("save vault");
+
+    let manifest_path = dir.join("rustpass.project.toml");
+    std::fs::write(
+        &manifest_path,
+        r#"
+version = 1
+
+[variables.GRAFANA_URL]
+type = "https_url"
+required = true
+description = "Dashboard base URL"
+
+[variables.GRAFANA_PASS]
+type = "secret"
+required = true
+description = "Service password"
+
+[variables.OPT_HOOK]
+type = "url"
+required = false
+description = "Optional webhook"
+"#,
+    )
+    .expect("write manifest");
+
+    let env_path = dir.join(".env.rp");
+    std::fs::write(
+        &env_path,
+        format!(
+            "GRAFANA_URL=rp://Monitoring/Grafana/url\nGRAFANA_PASS=rp://uuid/{grafana_uuid}/password\n"
+        ),
+    )
+    .expect("write env");
+    let stdin = format!("{MASTER}\n");
+
+    // 1. Malformed URL (http instead of https) -> INVALID_VALUE, never echoes BAD_URL or SECRET.
+    let (ok, stdout, stderr) = run_bin(
+        &bin,
+        None,
+        &[
+            "check",
+            "-q",
+            "--json",
+            "-m",
+            manifest_path.to_str().unwrap(),
+            "-e",
+            env_path.to_str().unwrap(),
+            vault_str,
+        ],
+        stdin.as_bytes(),
+    );
+    assert!(!ok);
+    let rep: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(rep["results"][0]["status"], "INVALID_VALUE");
+    assert_eq!(rep["results"][1]["status"], "OK");
+    assert_eq!(rep["results"][2]["status"], "OPTIONAL_UNSET");
+    assert!(!stdout.contains(BAD_URL) && !stderr.contains(BAD_URL));
+    assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
+
+    // 2. Fix URL, rotate password, and move entry to Archive: UUID binding stays OK while path breaks.
+    db.resolve_entry_mut("Monitoring/Grafana").unwrap().url = "https://grafana.example".to_string();
+    db.resolve_entry_mut("Monitoring/Grafana").unwrap().password =
+        ProtectedString::new("Rotated-New-Pass-1234!");
+    let _ = db.mkdir_p("Archive");
+    db.move_entry("Monitoring/Grafana", "Archive")
+        .expect("move");
+    db.save_atomic(&vault, &creds).expect("resave vault");
+
+    let (ok, stdout, _) = run_bin(
+        &bin,
+        None,
+        &[
+            "check",
+            "-q",
+            "--json",
+            "-m",
+            manifest_path.to_str().unwrap(),
+            "-e",
+            env_path.to_str().unwrap(),
+            vault_str,
+        ],
+        stdin.as_bytes(),
+    );
+    assert!(!ok);
+    let rep: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(rep["results"][0]["status"], "MISSING_ENTRY"); // moved path
+    assert_eq!(rep["results"][1]["status"], "OK"); // UUID survives move + password rotation
+
+    // 3. Duplicate entry title -> AMBIGUOUS_ENTRY
+    let dup_env = dir.join("dup_title.env");
+    std::fs::write(&dup_env, "DUP=rp://Dup/Same/title\n").expect("write");
+    let (ok, stdout, _) = run_bin(
+        &bin,
+        None,
+        &[
+            "check",
+            "-q",
+            "--json",
+            "-e",
+            dup_env.to_str().unwrap(),
+            vault_str,
+        ],
+        stdin.as_bytes(),
+    );
+    assert!(!ok);
+    let rep: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(rep["results"][0]["status"], "AMBIGUOUS_ENTRY");
+
+    // 4. `rustpass-cli docs --check` works offline without any vault or stdin.
+    let doc_path = dir.join("SETUP.md");
+    std::fs::write(
+        &doc_path,
+        format!("# Env\n\n{DOCS_START_MARKER}\nold\n{DOCS_END_MARKER}\n\nKeep me.\n"),
+    )
+    .expect("write doc");
+    let (ok, _, _) = run_bin(
+        &bin,
+        None,
+        &[
+            "docs",
+            "-m",
+            manifest_path.to_str().unwrap(),
+            "-o",
+            doc_path.to_str().unwrap(),
+            "--check",
+        ],
+        b"",
+    );
+    assert!(!ok, "stale doc must fail --check");
+
+    let (ok, _, stderr) = run_bin(
+        &bin,
+        None,
+        &[
+            "docs",
+            "-m",
+            manifest_path.to_str().unwrap(),
+            "-o",
+            doc_path.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert!(ok, "docs update failed: {stderr}");
+    let updated = std::fs::read_to_string(&doc_path).expect("read doc");
+    assert!(updated.contains("Keep me."));
+    assert!(updated.contains("| `GRAFANA_URL` | `https_url` | yes |"));
+
+    let (ok, _, stderr) = run_bin(
+        &bin,
+        None,
+        &[
+            "docs",
+            "-m",
+            manifest_path.to_str().unwrap(),
+            "-o",
+            doc_path.to_str().unwrap(),
+            "--check",
+        ],
+        b"",
+    );
+    assert!(ok, "synced doc must pass --check: {stderr}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
