@@ -72,6 +72,28 @@ pub struct TemplateField {
     pub kind: FieldKind,
 }
 
+impl TemplateField {
+    /// Name of the custom attribute holding the value.
+    ///
+    /// It does not follow the interface language: `rp://` references, Auto-Type and scripts
+    /// must find the same field whoever created the entry. Only the label is translated.
+    #[must_use]
+    pub const fn key(&self) -> &'static str {
+        self.label.en
+    }
+}
+
+/// Label of a custom attribute: translated when a template defines it, else its own name.
+#[must_use]
+pub fn attribute_label(key: &str, lang: Language) -> &str {
+    TEMPLATES
+        .iter()
+        .flat_map(|t| t.sections)
+        .flat_map(|s| s.fields)
+        .find(|f| f.kind.is_custom() && f.key() == key)
+        .map_or(key, |f| f.label.get(lang))
+}
+
 /// Fields that belong together, such as the management controller of a server.
 #[derive(Debug, Clone, Copy)]
 pub struct TemplateSection {
@@ -303,7 +325,10 @@ mod tests {
 
     #[test]
     fn template_fields_map_to_distinct_kdbx_strings() {
-        let reserved = ["Title", "UserName", "Password", "URL", "Notes", "otp"];
+        // Names `Entry::get_attribute` answers itself, whatever their case.
+        let reserved = [
+            "title", "username", "user", "password", "url", "notes", "otp",
+        ];
         for template in TEMPLATES {
             for lang in [Language::English, Language::French] {
                 let mut keys = HashSet::new();
@@ -312,8 +337,10 @@ mod tests {
                     let label = field.label.get(lang);
                     assert!(!label.is_empty());
                     if field.kind.is_custom() {
-                        assert!(keys.insert(label), "{label} appears twice");
-                        assert!(!reserved.contains(&label), "{label} is a standard string");
+                        let name = label.to_lowercase();
+                        assert!(!reserved.contains(&name.as_str()), "{label} is standard");
+                        assert!(keys.insert(name), "{label} appears twice");
+                        assert_eq!(attribute_label(field.key(), lang), label);
                     } else {
                         assert!(!standard.contains(&field.kind), "{label} is stored twice");
                         standard.push(field.kind);
