@@ -482,9 +482,6 @@ impl RustPassApp {
         let Some(db) = sess.db.take() else {
             return;
         };
-        let search_ctx = SearchContext::from_database(&db);
-        let rows = visible_rows(sess, &db, &search_ctx);
-
         ui.add_space(16.0);
         let in_trash = !db.meta.recycle_bin_uuid.is_nil()
             && sess.sidebar_filter == SidebarFilter::Group(db.meta.recycle_bin_uuid);
@@ -528,6 +525,17 @@ impl RustPassApp {
             });
         });
         ui.add_space(8.0);
+
+        // Apply filter-menu changes before choosing the inspector target for this frame.
+        let search_ctx = SearchContext::from_database(&db);
+        let rows = visible_rows(sess, &db, &search_ctx);
+        let selection_hidden = sess
+            .selected_entry
+            .is_some_and(|id| !rows.iter().any(|(_, entry)| entry.uuid == id));
+        let searching = !sess.search_query.trim().is_empty();
+        if selection_hidden || (sess.selected_entry.is_none() && searching) {
+            sess.select_entry(rows.first().map(|(_, entry)| entry.uuid), reveal_default);
+        }
 
         if rows.is_empty() {
             ui.add_space(24.0);
@@ -1633,6 +1641,45 @@ mod tests {
     fn render(ctx: &egui::Context, app: &mut RustPassApp) {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn search_keeps_the_inspector_on_a_visible_entry() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        let sess = app.active_session_mut().unwrap();
+        let db = sess.db.as_ref().unwrap();
+        let one = db.resolve_entry("Ops/One").unwrap().uuid;
+        let two = db.resolve_entry("Lab/Two").unwrap().uuid;
+        sess.select_entry(Some(two), false);
+        sess.show_inspector_qr = true;
+        sess.search_query = "title:One".into();
+        render(&ctx, &mut app);
+        let sess = app.active_session_mut().unwrap();
+        assert_eq!(sess.selected_entry, Some(one));
+        assert!(!sess.show_inspector_qr);
+
+        sess.search_query = "zzznomatchxyz".into();
+        render(&ctx, &mut app);
+        let sess = app.active_session_mut().unwrap();
+        assert_eq!(sess.selected_entry, None);
+
+        sess.search_query = "title:Two".into();
+        render(&ctx, &mut app);
+        let sess = app.active_session_mut().unwrap();
+        assert_eq!(sess.selected_entry, Some(two));
+
+        sess.search_query.clear();
+        sess.sidebar_filter = SidebarFilter::Tag("rack".into());
+        render(&ctx, &mut app);
+        let sess = app.active_session_mut().unwrap();
+        assert_eq!(sess.selected_entry, Some(two));
+
+        sess.sidebar_filter = SidebarFilter::Tag("Rack".into());
+        render(&ctx, &mut app);
+        let sess = app.active_session().unwrap();
+        assert_eq!(sess.selected_entry, Some(one));
+        assert!(!sess.dirty);
     }
 
     #[test]
