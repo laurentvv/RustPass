@@ -108,6 +108,8 @@ cargo build --release
 - **[2026-12-24] Relay dialogs** — Build dialogs with `widgets::modal_dialog` / `dialog_buttons` / `form_row`; editors holding typed data ignore the dismiss flag so `Escape` cannot discard it. Multi-line secrets (SSH keys) need a multi-line field: a single-line one replaces pasted newlines.
 - **[2026-12-24] Tests and user settings** — `RustPassApp::new_for_test` keeps preferences in memory (`AppSettings::in_memory`). GUI tests used to save over the real `settings.json`; any new test constructor must set the flag too.
 - **[2026-12-24] Try releases on a fresh Windows** — A development machine hides missing runtimes, light-mode colors and dead shortcuts. Before publishing, install the `.msi` in Windows Sandbox (`wsb`, network and clipboard off), start all three programs there and run Auto-Type against a real window.
+- **[2026-12-24] Questions before a loss** — Use `widgets::confirm_dialog`: the safe answer holds the keyboard and the focus is released on close, otherwise the next shortcut is swallowed (`egui_wants_keyboard_input` stays true for one frame).
+- **[2026-12-24] The GUI ignores `--config`** — The option is parsed but never read: a real `rustpass` window always loads and saves the user's `settings.json`. Render offscreen instead.
 - **[2026-12-24] `Ctrl+C` / `Ctrl+V` in egui** — They arrive as `Event::Copy` / `Event::Paste`, never as key presses: `consume_shortcut` cannot see them.
 
 ### References
