@@ -136,7 +136,7 @@
 - **Auto-Type Integration:** Windows `SendInput` Unicode keystroke emulation (`Ctrl+V`) with real `{CLEARFIELD}` support and strict placeholder validation.
 - **Timed Clipboard Clearing:** Configurable clipboard clearing timer (default 12s) with active countdown — a newer copy is never wiped.
 - **Protected GUI Clipboard:** Copy/cut from text fields uses the same timed clearing and Windows history/monitoring exclusions as the copy buttons. Native paste is supported. Automatic publication of selected text to the Linux PRIMARY selection is disabled.
-- **Idle Auto-Lock:** Unlocked vaults lock after configurable inactivity, saving unsaved edits first; every close path (tab ×, `Ctrl+N/W/Q`, menus) confirms before discarding unsaved changes.
+- **Idle Auto-Lock:** Unlocked vaults lock after configurable inactivity, saving unsaved edits first; every close path (window ×, `Alt+F4`, tab ×, `Ctrl+N/W/Q`, menus) waits for a running save and confirms before discarding unsaved changes.
 - **Bilingual Interface:** English by default, with instant runtime switching to French — toolbar, inspector, welcome/lock screens and all modals included.
 
 ---

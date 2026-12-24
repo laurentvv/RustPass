@@ -1065,11 +1065,20 @@ impl DetailView<'_> {
                         },
                         |ui| {
                             let tip = fill(t.save_named, &[&attachment.name]);
-                            if icon_button(ui, Icon::Download, &palette, &tip).clicked()
-                                && let Err(e) = save_attachment(attachment)
-                            {
-                                self.deferred.status =
-                                    Some(fill(self.t.st_attachment_failed, &[&e]));
+                            if icon_button(ui, Icon::Download, &palette, &tip).clicked() {
+                                match save_attachment(attachment) {
+                                    Ok(Some(dest)) => {
+                                        self.deferred.status = Some(fill(
+                                            t.st_exported,
+                                            &[&attachment.name, &dest.display()],
+                                        ));
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        self.deferred.status =
+                                            Some(fill(t.st_attachment_failed, &[&e]));
+                                    }
+                                }
                             }
                         },
                     );
@@ -1502,16 +1511,16 @@ fn human_size(bytes: usize) -> String {
     }
 }
 
-/// Asks for a destination and writes the attachment. Only the file-name component of the stored
+/// Asks for a destination and writes the attachment; returns where, or `None` if cancelled. Only the file-name component of the stored
 /// name is suggested, so a crafted vault cannot point the dialog at another directory.
-fn save_attachment(attachment: &Attachment) -> std::io::Result<()> {
+fn save_attachment(attachment: &Attachment) -> std::io::Result<Option<std::path::PathBuf>> {
     let safe_name = std::path::Path::new(&attachment.name)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("attachment.bin");
     match rfd::FileDialog::new().set_file_name(safe_name).save_file() {
-        Some(dest) => std::fs::write(dest, &attachment.data),
-        None => Ok(()),
+        Some(dest) => std::fs::write(&dest, &attachment.data).map(|()| Some(dest)),
+        None => Ok(None),
     }
 }
 

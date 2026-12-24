@@ -851,6 +851,16 @@ pub struct MergeReport {
     pub groups_added: Vec<String>,
     /// Items removed due to newer tombstones in `<DeletedObjects>`.
     pub items_deleted: usize,
+    /// Tombstones taken over from the other vault.
+    pub tombstones_added: usize,
+}
+
+impl MergeReport {
+    /// `true` when the merge left the vault as it was.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Complete in-memory KDBX password vault.
@@ -1324,6 +1334,7 @@ impl Database {
                     report.items_deleted += 1;
                 }
                 self.deleted_objects.push(del.clone());
+                report.tombstones_added += 1;
             }
         }
 
@@ -1436,6 +1447,27 @@ fn collect_group_uuids(group: &Group, out: &mut Vec<Uuid>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_report_is_empty_only_when_nothing_changed() {
+        let mut vault = Database::new("A");
+        vault.root.entries.push(Entry::new("Mail"));
+        let same = vault.clone();
+        assert!(vault.merge_from(&same, false).is_empty());
+        assert_eq!(vault, same);
+
+        let mut other = same.clone();
+        other.root.entries.push(Entry::new("Bank"));
+        assert!(!vault.merge_from(&other, false).is_empty());
+
+        // A tombstone alone changes the vault too.
+        other.deleted_objects.push(DeletedObject {
+            uuid: Uuid::new_v4(),
+            deletion_time: Utc::now(),
+        });
+        assert!(!vault.merge_from(&other, false).is_empty());
+        assert!(vault.merge_from(&other, false).is_empty());
+    }
 
     #[test]
     fn set_custom_attribute_upserts_case_insensitively() {
