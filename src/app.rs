@@ -361,7 +361,7 @@ impl RustPassApp {
             welcome_show_pw: false,
             welcome_error: None,
             focus_search_next: false,
-            status_message: "Ready — KDBX 4.0 & 3.1 Clean-Room Engine".to_string(),
+            status_message: String::new(),
             last_interaction: Instant::now(),
             clipboard_guard: None,
             cmd_palette: CommandPaletteState::default(),
@@ -478,7 +478,7 @@ impl RustPassApp {
             welcome_show_pw: false,
             welcome_error: None,
             focus_search_next: false,
-            status_message: "Ready — KDBX 4.0 & 3.1 Clean-Room Engine".to_string(),
+            status_message: String::new(),
             last_interaction: Instant::now(),
             clipboard_guard: None,
             cmd_palette: CommandPaletteState::default(),
@@ -625,7 +625,7 @@ impl RustPassApp {
                     self.status_message = texts(self.settings.language).st_vault_opened.to_string();
                 }
                 Ok(Err(e)) => {
-                    self.welcome_error = Some(e);
+                    self.welcome_error = Some(self.unlock_error_text(e));
                 }
                 Err(_) => {
                     self.welcome_error =
@@ -647,6 +647,7 @@ impl RustPassApp {
                     }
                 }
                 Ok(Err(e)) => {
+                    let e = self.unlock_error_text(e);
                     if let Some(sess) = self.sessions.get_mut(tab) {
                         sess.unlock_pw_buf.zeroize();
                         sess.unlock_error = Some(e);
@@ -718,6 +719,19 @@ impl RustPassApp {
                         texts(self.settings.language).st_worker_crashed.to_string();
                 }
             },
+        }
+    }
+
+    /// Puts the most common unlock failure in the interface language.
+    fn unlock_error_text(&mut self, error: String) -> String {
+        // The error is shown under the password: the status line must stop saying "opening".
+        self.status_message.clear();
+        if error == crate::error::RustPassError::InvalidCredentials.to_string() {
+            texts(self.settings.language)
+                .st_wrong_credentials
+                .to_string()
+        } else {
+            error
         }
     }
 
@@ -2217,6 +2231,20 @@ mod tests {
         let creds_fail = MasterCredentials::with_password(&sess.unlock_pw_buf);
         let open_res = Database::open(&db_file, &creds_fail);
         assert!(open_res.is_err());
+
+        // The same failure through the interface, in its language.
+        app.settings.language = Language::French;
+        app.start_tab_unlock();
+        while app.bg_op.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll_background_op(&ctx);
+        }
+        assert_eq!(
+            app.active_session().unwrap().unlock_error.as_deref(),
+            Some(texts(Language::French).st_wrong_credentials)
+        );
+        assert!(app.status_message.is_empty(), "no longer opening");
+        let sess = app.active_session_mut().unwrap();
 
         // 3. Unlock with correct password
         sess.unlock_pw_buf = "LockMaster#2026!".to_string();
