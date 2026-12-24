@@ -21,7 +21,7 @@ use crate::ui::widgets::{
     paint_gradient, primary_button, secondary_button, section_header, semibold_text, tree_row,
 };
 use eframe::egui::{self, Align, Layout, RichText, Sense, UiBuilder, vec2};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Duration;
 use uuid::Uuid;
@@ -246,11 +246,19 @@ impl RustPassApp {
                 });
                 ui.add_space(8.0);
 
-                // One traversal per frame for both counters.
+                // One traversal per frame for every counter.
                 let (mut total, mut notes) = (0usize, 0usize);
+                let mut tags = TagCounts::new();
                 for (_, entry) in db.all_entries(false) {
                     total += 1;
                     notes += usize::from(!entry.notes.trim().is_empty());
+                    count_tags(entry, &mut tags);
+                }
+                // The last entry with the selected tag may have been edited or deleted.
+                if let SidebarFilter::Tag(tag) = &sess.sidebar_filter
+                    && !tags.contains_key(&tag_key(tag))
+                {
+                    sess.sidebar_filter = SidebarFilter::AllEntries;
                 }
                 for (icon, label, filter, count) in [
                     (
@@ -298,6 +306,17 @@ impl RustPassApp {
                                 &palette,
                                 t,
                                 &mut request,
+                            );
+                        }
+                        if !tags.is_empty() {
+                            ui.add_space(6.0);
+                            render_tags(
+                                ui,
+                                &tags,
+                                &mut sess.sidebar_filter,
+                                &mut sess.tags_expanded,
+                                &palette,
+                                t,
                             );
                         }
                     });
@@ -479,7 +498,7 @@ impl RustPassApp {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(
                         egui::Label::new(
-                            semibold_text(filter_title(sess.sidebar_filter, &db, t), 21.0)
+                            semibold_text(filter_title(&sess.sidebar_filter, &db, t), 21.0)
                                 .color(palette.text_primary),
                         )
                         .truncate(),
@@ -508,7 +527,7 @@ impl RustPassApp {
             .show_rows(ui, row_height, rows.len(), |ui, range| {
                 for (group, entry) in &rows[range] {
                     let group_name = group.rsplit('/').next().unwrap_or(group);
-                    let subtitle = match (sess.sidebar_filter, entry.username.is_empty()) {
+                    let subtitle = match (&sess.sidebar_filter, entry.username.is_empty()) {
                         (SidebarFilter::Group(_), false) => entry.username.clone(),
                         (_, false) => format!("{group_name} · {}", entry.username),
                         (_, true) => group_name.to_string(),
@@ -710,11 +729,21 @@ impl DetailView<'_> {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 for tag in &self.entry.tags {
-                    ui.label(
-                        RichText::new(format!("#{tag}"))
-                            .size(13.0)
-                            .color(palette.text_muted),
-                    );
+                    let text = RichText::new(format!("#{tag}"))
+                        .size(13.0)
+                        .color(palette.text_muted);
+                    let label = egui::Label::new(text)
+                        .selectable(false)
+                        .sense(Sense::click());
+                    if ui
+                        .add(label)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(self.t.tag_filter_tip)
+                        .clicked()
+                    {
+                        self.sess.sidebar_filter = SidebarFilter::Tag(tag.clone());
+                        self.sess.tags_expanded = true;
+                    }
                 }
             });
         }
@@ -1170,16 +1199,73 @@ fn render_group(
     }
 }
 
-fn filter_title(filter: SidebarFilter, db: &Database, t: &Texts) -> String {
+/// Tags of the vault in alphabetical order, ignoring case, with their entry counts.
+type TagCounts = BTreeMap<(String, String), usize>;
+
+fn tag_key(tag: &str) -> (String, String) {
+    (tag.to_lowercase(), tag.to_string())
+}
+
+fn count_tags(entry: &Entry, counts: &mut TagCounts) {
+    for (i, tag) in entry.tags.iter().enumerate() {
+        // Another client may have stored the same tag twice on one entry.
+        if !entry.tags[..i].contains(tag) {
+            *counts.entry(tag_key(tag)).or_default() += 1;
+        }
+    }
+}
+
+/// Collapsible "Tags" branch below the group tree.
+fn render_tags(
+    ui: &mut egui::Ui,
+    tags: &TagCounts,
+    filter: &mut SidebarFilter,
+    expanded: &mut bool,
+    palette: &VaultPalette,
+    t: &Texts,
+) {
+    let row = TreeRow {
+        icon: Icon::Tag,
+        label: t.nav_tags,
+        depth: 0,
+        expanded: Some(*expanded),
+        selected: false,
+        count: tags.len(),
+    };
+    let out = tree_row(ui, &row, palette);
+    if out.toggled || out.row.clicked() {
+        *expanded = !*expanded;
+    }
+    if !*expanded {
+        return;
+    }
+    for ((_, tag), &count) in tags {
+        let selected = matches!(filter, SidebarFilter::Tag(current) if current == tag);
+        let row = TreeRow {
+            icon: Icon::Tag,
+            label: tag,
+            depth: 1,
+            expanded: None,
+            selected,
+            count,
+        };
+        if tree_row(ui, &row, palette).row.clicked() {
+            *filter = SidebarFilter::Tag(tag.clone());
+        }
+    }
+}
+
+fn filter_title(filter: &SidebarFilter, db: &Database, t: &Texts) -> String {
     match filter {
         SidebarFilter::AllEntries => t.all_entries.to_string(),
         SidebarFilter::NotesOnly => t.notes_entries.to_string(),
         SidebarFilter::TotpOnly => t.totp_entries.to_string(),
         SidebarFilter::WeakOrReused => t.weak_entries.to_string(),
         SidebarFilter::ExpiredOnly => t.expired_entries.to_string(),
+        SidebarFilter::Tag(tag) => format!("#{tag}"),
         SidebarFilter::Group(id) => db
             .root
-            .find_group_by_uuid(id)
+            .find_group_by_uuid(*id)
             .map_or_else(|| t.all_entries.to_string(), |g| g.name.clone()),
     }
 }
@@ -1202,7 +1288,8 @@ fn visible_rows<'a>(
         _ => db.all_entries(false),
     };
     rows.retain(|(group, entry)| {
-        let in_filter = match sess.sidebar_filter {
+        let in_filter = match &sess.sidebar_filter {
+            SidebarFilter::Tag(tag) => entry.tags.contains(tag),
             SidebarFilter::NotesOnly => !entry.notes.trim().is_empty(),
             SidebarFilter::TotpOnly => has_totp(entry),
             SidebarFilter::WeakOrReused => {
@@ -1462,5 +1549,101 @@ fn confirm_dialog(
     match result {
         DialogResult::Open if dismissed => DialogResult::Cancelled,
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::GuiCliArgs;
+
+    /// Showcase app with three tagged entries in different groups, one of them in the trash.
+    fn tagged_app(ctx: &egui::Context) -> RustPassApp {
+        let mut app = RustPassApp::new_for_test(
+            ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        let sess = app.active_session_mut().expect("session");
+        let db = sess.db.as_mut().expect("unlocked");
+        for (path, tags) in [
+            ("Ops/One", vec!["rack", "Rack", "rack"]),
+            ("Lab/Two", vec!["rack", "rack-b"]),
+            ("Lab/Deleted", vec!["rack", "gone"]),
+        ] {
+            let mut entry = Entry::new(path.rsplit('/').next().unwrap());
+            entry.tags = tags.into_iter().map(str::to_string).collect();
+            let id = db.add_entry_at_path(path, entry).expect("add");
+            if path.ends_with("Deleted") {
+                db.delete_entry_by_uuid(id, false).expect("trash");
+            }
+        }
+        sess.dirty = false;
+        app
+    }
+
+    fn titles(sess: &VaultSession) -> Vec<String> {
+        let db = sess.db.as_ref().expect("unlocked");
+        visible_rows(sess, db, &SearchContext::from_database(db))
+            .into_iter()
+            .map(|(_, e)| e.title.clone())
+            .collect()
+    }
+
+    fn render(ctx: &egui::Context, app: &mut RustPassApp) {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn tag_counts_ignore_duplicates_and_the_trash() {
+        let ctx = egui::Context::default();
+        let app = tagged_app(&ctx);
+        let db = app.active_session().unwrap().db.as_ref().unwrap();
+        let mut counts = TagCounts::new();
+        for (_, entry) in db.all_entries(false) {
+            count_tags(entry, &mut counts);
+        }
+        assert_eq!(counts.get(&tag_key("rack")), Some(&2));
+        assert_eq!(counts.get(&tag_key("Rack")), Some(&1));
+        assert_eq!(counts.get(&tag_key("rack-b")), Some(&1));
+        assert_eq!(counts.get(&tag_key("gone")), None);
+    }
+
+    #[test]
+    fn tag_filter_spans_groups_and_combines_with_search() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        let sess = app.active_session_mut().unwrap();
+        sess.sidebar_filter = SidebarFilter::Tag("rack".to_string());
+        assert_eq!(titles(sess), ["One", "Two"]);
+        sess.search_query = "two".to_string();
+        assert_eq!(titles(sess), ["Two"]);
+        sess.search_query.clear();
+        sess.sidebar_filter = SidebarFilter::Tag("Rack".to_string());
+        assert_eq!(titles(sess), ["One"], "tags are matched exactly");
+    }
+
+    #[test]
+    fn removed_tag_falls_back_to_all_entries_without_marking_dirty() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        {
+            let sess = app.active_session_mut().unwrap();
+            sess.tags_expanded = true;
+            sess.sidebar_filter = SidebarFilter::Tag("rack".to_string());
+        }
+        render(&ctx, &mut app);
+        assert_eq!(
+            app.active_session().unwrap().sidebar_filter,
+            SidebarFilter::Tag("rack".to_string())
+        );
+        app.active_session_mut().unwrap().sidebar_filter = SidebarFilter::Tag("gone".to_string());
+        render(&ctx, &mut app);
+        let sess = app.active_session().unwrap();
+        assert_eq!(sess.sidebar_filter, SidebarFilter::AllEntries);
+        assert!(!sess.dirty, "browsing tags must not mark the vault dirty");
     }
 }
