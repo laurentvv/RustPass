@@ -437,3 +437,105 @@ fn bidirectional_interoperability_with_real_keepassxc_cli() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `rustpass-cli check`: read-only `rp://` reference validation that never prints values and
+/// never touches the KDBX file.
+#[test]
+fn check_validates_rp_references_without_leaking_values() {
+    use rustpass::crypto::kdf::MasterCredentials;
+    use rustpass::model::{CustomAttribute, Database, Entry, ProtectedString};
+
+    const SECRET: &str = "Unique-Dummy-Secret-4b1d9e";
+    const MASTER: &str = "CheckMaster#2026";
+
+    let dir = temp_test_dir("check");
+    let vault = dir.join("refs.kdbx");
+    let vault_str = vault.to_str().expect("utf8 path");
+    let bin = rustpass_cli_bin();
+
+    let mut db = Database::new("Refs");
+    let mut grafana = Entry::new("Grafana");
+    grafana.url = "https://grafana.example".to_string();
+    grafana.password = ProtectedString::new(SECRET);
+    grafana.custom_attributes.push(CustomAttribute {
+        key: "API_TOKEN".to_string(),
+        value: ProtectedString::new(SECRET),
+        protected: true,
+    });
+    let grafana_uuid = grafana.uuid;
+    db.add_entry_at_path("Monitoring/Grafana", grafana)
+        .expect("add grafana");
+    let creds = MasterCredentials::new(Some(MASTER.to_string()), None).expect("creds");
+    db.save_atomic(&vault, &creds).expect("save vault");
+    let before = std::fs::read(&vault).expect("read vault");
+
+    let env_ok = dir.join(".env.rp");
+    std::fs::write(
+        &env_ok,
+        format!(
+            "# references only\nGRAFANA_URL=rp://Monitoring/Grafana/url\nGRAFANA_TOKEN=rp://Monitoring/Grafana/API_TOKEN\nDB_PASSWORD=rp://uuid/{grafana_uuid}/password\n"
+        ),
+    )
+    .expect("write env");
+    let stdin = format!("{MASTER}\n");
+
+    // All references resolve: exit 0, text report, no values anywhere.
+    let (ok, stdout, stderr) = run_bin(
+        &bin,
+        None,
+        &["check", "-q", "-e", env_ok.to_str().unwrap(), vault_str],
+        stdin.as_bytes(),
+    );
+    assert!(ok, "check failed: {stdout} {stderr}");
+    assert!(stdout.contains("GRAFANA_TOKEN  OK"), "{stdout}");
+    assert!(stdout.contains("3 of 3 variables ready"), "{stdout}");
+    assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
+
+    // Broken bindings (renamed field, literal value): non-zero exit, JSON with codes only.
+    let env_bad = dir.join("bad.env");
+    std::fs::write(
+        &env_bad,
+        format!(
+            "GRAFANA_TOKEN=rp://Monitoring/Grafana/Read-only%20token\nLITERAL={SECRET}\nGRAFANA_URL=rp://Monitoring/Grafana/url\n"
+        ),
+    )
+    .expect("write env");
+    let (ok, stdout, stderr) = run_bin(
+        &bin,
+        None,
+        &[
+            "check",
+            "-q",
+            "--json",
+            "-e",
+            env_bad.to_str().unwrap(),
+            vault_str,
+        ],
+        stdin.as_bytes(),
+    );
+    assert!(!ok, "check must fail on broken bindings");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["results"][0]["status"], "MISSING_FIELD");
+    assert_eq!(report["results"][1]["status"], "INVALID_REFERENCE");
+    assert_eq!(report["results"][2]["status"], "OK");
+    assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
+
+    // Env-file errors are reported before any unlock attempt and without values.
+    let env_dup = dir.join("dup.env");
+    std::fs::write(&env_dup, format!("A={SECRET}\nA={SECRET}\n")).expect("write env");
+    let (ok, stdout, stderr) = run_bin(
+        &bin,
+        None,
+        &["check", "-q", "-e", env_dup.to_str().unwrap(), vault_str],
+        b"",
+    );
+    assert!(!ok);
+    assert!(stderr.contains("duplicate variable A"), "{stderr}");
+    assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
+
+    // The vault bytes are untouched by every run.
+    assert_eq!(before, std::fs::read(&vault).expect("reread vault"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

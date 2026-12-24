@@ -11,6 +11,7 @@ use rustpass::io::{ExportFormat, export_database, import_csv_into, import_keepas
 use rustpass::model::{
     Attachment, Database, Entry, Group, KdbxVersion, KdfConfig, ProtectedString,
 };
+use rustpass::reference;
 use rustpass::search::search_database;
 use rustpass::totp::TotpConfig;
 use rustpass::totp::migration as otp_migration;
@@ -146,6 +147,54 @@ fn run(command: CliCommand) -> Result<()> {
 
     match command {
         CliCommand::Close => Ok(()),
+
+        CliCommand::Check {
+            open,
+            env_file,
+            json,
+            database,
+        } => {
+            // Validate the env file before prompting for the master password.
+            let text = std::fs::read_to_string(&env_file).map_err(|e| {
+                RustPassError::Io(e).with_context(format!("reading {}", env_file.display()))
+            })?;
+            let bindings = reference::parse_env_file(&text).map_err(|e| {
+                RustPassError::InvalidArgument(format!("{}: {e}", env_file.display()))
+            })?;
+            let (db, _) = prompts.unlock_vault(&open, &database)?;
+            let report = reference::check_bindings(&db, &bindings);
+            drop(db);
+
+            if json {
+                let out = serde_json::to_string_pretty(&report)
+                    .map_err(|e| RustPassError::InvalidArgument(e.to_string()))?;
+                println!("{out}");
+            } else {
+                let width = report
+                    .results
+                    .iter()
+                    .map(|r| r.name.len())
+                    .max()
+                    .unwrap_or(0);
+                for r in &report.results {
+                    println!("{:<width$}  {}", r.name, r.status.code());
+                }
+                println!(
+                    "{} of {} variables ready",
+                    report.ready_count(),
+                    report.results.len()
+                );
+            }
+            if report.ok {
+                Ok(())
+            } else {
+                Err(RustPassError::InvalidArgument(format!(
+                    "{} of {} variables not ready",
+                    report.results.len() - report.ready_count(),
+                    report.results.len()
+                )))
+            }
+        }
 
         CliCommand::Generate {
             quiet: _,

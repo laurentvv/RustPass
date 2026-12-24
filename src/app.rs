@@ -2461,6 +2461,7 @@ impl RustPassApp {
 
         // 2. Right Inspector Panel
         let mut copy_action: Option<(&'static str, String)> = None;
+        let mut ref_copy: Option<String> = None;
         let mut att_save_error: Option<String> = None;
         let mut edit_selected = false;
         let mut autotype_selected = false;
@@ -2536,6 +2537,64 @@ impl RustPassApp {
                             }
                         });
                     }
+                    ui.horizontal(|ui| {
+                        ui.menu_button(t.ins_ref_menu, |ui| {
+                            use crate::reference::{
+                                FieldSelector, Reference, StandardField, custom_key_is_addressable,
+                                suggest_env_name,
+                            };
+                            let mut fields: Vec<(String, FieldSelector)> = vec![
+                                (
+                                    "UserName".to_string(),
+                                    FieldSelector::Standard(StandardField::UserName),
+                                ),
+                                (
+                                    "Password".to_string(),
+                                    FieldSelector::Standard(StandardField::Password),
+                                ),
+                                (
+                                    "URL".to_string(),
+                                    FieldSelector::Standard(StandardField::Url),
+                                ),
+                            ];
+                            fields.extend(
+                                entry
+                                    .custom_attributes
+                                    .iter()
+                                    .filter(|a| custom_key_is_addressable(&a.key))
+                                    .map(|a| (a.key.clone(), FieldSelector::Custom(a.key.clone()))),
+                            );
+                            for (label, field) in fields {
+                                ui.menu_button(label, |ui| {
+                                    if ui.button(t.ins_ref_path).clicked() {
+                                        ref_copy =
+                                            Reference::path_to(db, entry.uuid, field.clone())
+                                                .map(|r| r.to_string());
+                                        ui.close();
+                                    }
+                                    if ui.button(t.ins_ref_uuid).clicked() {
+                                        ref_copy = Some(
+                                            Reference::uuid_to(entry.uuid, field.clone())
+                                                .to_string(),
+                                        );
+                                        ui.close();
+                                    }
+                                    if ui.button(t.ins_ref_env).clicked() {
+                                        ref_copy =
+                                            Reference::path_to(db, entry.uuid, field.clone()).map(
+                                                |r| {
+                                                    format!(
+                                                        "{}={r}",
+                                                        suggest_env_name(&entry.title, &field)
+                                                    )
+                                                },
+                                            );
+                                        ui.close();
+                                    }
+                                });
+                            }
+                        });
+                    });
                     ui.separator();
 
                     // Username
@@ -2745,6 +2804,11 @@ impl RustPassApp {
 
         if let Some((lbl, secret)) = copy_action {
             self.copy_with_auto_clear(lbl, &secret);
+        }
+        if let Some(reference) = ref_copy {
+            // References carry no secret value: a plain clipboard write without auto-clear.
+            ctx.copy_text(reference);
+            self.status_message = t.ins_ref_copied.to_string();
         }
         if let Some(err) = att_save_error {
             self.status_message = err;

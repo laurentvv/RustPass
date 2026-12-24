@@ -185,7 +185,7 @@ Release binaries will be generated in `target/release/`:
 
 ## CLI Cheatsheet (`rustpass-cli`)
 
-`rustpass-cli` provides 25 scriptable subcommands for automated vault operations:
+`rustpass-cli` provides the 25 `keepassxc-cli` subcommands plus RustPass extras (`otp-import`, `check`) for automated vault operations:
 
 ```powershell
 # 1. Create a new KDBX v4.1 vault with Argon2id and a generated XML v2.0 keyfile
@@ -217,6 +217,44 @@ rustpass-cli merge --same-credentials -k vault.keyx target.kdbx source.kdbx
 rustpass-cli export -k vault.keyx -f csv vault.kdbx backup.csv
 rustpass-cli import -f csv backup.csv imported.kdbx
 ```
+
+### Project variables: `rp://` references and `check`
+
+`rustpass-cli check` validates a project's environment variables against KDBX fields **without
+printing any value, writing a plaintext `.env` or modifying the database**. Keep a local,
+git-ignored `.env.rp` file of references (data only: no shell evaluation, interpolation or
+command substitution; duplicate names are rejected before unlocking):
+
+```dotenv
+GRAFANA_URL=rp://Monitoring/Grafana/url
+GRAFANA_TOKEN=rp://Monitoring/Grafana/API_TOKEN
+DB_PASSWORD=rp://uuid/550e8400-e29b-41d4-a716-446655440000/password
+```
+
+```console
+$ rustpass-cli check vault.kdbx            # reads ./.env.rp (or -e FILE)
+GRAFANA_URL    OK
+GRAFANA_TOKEN  MISSING_FIELD
+DB_PASSWORD    OK
+2 of 3 variables ready
+$ rustpass-cli check --json vault.kdbx     # {"version":1,"ok":false,"results":[{"name":...,"status":...}]}
+```
+
+- **Path form** `rp://Group/Sub/Entry/field`: from the root group (root excluded), case-sensitive,
+  each segment percent-encoded (`%20` space, `%2F` literal `/`). Duplicate group or entry names
+  give `AMBIGUOUS_ENTRY`, never the first match.
+- **UUID form** `rp://uuid/<entry-uuid>/field`: survives entry moves and renames.
+- **Fields**: `title`, `username`, `password`, `url` (or `Title`, `UserName`, `Password`, `URL`);
+  anything else is a custom field matched by its exact key. A standard alias that collides with
+  a custom field gives `AMBIGUOUS_FIELD`. `notes` and `otp` are `UNSUPPORTED_FIELD`.
+- **Statuses**: `OK`, `EMPTY`, `MISSING_ENTRY`, `MISSING_FIELD`, `AMBIGUOUS_ENTRY`,
+  `AMBIGUOUS_FIELD`, `IN_RECYCLE_BIN`, `INVALID_REFERENCE`, `UNSUPPORTED_FIELD`. Exit code is 0
+  only when every variable is `OK`.
+- **Desktop**: the inspector's **Reference** menu copies a field's path reference, UUID reference
+  or a `NAME=rp://...` line (no secret value, no clipboard auto-clear needed).
+
+The check makes no network requests: `OK` means the field exists and is non-empty, not that the
+remote service still accepts it.
 
 ---
 

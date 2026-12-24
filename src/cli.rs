@@ -285,6 +285,22 @@ pub enum CliCommand {
         timeout: Option<u64>,
     },
 
+    /// Check `rp://` references in an env file against a database, read-only, without printing
+    /// any value (exit code 0 only when every variable is `OK`).
+    #[command(name = "check")]
+    Check {
+        #[command(flatten)]
+        open: VaultOpenArgs,
+        /// Env file of `NAME=rp://...` assignments.
+        #[arg(short = 'e', long = "env-file", default_value = crate::reference::DEFAULT_ENV_FILE)]
+        env_file: PathBuf,
+        /// Emit a versioned JSON report (names and status codes only).
+        #[arg(long = "json")]
+        json: bool,
+        /// Path to the `.kdbx` database.
+        database: PathBuf,
+    },
+
     /// Close interactive session (`open` shell helper).
     #[command(name = "close")]
     Close,
