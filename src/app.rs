@@ -423,7 +423,10 @@ impl RustPassApp {
     #[cfg(test)]
     pub fn new_for_test(ctx: &egui::Context, cli_args: GuiCliArgs) -> Self {
         configure_fonts(ctx);
-        let mut settings = AppSettings::default();
+        let mut settings = AppSettings {
+            in_memory: true,
+            ..AppSettings::default()
+        };
         if let Some(ref raw_theme) = cli_args.theme
             && let Some(parsed) = ThemeChoice::from_cli_str(raw_theme)
         {
