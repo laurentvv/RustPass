@@ -13,7 +13,7 @@ use crate::model::{
     Argon2Variant, Attachment, CipherAlgorithm, CustomAttribute, Database, Entry, KdbxVersion,
     KdfConfig, ProtectedString,
 };
-use crate::template::{EntryTemplate, standard_field_label};
+use crate::template::{CustomTemplate, standard_field_label};
 use crate::totp::TotpConfig;
 use crate::totp::qr::QrMatrix;
 use crate::ui::layout_editor::{Change, FieldEffect, LayoutEditor, Target, is_reserved};
@@ -294,13 +294,13 @@ impl EntryEditorModal {
     }
 
     /// Prepares the new entry opened by [`Self::open_new`] with the fields of `template`.
-    pub fn apply_template(&mut self, template: &EntryTemplate) {
+    pub fn apply_template(&mut self, template: CustomTemplate) {
         self.draft.icon_id = template.icon_id;
         if !template.suggest_credentials {
             self.draft.username.clear();
             zeroize::Zeroize::zeroize(&mut self.password_plain);
         }
-        self.layout = template.layout();
+        self.layout = template.layout;
         self.add_missing_fields();
     }
 

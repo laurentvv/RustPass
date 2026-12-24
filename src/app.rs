@@ -12,7 +12,7 @@ use crate::i18n::{Language, fill, texts};
 use crate::io::{ExportFormat, export_database};
 use crate::model::{Attachment, Database, Entry, Group, ProtectedString};
 use crate::settings::{AppSettings, ThemeChoice};
-use crate::template::{EntryTemplate, TEMPLATES};
+use crate::template::{CustomTemplate, TEMPLATES, Template};
 use crate::totp::TotpConfig;
 use crate::ui::appearance::show_appearance_dialog;
 use crate::ui::fonts::configure_fonts;
@@ -21,7 +21,7 @@ use crate::ui::modals::{
     show_about_window, show_shortcuts_window,
 };
 use crate::ui::palette::{CommandPaletteState, PaletteAction};
-use crate::ui::template_picker::TemplatePicker;
+use crate::ui::template_picker::{PickerAction, TemplatePicker};
 use crate::ui::themes::{VaultPalette, apply_appearance};
 use crate::ui::widgets::{dialog_buttons, modal_dialog, primary_button, secondary_button};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, TextureHandle};
@@ -445,7 +445,7 @@ impl RustPassApp {
                 "generator" => app.generator_modal.open = true,
                 "audit" => app.trigger_action(PaletteAction::OpenSecurityAudit),
                 "templates" => app.trigger_action(PaletteAction::AddEntry),
-                "editor" => app.start_new_entry(&TEMPLATES[0]),
+                "editor" => app.start_new_entry(Template::BuiltIn(&TEMPLATES[0]).duplicate("")),
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
                 "appearance" => app.trigger_action(PaletteAction::OpenAppearance),
@@ -544,7 +544,7 @@ impl RustPassApp {
                 "generator" => app.generator_modal.open = true,
                 "audit" => app.trigger_action(PaletteAction::OpenSecurityAudit),
                 "templates" => app.trigger_action(PaletteAction::AddEntry),
-                "editor" => app.start_new_entry(&TEMPLATES[0]),
+                "editor" => app.start_new_entry(Template::BuiltIn(&TEMPLATES[0]).duplicate("")),
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
                 "appearance" => app.trigger_action(PaletteAction::OpenAppearance),
@@ -1249,7 +1249,7 @@ impl RustPassApp {
     }
 
     /// Opens the editor on a new entry of the selected group, prepared from `template`.
-    fn start_new_entry(&mut self, template: &EntryTemplate) {
+    fn start_new_entry(&mut self, template: CustomTemplate) {
         let Some(sess) = self.sessions.get(self.active_tab) else {
             return;
         };
@@ -1731,11 +1731,16 @@ impl RustPassApp {
             self.trigger_action(act);
         }
 
-        if let Some(template) = self
-            .template_picker
-            .ui(&ctx, &self.palette, self.settings.language)
-        {
-            self.start_new_entry(template);
+        if let Some(action) = self.template_picker.ui(
+            &ctx,
+            &self.palette,
+            self.settings.language,
+            &mut self.settings.templates,
+        ) {
+            match action {
+                PickerAction::Use(template) => self.start_new_entry(template),
+                PickerAction::SettingsChanged => self.settings.save(),
+            }
         }
 
         if self.editor_hidden() {
@@ -3364,7 +3369,8 @@ mod tests {
 
     /// Clicks the button named `label`; dialogs are centered, so theirs wins over one behind.
     fn click_label(ctx: &egui::Context, app: &mut RustPassApp, label: &str) {
-        for _ in 0..4 {
+        // A tall dialog needs more frames than a small one to stop moving.
+        for _ in 0..12 {
             frame_with_labels(ctx, app, Vec::new());
         }
         let labels = frame_with_labels(ctx, app, Vec::new());
@@ -3374,7 +3380,7 @@ mod tests {
             .filter(|(name, _)| name == label)
             .min_by(|(_, a), (_, b)| a.distance(center).total_cmp(&b.distance(center)));
         let pos = found
-            .unwrap_or_else(|| panic!("no control named {label}"))
+            .unwrap_or_else(|| panic!("no control named {label} in {labels:?}"))
             .1;
         frame_with_labels(ctx, app, vec![egui::Event::PointerMoved(pos)]);
         for pressed in [true, false] {
@@ -3740,9 +3746,82 @@ mod tests {
         assert_eq!(keys, ["RAID password"]);
 
         // The stored name does not depend on the interface language, only its label does.
-        app.entry_editor.apply_template(&TEMPLATES[1]);
+        app.entry_editor
+            .apply_template(Template::BuiltIn(&TEMPLATES[1]).duplicate(""));
         let attrs = &app.entry_editor.draft.custom_attributes;
         assert!(attrs.iter().any(|a| a.key == "RAID password"));
+    }
+
+    #[test]
+    fn test_gui_custom_template_is_made_edited_and_deleted() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let args = GuiCliArgs {
+            showcase: true,
+            ..Default::default()
+        };
+        let mut app = RustPassApp::new_for_test(&ctx, args);
+        app.trigger_action(PaletteAction::AddEntry);
+        press_key(&ctx, &mut app, Key::ArrowDown);
+        let click = |app: &mut RustPassApp, label: &str| click_label(&ctx, app, label);
+
+        // A copy joins the list only once saved.
+        click(&mut app, "Template options: Physical server");
+        click(&mut app, "Duplicate");
+        assert!(app.settings.templates.custom.is_empty());
+        click(&mut app, "Section options: Server information");
+        click(&mut app, "Delete section");
+        click(&mut app, "Save");
+        let copy = app.settings.templates.custom[0].clone();
+        assert_eq!(copy.name, "Physical server (copy)");
+        assert_eq!(copy.layout.sections.len(), 2);
+        assert_eq!(TEMPLATES[1].layout().sections.len(), 3);
+
+        // Leaving a changed template asks first; an untouched one closes at once.
+        let options = "Template options: Physical server (copy)";
+        click(&mut app, options);
+        click(&mut app, "Edit");
+        click(&mut app, "Section options: RAID controller");
+        click(&mut app, "Delete section");
+        click(&mut app, "Cancel");
+        click(&mut app, "Discard draft");
+        assert_eq!(app.settings.templates.custom, [copy]);
+        click(&mut app, options);
+        click(&mut app, "Edit");
+        click(&mut app, "Cancel");
+
+        // The entry gets its own copy of the sections: deleting the template changes nothing.
+        press_key(&ctx, &mut app, Key::Enter);
+        assert!(app.entry_editor.open && !app.template_picker.open);
+        app.entry_editor.draft.title = "Rack 9".to_string();
+        let saved = app.entry_editor.commit(texts(Language::English)).unwrap();
+        let sections = |e: &Entry| crate::layout::Layout::of(e).unwrap().sections.len();
+        assert_eq!(sections(&saved.entry), 2);
+        app.entry_editor = EntryEditorModal::default();
+
+        app.trigger_action(PaletteAction::AddEntry);
+        for _ in 0..TEMPLATES.len() {
+            press_key(&ctx, &mut app, Key::ArrowDown);
+        }
+        click(&mut app, options);
+        click(&mut app, "Hide");
+        assert_eq!(app.settings.templates.hidden.len(), 1);
+        click(&mut app, "Show hidden templates (1)");
+        for _ in 0..TEMPLATES.len() {
+            press_key(&ctx, &mut app, Key::ArrowDown);
+        }
+        click(&mut app, options);
+        click(&mut app, "Delete template");
+        press_key(&ctx, &mut app, Key::Enter);
+        assert_eq!(app.settings.templates.custom.len(), 1, "Enter keeps it");
+        click(&mut app, options);
+        click(&mut app, "Delete template");
+        click(&mut app, "Delete template");
+        assert_eq!(
+            app.settings.templates,
+            crate::template::TemplateSettings::default()
+        );
+        assert!(app.template_picker.open);
     }
 
     #[test]

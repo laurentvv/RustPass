@@ -143,6 +143,7 @@
 - **Room for Notes:** One click gives the notes the whole editor, with the Markdown preview beside the text.
 - **One-Time Code Secrets Hidden:** The editor masks the TOTP secret and shows its QR code only when asked.
 - **Sections:** Group the fields of an entry under titles, such as "iDRAC / IPMI" and "SSH access"; templates create them for you. Add, rename, reorder or remove them in the editor: removing a section keeps its fields. Every field stays an ordinary custom field for other KeePass applications. Sections need KDBX 4; a KDBX 3.1 vault keeps the fields without them, and RustPass says so.
+- **Your Own Templates:** Duplicate a built-in template or start from nothing, then name it, choose its icon and arrange its sections. Reorder or hide any template; built-in ones cannot be deleted. Templates stay in the settings of the computer and hold field names only. Changing one never touches existing entries.
 - **Tags:** The sidebar lists every tag with its entry count. Click a tag there, or on an entry, to show matching entries from all groups; search works inside the result.
 - **Appearance:** **View → Appearance** previews the eight themes and sets the system theme, density and text size. Every change applies immediately.
 - **Auto-Type Integration:** Windows `SendInput` Unicode keystroke emulation (`Ctrl+V`) with real `{CLEARFIELD}` support and strict placeholder validation. It types into the previously used window once the shortcut keys are released, and types nothing if Windows did not switch to it.
@@ -376,7 +377,7 @@ RustPass/
 │   ├── proxy.rs             # Browser Native Messaging host
 │   ├── search.rs            # Structured search query parser
 │   ├── layout.rs            # Sections of an entry, stored in its CustomData
-│   ├── template.rs          # Built-in templates for new entries
+│   ├── template.rs          # Entry templates, built-in or made by the user
 │   ├── totp/                # RFC 6238 TOTP, Steam Guard & QR code encoder
 │   └── ui/                  # 3-pane layout, modals, command palette, themes
 └── tests/

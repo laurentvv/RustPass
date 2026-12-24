@@ -2,6 +2,7 @@
 
 use crate::generator::{DicewareOptions, PasswordGeneratorOptions};
 use crate::i18n::Language;
+use crate::template::TemplateSettings;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -117,6 +118,9 @@ pub struct AppSettings {
     pub password_generator: PasswordGeneratorOptions,
     /// Saved Diceware passphrase options.
     pub diceware_generator: DicewareOptions,
+    /// Entry templates made by the user, and the order of the list.
+    #[serde(default)]
+    pub templates: TemplateSettings,
     /// Keeps preferences in memory only, so tests never touch the user's `settings.json`.
     #[serde(skip)]
     pub in_memory: bool,
@@ -141,6 +145,7 @@ impl Default for AppSettings {
                 include_number: true,
                 ..DicewareOptions::default()
             },
+            templates: TemplateSettings::default(),
             in_memory: false,
         }
     }
@@ -213,6 +218,14 @@ mod tests {
     #[test]
     fn interface_starts_in_english() {
         assert_eq!(AppSettings::default().language, Language::English);
+    }
+
+    #[test]
+    fn settings_written_before_custom_templates_still_load() {
+        let mut json = serde_json::to_value(AppSettings::default()).expect("serialize");
+        json.as_object_mut().expect("object").remove("templates");
+        let read: AppSettings = serde_json::from_value(json).expect("older settings");
+        assert_eq!(read.templates, TemplateSettings::default());
     }
 
     #[test]
