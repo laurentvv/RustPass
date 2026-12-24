@@ -341,7 +341,7 @@ pub enum CliCommand {
         database: Option<PathBuf>,
     },
 
-    /// Open a session, so that `read`, `check`, `init` and `run` stop asking for the password.
+    /// Open a session, so that `read`, `check`, `init`, `run` and `inject` stop asking for the password.
     ///
     /// Prints a token to keep in the RUSTPASS_SESSION variable of the shell. Treat it as a secret.
     #[command(name = "unlock")]
@@ -392,6 +392,33 @@ pub enum CliCommand {
         /// The program and its arguments, after `--`.
         #[arg(last = true, required = true)]
         command: Vec<std::ffi::OsString>,
+    },
+
+    /// Copy a template and replace each `{{ rp://... }}` that a profile approves.
+    ///
+    /// The result holds secrets in plaintext. It goes to standard output unless `--out` is given.
+    /// If one reference cannot be replaced, nothing is written.
+    #[command(name = "inject")]
+    Inject {
+        #[command(flatten)]
+        open: VaultOpenArgs,
+        /// Env file that locates the project.
+        #[arg(short = 'e', long = "env-file", default_value = crate::reference::DEFAULT_ENV_FILE)]
+        env_file: PathBuf,
+        /// Profile approved with `init`; it also selects the database.
+        #[arg(long = "profile", default_value = crate::reference::profile::DEFAULT_PROFILE)]
+        profile: String,
+        /// Alternative location of the local profiles.
+        #[arg(long = "profile-store")]
+        profile_store: Option<PathBuf>,
+        /// Write the plaintext result to this new file.
+        #[arg(short = 'o', long = "out")]
+        out: Option<PathBuf>,
+        /// Replace the file of `--out` if it exists.
+        #[arg(short = 'f', long = "force", requires = "out")]
+        force: bool,
+        /// Template to read.
+        template: PathBuf,
     },
 
     /// End every session opened with `unlock`, from any shell.

@@ -16,6 +16,7 @@
 //! Nothing in this module returns, prints or embeds a resolved value in an error: callers get a
 //! [`CheckStatus`] code only.
 
+pub mod inject;
 pub mod manifest;
 pub mod profile;
 
@@ -300,6 +301,15 @@ impl CheckStatus {
     }
 }
 
+impl From<ParseError> for CheckStatus {
+    fn from(error: ParseError) -> Self {
+        match error {
+            ParseError::UnsupportedField => Self::UnsupportedField,
+            ParseError::NotAReference | ParseError::Malformed => Self::InvalidReference,
+        }
+    }
+}
+
 fn is_recycle_bin(db: &Database, group: &Group) -> bool {
     db.meta.recycle_bin_enabled
         && !db.meta.recycle_bin_uuid.is_nil()
@@ -381,10 +391,7 @@ fn bound_field<'a>(
     raw: &str,
     profile: Option<&Profile>,
 ) -> Result<(&'a Entry, FieldSelector), CheckStatus> {
-    let reference = parse_reference(raw).map_err(|e| match e {
-        ParseError::UnsupportedField => CheckStatus::UnsupportedField,
-        ParseError::NotAReference | ParseError::Malformed => CheckStatus::InvalidReference,
-    })?;
+    let reference = parse_reference(raw)?;
     let entry = match profile {
         Some(profile) => profile.locate(db, name, raw, &reference)?,
         None => locate_entry(db, &reference.entry)?,

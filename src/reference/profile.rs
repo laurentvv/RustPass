@@ -335,6 +335,23 @@ impl Profile {
             .ok_or(CheckStatus::Unapproved)?;
         approved.locate(db, reference)
     }
+
+    /// Entry of the reference `raw`, approved for whichever variable.
+    pub(super) fn locate_for_any<'a>(
+        &self,
+        db: &'a Database,
+        raw: &str,
+        reference: &Reference,
+    ) -> std::result::Result<&'a Entry, CheckStatus> {
+        let mut found = Err(CheckStatus::Unapproved);
+        for approved in self.bindings.values().filter(|b| b.reference == raw) {
+            found = approved.locate(db, reference);
+            if found.is_ok() {
+                break;
+            }
+        }
+        found
+    }
 }
 
 impl ApprovedBinding {

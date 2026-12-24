@@ -1264,3 +1264,80 @@ fn run_starts_nothing_when_something_is_wrong() {
     assert_eq!(out.code, Some(0), "{}", out.stderr);
     assert!(marker.exists(), "the same command works once all is well");
 }
+
+#[test]
+fn inject_writes_a_whole_file_or_nothing() {
+    let project = ProjectFixture::new("inject");
+    let token = project.unlock();
+    let template = project.dir.join("app.yml.tpl");
+    let out_file = project.dir.join("app.yml");
+    let (template_str, out_str) = (template.to_str().unwrap(), out_file.to_str().unwrap());
+    let inject = |args: &[&str]| project.run(&token, "inject", args, "");
+    let refused = |args: &[&str], expected: &str| {
+        let out = inject(args);
+        assert_eq!(out.code, Some(1), "{expected}");
+        assert!(out.stderr.contains(expected), "{}", out.stderr);
+        assert!(out.stdout.is_empty() && !out.stderr.contains(PROJECT_SECRET));
+    };
+
+    std::fs::write(
+        &template,
+        "token: {{ rp://Lab/API/password }}\nname: {{ name }}\n",
+    )
+    .unwrap();
+    let expected = format!("token: {PROJECT_SECRET}\nname: {{{{ name }}}}\n");
+    let out = inject(&[template_str]);
+    assert_eq!(
+        (out.code, out.stdout),
+        (Some(0), expected.clone()),
+        "{}",
+        out.stderr
+    );
+    assert!(!out_file.exists(), "a file only with --out");
+
+    let to_file = [template_str, "--out", out_str];
+    let out = inject(&to_file);
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(out.stdout.is_empty() && out.stderr.contains("plaintext"));
+    assert_eq!(std::fs::read_to_string(&out_file).unwrap(), expected);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out_file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // Nothing is replaced silently, and never the template.
+    std::fs::write(&out_file, "mine").unwrap();
+    refused(&to_file, "already exists");
+    refused(
+        &[template_str, "--out", template_str, "--force"],
+        "the template itself",
+    );
+    refused(
+        &[template_str, "--out", project.dir.to_str().unwrap()],
+        "is a directory",
+    );
+    std::fs::write(
+        &template,
+        "{{ rp://Lab/API/url }}\n{{ rp://Lab/API/username }}\n",
+    )
+    .unwrap();
+    refused(
+        &[template_str, "--out", out_str, "--force"],
+        "line 2  UNAPPROVED",
+    );
+    refused(&[template_str], "line 2  UNAPPROVED");
+    assert_eq!(std::fs::read_to_string(&out_file).unwrap(), "mine");
+
+    std::fs::write(&template, "{{ rp://Lab/API/url }}").unwrap();
+    let out = inject(&[template_str, "--out", out_str, "--force"]);
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert_eq!(
+        std::fs::read_to_string(&out_file).unwrap(),
+        "https://api.example"
+    );
+    let left = std::fs::read_dir(&project.dir).unwrap();
+    let mut left = left.map(|e| e.unwrap().file_name().into_string().unwrap());
+    assert!(!left.any(|name| name.ends_with(".tmp")));
+}
