@@ -145,6 +145,7 @@ impl RustPassApp {
     }
 
     fn apply_db_action(&mut self, action: VaultDbAction) {
+        let t = texts(self.settings.language);
         let Some(sess) = self.active_session_mut() else {
             return;
         };
@@ -154,10 +155,10 @@ impl RustPassApp {
         let outcome = match action {
             VaultDbAction::RestoreEntry(id) => db
                 .restore_entry_from_recycle_bin(id)
-                .map(|()| "Entry restored to the vault root".to_string()),
+                .map(|()| t.st_restored.to_string()),
             VaultDbAction::DeleteEntryPermanent(id) => db
                 .delete_entry_by_uuid(id, true)
-                .map(|()| "Entry permanently deleted".to_string()),
+                .map(|()| t.st_deleted.to_string()),
             VaultDbAction::RestoreAllTrash => {
                 let bin_id = db.meta.recycle_bin_uuid;
                 let ids: Vec<Uuid> = db
@@ -176,18 +177,18 @@ impl RustPassApp {
                 }
                 match first_err {
                     Some(e) => Err(e),
-                    None => Ok(format!("Restored {restored} entries to the vault root")),
+                    None => Ok(fill(t.st_restored_all, &[&restored])),
                 }
             }
             VaultDbAction::EmptyTrash => db
                 .empty_recycle_bin()
-                .map(|n| format!("Trash emptied ({n} entries destroyed)")),
+                .map(|n| fill(t.st_trash_emptied, &[&n])),
             VaultDbAction::RenameGroup(id, name) => db
                 .rename_group_by_uuid(id, &name)
-                .map(|()| "Group renamed".to_string()),
+                .map(|()| t.st_group_renamed.to_string()),
             VaultDbAction::DeleteGroup(id) => db.remove_group_by_uuid(id).map(|()| {
                 sess.sidebar_filter = SidebarFilter::AllEntries;
-                "Group deleted (entries tombstoned)".to_string()
+                t.st_group_deleted.to_string()
             }),
         };
         match outcome {
@@ -195,7 +196,7 @@ impl RustPassApp {
                 sess.dirty = true;
                 self.status_message = message;
             }
-            Err(e) => self.status_message = format!("Action failed: {e}"),
+            Err(e) => self.status_message = fill(t.st_action_failed, &[&e]),
         }
     }
 
@@ -1067,7 +1068,8 @@ impl DetailView<'_> {
                             if icon_button(ui, Icon::Download, &palette, &tip).clicked()
                                 && let Err(e) = save_attachment(attachment)
                             {
-                                self.deferred.status = Some(format!("Attachment save failed: {e}"));
+                                self.deferred.status =
+                                    Some(fill(self.t.st_attachment_failed, &[&e]));
                             }
                         },
                     );

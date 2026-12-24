@@ -8,7 +8,7 @@ use crate::autotype::{compile_autotype_sequence, execute_autotype};
 use crate::cli::GuiCliArgs;
 use crate::crypto::kdf::MasterCredentials;
 use crate::health::analyze_database;
-use crate::i18n::{Language, texts};
+use crate::i18n::{Language, fill, texts};
 use crate::io::{ExportFormat, export_database};
 use crate::model::{Attachment, Database, Entry, Group, ProtectedString};
 use crate::settings::{AppSettings, ThemeChoice};
@@ -351,7 +351,7 @@ impl RustPassApp {
             welcome_show_pw: false,
             welcome_error: None,
             focus_search_next: false,
-            status_message: "Ready — KDBX 4.0 & 3.1 Clean-Room Engine".to_string(),
+            status_message: String::new(),
             last_interaction: Instant::now(),
             clipboard_guard: None,
             cmd_palette: CommandPaletteState::default(),
@@ -468,7 +468,7 @@ impl RustPassApp {
             welcome_show_pw: false,
             welcome_error: None,
             focus_search_next: false,
-            status_message: "Ready — KDBX 4.0 & 3.1 Clean-Room Engine".to_string(),
+            status_message: String::new(),
             last_interaction: Instant::now(),
             clipboard_guard: None,
             cmd_palette: CommandPaletteState::default(),
@@ -577,9 +577,12 @@ impl RustPassApp {
                     copied_secret: ProtectedString::new(value),
                     deadline: Instant::now() + Duration::from_secs(secs),
                 });
-                self.status_message = format!("Copied {label} (auto-clears in {secs}s)");
+                self.status_message = fill(
+                    texts(self.settings.language).st_copied_timed,
+                    &[&label, &secs],
+                );
             } else {
-                self.status_message = format!("Copied {label} to clipboard");
+                self.status_message = fill(texts(self.settings.language).st_copied, &[&label]);
             }
         }
     }
@@ -609,13 +612,14 @@ impl RustPassApp {
                     self.sessions
                         .push(VaultSession::from_unlocked(Some(path), creds, db));
                     self.active_tab = self.sessions.len() - 1;
-                    self.status_message = "Vault opened".to_string();
+                    self.status_message = texts(self.settings.language).st_vault_opened.to_string();
                 }
                 Ok(Err(e)) => {
-                    self.welcome_error = Some(e);
+                    self.welcome_error = Some(self.unlock_error_text(e));
                 }
                 Err(_) => {
-                    self.welcome_error = Some("Background open worker crashed".to_string());
+                    self.welcome_error =
+                        Some(texts(self.settings.language).st_worker_crashed.to_string());
                 }
             },
             BackgroundVaultOp::UnlockTab { tab, handle } => match handle.join() {
@@ -628,10 +632,12 @@ impl RustPassApp {
                             collect_initial_collapsed(&db.root, &mut sess.collapsed_groups);
                         }
                         sess.db = Some(db);
-                        self.status_message = "Vault unlocked".to_string();
+                        self.status_message =
+                            texts(self.settings.language).st_vault_unlocked.to_string();
                     }
                 }
                 Ok(Err(e)) => {
+                    let e = self.unlock_error_text(e);
                     if let Some(sess) = self.sessions.get_mut(tab) {
                         sess.unlock_pw_buf.zeroize();
                         sess.unlock_error = Some(e);
@@ -639,7 +645,8 @@ impl RustPassApp {
                 }
                 Err(_) => {
                     if let Some(sess) = self.sessions.get_mut(tab) {
-                        sess.unlock_error = Some("Background unlock worker crashed".to_string());
+                        sess.unlock_error =
+                            Some(texts(self.settings.language).st_worker_crashed.to_string());
                     }
                 }
             },
@@ -662,10 +669,12 @@ impl RustPassApp {
                                 sess.lock();
                             }
                             self.settings.record_recent(dest.clone());
-                            self.status_message = format!("Saved vault to {}", dest.display());
+                            self.status_message =
+                                fill(texts(self.settings.language).st_saved, &[&dest.display()]);
                         }
                         Err(e) => {
-                            self.status_message = format!("Save failed: {e}");
+                            self.status_message =
+                                fill(texts(self.settings.language).st_save_failed, &[&e]);
                         }
                     }
                 }
@@ -677,25 +686,39 @@ impl RustPassApp {
                     {
                         let rep = dst_db.merge_from(&src_db, false);
                         sess.dirty = true;
-                        self.status_message = format!(
-                            "Merged +{} added, ~{} updated",
-                            rep.entries_added.len(),
-                            rep.entries_updated.len()
+                        self.status_message = fill(
+                            texts(self.settings.language).st_merged,
+                            &[&rep.entries_added.len(), &rep.entries_updated.len()],
                         );
                     } else {
-                        self.status_message = "Merge finished but no vault is open".to_string();
+                        self.status_message =
+                            texts(self.settings.language).st_merge_no_vault.to_string();
                     }
                 }
                 Ok(Err(e)) => {
-                    self.status_message = format!(
-                        "Merge failed for {}: {e} (different master password?)",
-                        src_path.display()
+                    self.status_message = fill(
+                        texts(self.settings.language).st_merge_failed,
+                        &[&src_path.display(), &e],
                     );
                 }
                 Err(_) => {
-                    self.status_message = "Background merge worker crashed".to_string();
+                    self.status_message =
+                        texts(self.settings.language).st_worker_crashed.to_string();
                 }
             },
+        }
+    }
+
+    /// Puts the most common unlock failure in the interface language.
+    fn unlock_error_text(&mut self, error: String) -> String {
+        // The error is shown under the password: the status line must stop saying "opening".
+        self.status_message.clear();
+        if error == crate::error::RustPassError::InvalidCredentials.to_string() {
+            texts(self.settings.language)
+                .st_wrong_credentials
+                .to_string()
+        } else {
+            error
         }
     }
 
@@ -720,7 +743,9 @@ impl RustPassApp {
                     let _ = cb.clear();
                 }
                 self.clipboard_guard = None;
-                self.status_message = "Clipboard cleared automatically".to_string();
+                self.status_message = texts(self.settings.language)
+                    .st_clipboard_cleared
+                    .to_string();
             } else {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
@@ -771,7 +796,7 @@ impl RustPassApp {
                     locked_any = true;
                 }
                 if locked_any {
-                    self.status_message = "Vaults locked due to inactivity".to_string();
+                    self.status_message = texts(self.settings.language).st_idle_locked.to_string();
                 }
                 if kept_unsaved > 0 {
                     self.status_message =
@@ -809,7 +834,7 @@ impl RustPassApp {
 
     fn save_active_vault(&mut self, save_as: bool) {
         if self.bg_op.is_some() {
-            self.status_message = "Another vault operation is already running".to_string();
+            self.status_message = texts(self.settings.language).st_busy.to_string();
             return;
         }
         let tab = self.active_tab;
@@ -961,7 +986,7 @@ impl RustPassApp {
         if save {
             let remaining = self.save_all_dirty();
             if remaining > 0 {
-                self.status_message = format!("{remaining} vault(s) could not be saved");
+                self.status_message = fill(t.st_save_remaining, &[&remaining]);
                 return;
             }
         }
@@ -1195,6 +1220,7 @@ impl RustPassApp {
                 }
             }
             PaletteAction::CloneEntry => {
+                let t = texts(self.settings.language);
                 if let Some(sess) = self.active_session_mut()
                     && let Some(ref mut db) = sess.db
                     && let Some(sel) = sess.selected_entry
@@ -1202,7 +1228,7 @@ impl RustPassApp {
                 {
                     let mut cloned = orig;
                     cloned.uuid = Uuid::new_v4();
-                    cloned.title = format!("{} (Copy)", cloned.title);
+                    cloned.title = fill(t.st_copy_suffix, &[&cloned.title]);
                     cloned.history.clear();
                     let new_id = cloned.uuid;
                     // The copy stays next to its original, not at the vault root.
@@ -1216,7 +1242,7 @@ impl RustPassApp {
                     }
                     sess.selected_entry = Some(new_id);
                     sess.dirty = true;
-                    self.status_message = "Cloned entry".to_string();
+                    self.status_message = t.st_cloned.to_string();
                 }
             }
             PaletteAction::DeleteEntry => {
@@ -1227,7 +1253,7 @@ impl RustPassApp {
                 {
                     sess.selected_entry = None;
                     sess.dirty = true;
-                    self.status_message = "Entry moved to Recycle Bin".to_string();
+                    self.status_message = texts(self.settings.language).st_trashed.to_string();
                 }
             }
             PaletteAction::CopyUsername => {
@@ -1237,7 +1263,7 @@ impl RustPassApp {
                     .and_then(|(db, id)| db.root.find_entry_by_uuid(id))
                     .map(|e| e.username.clone());
                 if let Some(u) = val {
-                    self.copy_with_auto_clear("username", &u);
+                    self.copy_with_auto_clear(texts(self.settings.language).lbl_username, &u);
                 }
             }
             PaletteAction::CopyPassword => {
@@ -1247,7 +1273,10 @@ impl RustPassApp {
                     .and_then(|(db, id)| db.root.find_entry_by_uuid(id))
                     .map(|e| ProtectedString::new(e.password.as_str()));
                 if let Some(pw) = val {
-                    self.copy_with_auto_clear("password", pw.as_str());
+                    self.copy_with_auto_clear(
+                        texts(self.settings.language).lbl_password,
+                        pw.as_str(),
+                    );
                 }
             }
             PaletteAction::CopyTotp => {
@@ -1265,7 +1294,10 @@ impl RustPassApp {
                 match looked {
                     Some(Ok((id, cfg))) => match cfg.current_code() {
                         Ok(code) => {
-                            self.copy_with_auto_clear("TOTP code", &code);
+                            self.copy_with_auto_clear(
+                                texts(self.settings.language).st_totp_code,
+                                &code,
+                            );
                             if cfg.is_hotp()
                                 && let Some(sess) = self.active_session_mut()
                                 && let Some(ref mut db) = sess.db
@@ -1277,7 +1309,8 @@ impl RustPassApp {
                                 entry.otp = Some(ProtectedString::new(next_uri));
                                 entry.times.touch_modified();
                                 sess.dirty = true;
-                                self.status_message = "HOTP counter incremented".to_string();
+                                self.status_message =
+                                    texts(self.settings.language).st_hotp.to_string();
                             }
                         }
                         Err(e) => self.status_message = e.to_string(),
@@ -1295,7 +1328,8 @@ impl RustPassApp {
                     && (url.starts_with("https://") || url.starts_with("http://"))
                 {
                     let _ = open::that(&url);
-                    self.status_message = format!("Opened {url}");
+                    self.status_message =
+                        fill(texts(self.settings.language).st_opened_url, &[&url]);
                 }
             }
             PaletteAction::PerformAutoType => {
@@ -1306,8 +1340,14 @@ impl RustPassApp {
                     .map(|e| compile_autotype_sequence(e, None));
                 if let Some(Ok(actions)) = compiled {
                     match execute_autotype(&actions, true) {
-                        Ok(()) => self.status_message = "Auto-Type sequence dispatched".to_string(),
-                        Err(e) => self.status_message = format!("Auto-Type error: {e}"),
+                        Ok(()) => {
+                            self.status_message =
+                                texts(self.settings.language).st_autotype_done.to_string()
+                        }
+                        Err(e) => {
+                            self.status_message =
+                                fill(texts(self.settings.language).st_autotype_failed, &[&e])
+                        }
                     }
                 }
             }
@@ -1354,7 +1394,7 @@ impl RustPassApp {
             .active_session()
             .and_then(|sess| sess.db.as_ref().map(|db| export_database(db, fmt)));
         let Some(content) = content else {
-            self.status_message = "Export failed: no unlocked vault".to_string();
+            self.status_message = texts(self.settings.language).st_no_vault.to_string();
             return;
         };
         match content {
@@ -1365,13 +1405,21 @@ impl RustPassApp {
                 {
                     match std::fs::write(&dest, content) {
                         Ok(()) => {
-                            self.status_message = format!("Exported {ext} to {}", dest.display());
+                            self.status_message = fill(
+                                texts(self.settings.language).st_exported,
+                                &[&ext.to_uppercase(), &dest.display()],
+                            );
                         }
-                        Err(e) => self.status_message = format!("Export failed: {e}"),
+                        Err(e) => {
+                            self.status_message =
+                                fill(texts(self.settings.language).st_export_failed, &[&e])
+                        }
                     }
                 }
             }
-            Err(e) => self.status_message = format!("Export failed: {e}"),
+            Err(e) => {
+                self.status_message = fill(texts(self.settings.language).st_export_failed, &[&e])
+            }
         }
     }
 
@@ -1469,9 +1517,7 @@ impl RustPassApp {
         let sess = VaultSession::from_unlocked(None, creds, db);
         self.sessions.push(sess);
         self.active_tab = self.sessions.len() - 1;
-        self.status_message =
-            "Loaded interactive KDBX 4.0 Showcase Vault (Press Ctrl+S to save as .kdbx)"
-                .to_string();
+        self.status_message = texts(self.settings.language).st_showcase.to_string();
     }
 }
 
@@ -1506,7 +1552,7 @@ impl RustPassApp {
         for text in copies {
             // Includes Ctrl+C/Ctrl+X from revealed passwords and other text fields.
             // On failure, never fall back to egui's unprotected clipboard writer.
-            self.copy_with_auto_clear("text", &text);
+            self.copy_with_auto_clear(texts(self.settings.language).st_text, &text);
         }
 
         self.render_top_bars(ui, &ctx);
@@ -1577,7 +1623,7 @@ impl RustPassApp {
             self.settings.password_generator = self.generator_modal.pw_opts.clone();
             self.settings.diceware_generator = self.generator_modal.dw_opts.clone();
             self.settings.save();
-            self.copy_with_auto_clear("generated password", &secret);
+            self.copy_with_auto_clear(texts(self.settings.language).st_generated_password, &secret);
         }
 
         if let Some(jump_id) = self
@@ -1599,15 +1645,27 @@ impl RustPassApp {
                     .ui(&ctx, db, &palette, texts(self.settings.language))
             {
                 sess.dirty = true;
-                self.status_message = "Updated database encryption settings".to_string();
+                self.status_message = texts(self.settings.language)
+                    .st_settings_updated
+                    .to_string();
             }
         }
 
         self.render_confirm_close_modal(&ctx);
         self.render_confirm_export_modal(&ctx);
 
-        show_shortcuts_window(&ctx, &mut self.show_shortcuts, &self.palette);
-        show_about_window(&ctx, &mut self.show_about, &self.palette);
+        show_shortcuts_window(
+            &ctx,
+            &mut self.show_shortcuts,
+            &self.palette,
+            self.settings.language,
+        );
+        show_about_window(
+            &ctx,
+            &mut self.show_about,
+            &self.palette,
+            self.settings.language,
+        );
         let t = texts(self.settings.language);
         if show_appearance_dialog(
             &ctx,
@@ -1696,7 +1754,7 @@ impl RustPassApp {
         self.welcome_error = None;
         let db_path_str = self.welcome_db_path.trim();
         if db_path_str.is_empty() {
-            self.welcome_error = Some("Please select or enter a .kdbx file path.".to_string());
+            self.welcome_error = Some(texts(self.settings.language).st_path_required.to_string());
             return;
         }
         let db_path = PathBuf::from(db_path_str);
@@ -2160,6 +2218,20 @@ mod tests {
         let creds_fail = MasterCredentials::with_password(&sess.unlock_pw_buf);
         let open_res = Database::open(&db_file, &creds_fail);
         assert!(open_res.is_err());
+
+        // The same failure through the interface, in its language.
+        app.settings.language = Language::French;
+        app.start_tab_unlock();
+        while app.bg_op.is_some() {
+            std::thread::sleep(Duration::from_millis(5));
+            app.poll_background_op(&ctx);
+        }
+        assert_eq!(
+            app.active_session().unwrap().unlock_error.as_deref(),
+            Some(texts(Language::French).st_wrong_credentials)
+        );
+        assert!(app.status_message.is_empty(), "no longer opening");
+        let sess = app.active_session_mut().unwrap();
 
         // 3. Unlock with correct password
         sess.unlock_pw_buf = "LockMaster#2026!".to_string();

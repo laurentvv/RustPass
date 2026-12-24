@@ -7,7 +7,7 @@ use crate::generator::{
     DicewareOptions, PasswordEstimate, PasswordGeneratorOptions, estimate_password,
 };
 use crate::health::{AuditReport, FindingKind};
-use crate::i18n::{Language, Texts};
+use crate::i18n::{Language, Texts, texts};
 use crate::model::{
     Argon2Variant, Attachment, CipherAlgorithm, CustomAttribute, Database, Entry, KdbxVersion,
     KdfConfig, ProtectedString,
@@ -675,7 +675,7 @@ impl EntryEditorModal {
                     && let Some(dest) = rfd::FileDialog::new().set_file_name(&att.name).save_file()
                     && let Err(e) = std::fs::write(&dest, &att.data)
                 {
-                    self.error_msg = Some(format!("Attachment export failed: {e}"));
+                    self.error_msg = Some(crate::i18n::fill(t.st_attachment_failed, &[&e]));
                 }
                 if icon_button(ui, Icon::Trash, palette, t.btn_remove).clicked() {
                     rm = Some(idx);
@@ -1052,8 +1052,11 @@ impl SecurityAuditModal {
                     {
                         self.export_status =
                             match std::fs::write(&dest, crate::health::export_audit_csv(rep)) {
-                                Ok(()) => Some(format!("Wrote {}", dest.display())),
-                                Err(e) => Some(format!("Export failed: {e}")),
+                                Ok(()) => Some(crate::i18n::fill(
+                                    t.st_exported,
+                                    &[&"CSV", &dest.display()],
+                                )),
+                                Err(e) => Some(crate::i18n::fill(t.st_export_failed, &[&e])),
                             };
                     }
                     if ui.button(t.audit_export_html).clicked()
@@ -1063,8 +1066,11 @@ impl SecurityAuditModal {
                     {
                         self.export_status =
                             match std::fs::write(&dest, crate::health::export_audit_html(rep)) {
-                                Ok(()) => Some(format!("Wrote {}", dest.display())),
-                                Err(e) => Some(format!("Export failed: {e}")),
+                                Ok(()) => Some(crate::i18n::fill(
+                                    t.st_exported,
+                                    &[&"HTML", &dest.display()],
+                                )),
+                                Err(e) => Some(crate::i18n::fill(t.st_export_failed, &[&e])),
                             };
                     }
                 });
@@ -1100,9 +1106,12 @@ impl SecurityAuditModal {
                                 ui.horizontal(|ui| {
                                     ui.colored_label(
                                         sev_col,
-                                        RichText::new(format!("[{}]", f.kind.severity()))
-                                            .monospace()
-                                            .strong(),
+                                        RichText::new(format!(
+                                            "[{}]",
+                                            severity_label(f.kind.severity(), lang)
+                                        ))
+                                        .monospace()
+                                        .strong(),
                                     );
                                     if ui.link(&f.entry_path).clicked() {
                                         jump_uuid = Some(f.entry_uuid);
@@ -1310,61 +1319,124 @@ impl DbSettingsModal {
 }
 
 /// Renders the Keyboard Shortcuts (`F1`) reference modal.
-pub fn show_shortcuts_window(ctx: &egui::Context, open: &mut bool, palette: &VaultPalette) {
+pub fn show_shortcuts_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    palette: &VaultPalette,
+    lang: Language,
+) {
+    let t = texts(lang);
     if !*open {
         return;
     }
-    let ((), dismissed) = modal_dialog(
-        ctx,
-        "shortcuts",
-        "Keyboard shortcuts",
-        480.0,
-        palette,
-        |ui| {
-            let rows = [
-                ("Ctrl + N", "Create New Encrypted KDBX Vault"),
-                ("Ctrl + O", "Open Existing KDBX Vault"),
-                ("Ctrl + S", "Save Active Vault"),
-                ("Ctrl + L", "Lock Active Vault Immediately"),
-                ("Ctrl + W", "Close Active Vault Tab"),
-                ("Ctrl + I", "Add New Entry"),
-                ("Ctrl + E", "Edit Selected Entry"),
-                ("Ctrl + K", "Clone Selected Entry"),
-                ("Delete", "Delete Selected Entry (Recycle Bin)"),
-                ("Ctrl + B", "Copy Username (timed auto-clear)"),
-                ("Ctrl + C", "Copy Password (timed auto-clear)"),
-                ("Ctrl + T", "Copy Current 2FA / TOTP Code"),
-                ("Ctrl + U", "Open Login URL in Default Browser"),
-                ("Ctrl + V", "Perform Auto-Type into Previous Window"),
-                ("Ctrl + F", "Focus Structured Search Bar"),
-                ("Ctrl + G", "Open Password & Diceware Generator"),
-                ("Ctrl + Shift + P", "Open Command Palette"),
-                ("F1", "Show Keyboard Shortcuts"),
-            ];
-            egui::Grid::new("shortcuts_ref_grid")
-                .num_columns(2)
-                .spacing([20.0, 5.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    for (k, desc) in rows {
-                        ui.label(RichText::new(k).monospace().strong());
-                        ui.label(desc);
-                        ui.end_row();
-                    }
-                });
-        },
-    );
+    let ((), dismissed) = modal_dialog(ctx, "shortcuts", t.shortcuts_title, 480.0, palette, |ui| {
+        let rows = [
+            (
+                "Ctrl + N",
+                "Create New Encrypted KDBX Vault",
+                "Créer un coffre KDBX chiffré",
+            ),
+            (
+                "Ctrl + O",
+                "Open Existing KDBX Vault",
+                "Ouvrir un coffre KDBX",
+            ),
+            ("Ctrl + S", "Save Active Vault", "Enregistrer le coffre"),
+            (
+                "Ctrl + L",
+                "Lock Active Vault Immediately",
+                "Verrouiller le coffre",
+            ),
+            ("Ctrl + W", "Close Active Vault Tab", "Fermer le coffre"),
+            ("Ctrl + I", "Add New Entry", "Nouvelle entrée"),
+            ("Ctrl + E", "Edit Selected Entry", "Modifier l’entrée"),
+            ("Ctrl + K", "Clone Selected Entry", "Dupliquer l’entrée"),
+            (
+                "Delete",
+                "Delete Selected Entry (Recycle Bin)",
+                "Placer l’entrée dans la corbeille",
+            ),
+            (
+                "Ctrl + B",
+                "Copy Username (timed auto-clear)",
+                "Copier le nom d’utilisateur (effacement auto)",
+            ),
+            (
+                "Ctrl + C",
+                "Copy Password (timed auto-clear)",
+                "Copier le mot de passe (effacement auto)",
+            ),
+            (
+                "Ctrl + T",
+                "Copy Current 2FA / TOTP Code",
+                "Copier le code à usage unique",
+            ),
+            (
+                "Ctrl + U",
+                "Open Login URL in Default Browser",
+                "Ouvrir le site dans le navigateur",
+            ),
+            (
+                "Ctrl + V",
+                "Perform Auto-Type into Previous Window",
+                "Saisie automatique dans la fenêtre précédente",
+            ),
+            ("Ctrl + F", "Focus Structured Search Bar", "Rechercher"),
+            (
+                "Ctrl + G",
+                "Open Password & Diceware Generator",
+                "Ouvrir le générateur",
+            ),
+            (
+                "Ctrl + Shift + P",
+                "Open Command Palette",
+                "Ouvrir la palette de commandes",
+            ),
+            ("F1", "Show Keyboard Shortcuts", "Afficher les raccourcis"),
+        ];
+        egui::Grid::new("shortcuts_ref_grid")
+            .num_columns(2)
+            .spacing([20.0, 5.0])
+            .striped(true)
+            .show(ui, |ui| {
+                for (k, en, fr) in rows {
+                    let desc = match lang {
+                        Language::English => en,
+                        Language::French => fr,
+                    };
+                    ui.label(RichText::new(k).monospace().strong());
+                    ui.label(desc);
+                    ui.end_row();
+                }
+            });
+    });
     if dismissed {
         *open = false;
     }
 }
 
+/// Severity of an audit finding, as shown in the interface (exports keep the English code).
+fn severity_label(code: &'static str, lang: Language) -> &'static str {
+    match (lang, code) {
+        (Language::French, "CRITICAL") => "CRITIQUE",
+        (Language::French, "HIGH") => "ÉLEVÉ",
+        (Language::French, "MEDIUM") => "MOYEN",
+        _ => code,
+    }
+}
+
 /// Renders the About dialog.
-pub fn show_about_window(ctx: &egui::Context, open: &mut bool, palette: &VaultPalette) {
+pub fn show_about_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    palette: &VaultPalette,
+    lang: Language,
+) {
+    let t = texts(lang);
     if !*open {
         return;
     }
-    let ((), dismissed) = modal_dialog(ctx, "about", "About RustPass", 480.0, palette, |ui| {
+    let ((), dismissed) = modal_dialog(ctx, "about", t.about_title, 480.0, palette, |ui| {
         ui.label(
             RichText::new(format!("RustPass v{}", env!("CARGO_PKG_VERSION")))
                 .size(20.0)

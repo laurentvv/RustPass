@@ -379,7 +379,7 @@ impl RustPassApp {
             return;
         };
         if self.bg_op.is_some() {
-            self.status_message = "Another vault operation is already running".to_string();
+            self.status_message = texts(self.settings.language).st_busy.to_string();
             return;
         }
         let Some(creds) = self
@@ -387,7 +387,7 @@ impl RustPassApp {
             .filter(|s| s.db.is_some())
             .map(|s| s.credentials.clone())
         else {
-            self.status_message = "Merge cancelled: no unlocked vault".to_string();
+            self.status_message = texts(self.settings.language).st_merge_no_vault.to_string();
             return;
         };
         let src = src_path.clone();
@@ -407,22 +407,26 @@ impl RustPassApp {
         let raw = match std::fs::read_to_string(&path) {
             Ok(raw) => raw,
             Err(e) => {
-                self.status_message = format!("CSV import failed reading {}: {e}", path.display());
+                self.status_message = fill(
+                    texts(self.settings.language).st_import_failed,
+                    &[&"CSV", &e],
+                );
                 return;
             }
         };
+        let t = texts(self.settings.language);
         self.status_message = match self.active_session_mut() {
             Some(sess) if sess.db.is_some() => {
                 let db = sess.db.as_mut().expect("checked by the guard");
                 match import_csv_into(db, &raw) {
                     Ok(n) => {
                         sess.dirty = true;
-                        format!("Imported {n} CSV entries")
+                        fill(t.st_imported, &[&n, &"CSV"])
                     }
-                    Err(e) => format!("CSV import failed: {e}"),
+                    Err(e) => fill(t.st_import_failed, &[&"CSV", &e]),
                 }
             }
-            _ => "CSV import failed: no unlocked vault".to_string(),
+            _ => t.st_no_vault.to_string(),
         };
     }
 
@@ -436,15 +440,16 @@ impl RustPassApp {
         let parsed = std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
             .and_then(|raw| import_keepass_xml(&raw).map_err(|e| e.to_string()));
+        let t = texts(self.settings.language);
         self.status_message = match (parsed, self.active_session_mut()) {
             (Ok(src), Some(sess)) if sess.db.is_some() => {
                 let db = sess.db.as_mut().expect("checked by the guard");
                 let report = db.merge_from(&src, false);
                 sess.dirty = true;
-                format!("Imported {} XML entries", report.entries_added.len())
+                fill(t.st_imported, &[&report.entries_added.len(), &"XML"])
             }
-            (Ok(_), _) => "XML import failed: no unlocked vault".to_string(),
-            (Err(e), _) => format!("XML import failed: {e}"),
+            (Ok(_), _) => t.st_no_vault.to_string(),
+            (Err(e), _) => fill(t.st_import_failed, &[&"XML", &e]),
         };
     }
 
@@ -493,7 +498,12 @@ impl RustPassApp {
                         );
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(egui::Label::new(muted(self.status_message.clone())).truncate());
+                        let status = if self.status_message.is_empty() {
+                            t.st_ready
+                        } else {
+                            &self.status_message
+                        };
+                        ui.add(egui::Label::new(muted(status.to_string())).truncate());
                     });
                 });
             });

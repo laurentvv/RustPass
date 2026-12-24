@@ -391,7 +391,7 @@ impl RustPassApp {
         }
     }
 
-    fn start_tab_unlock(&mut self) {
+    pub(super) fn start_tab_unlock(&mut self) {
         let tab = self.active_tab;
         let Some(sess) = self.sessions.get_mut(tab) else {
             return;
