@@ -3,7 +3,9 @@
 //! Keyboard Shortcuts (`F1`), and About.
 
 use crate::crypto::kdf::calibrate_argon2id;
-use crate::generator::{DicewareOptions, PasswordGeneratorOptions, estimate_password};
+use crate::generator::{
+    DicewareOptions, PasswordEstimate, PasswordGeneratorOptions, estimate_password,
+};
 use crate::health::{AuditReport, FindingKind};
 use crate::i18n::{Language, Texts};
 use crate::model::{
@@ -24,6 +26,9 @@ use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOp
 use std::collections::BTreeSet;
 use uuid::Uuid;
 use zeroize::Zeroizing;
+
+/// Height of the General tab of a plain login, the tallest common content of the editor.
+const EDITOR_BODY_HEIGHT: f32 = 504.0;
 
 /// Active tab inside the Entry Editor modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -263,13 +268,19 @@ impl EntryEditorModal {
                                 right: 12,
                                 ..egui::Margin::ZERO
                             })
-                            .show(ui, |ui| match self.active_tab {
-                                EditorTab::General => self.ui_general(ui, palette, t, gen_opts),
-                                EditorTab::Totp => self.ui_totp(ctx, ui, palette, t),
-                                EditorTab::Attributes => self.ui_attributes(ui, palette, t),
-                                EditorTab::Attachments => self.ui_attachments(ui, palette, t),
-                                EditorTab::AutoType => self.ui_autotype(ui, t),
-                                EditorTab::History => self.ui_history(ui, t),
+                            .show(ui, |ui| {
+                                // Same height for every tab, so the tab bar stays under the cursor.
+                                ui.set_min_height(body_height.min(EDITOR_BODY_HEIGHT));
+                                match self.active_tab {
+                                    EditorTab::General => {
+                                        self.ui_general(ui, palette, t, gen_opts);
+                                    }
+                                    EditorTab::Totp => self.ui_totp(ctx, ui, palette, t),
+                                    EditorTab::Attributes => self.ui_attributes(ui, palette, t),
+                                    EditorTab::Attachments => self.ui_attachments(ui, palette, t),
+                                    EditorTab::AutoType => self.ui_autotype(ui, t),
+                                    EditorTab::History => self.ui_history(ui, t),
+                                }
                             });
                     });
 
@@ -716,6 +727,8 @@ impl EntryEditorModal {
                 .as_ref()
                 .map_or_else(String::new, |o| o.as_str().to_string());
             self.tags_csv = self.draft.tags.join(", ");
+            // Show the restored fields; they are only kept once the entry is saved.
+            self.active_tab = EditorTab::General;
         }
     }
 }
@@ -759,6 +772,8 @@ pub struct GeneratorModal {
     pub pw_opts: PasswordGeneratorOptions,
     pub dw_opts: DicewareOptions,
     pub current_output: String,
+    /// Real entropy of `current_output` while it is an unedited passphrase.
+    passphrase_bits: Option<f64>,
 }
 
 impl GeneratorModal {
@@ -773,13 +788,16 @@ impl GeneratorModal {
             pw_opts,
             dw_opts,
             current_output: initial,
+            passphrase_bits: None,
         }
     }
 
     pub fn regenerate(&mut self) {
+        self.passphrase_bits = None;
         if self.diceware_mode {
-            if let Ok((phrase, _)) = self.dw_opts.generate() {
+            if let Ok((phrase, bits)) = self.dw_opts.generate() {
                 self.current_output = phrase.as_str().to_string();
+                self.passphrase_bits = Some(bits);
             }
         } else if let Ok(pw) = self.pw_opts.generate() {
             self.current_output = pw.as_str().to_string();
@@ -805,12 +823,19 @@ impl GeneratorModal {
             }
             ui.add_space(6.0);
             let refresh = Some((Icon::Refresh, t.gen_regenerate));
-            let (_, again) = input_field(ui, &mut self.current_output, false, "", refresh, palette);
+            let (field, again) =
+                input_field(ui, &mut self.current_output, false, "", refresh, palette);
+            if field.changed() {
+                self.passphrase_bits = None;
+            }
             if again {
                 self.regenerate();
             }
 
-            let est = estimate_password(&self.current_output);
+            let est = self.passphrase_bits.map_or_else(
+                || estimate_password(&self.current_output),
+                |bits| PasswordEstimate::from_known_entropy(&self.current_output, bits),
+            );
             let color = strength_color(est.level, palette);
             ui.add_space(4.0);
             ui.horizontal(|ui| {

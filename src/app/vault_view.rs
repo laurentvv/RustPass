@@ -486,7 +486,10 @@ impl RustPassApp {
                 };
                 let button =
                     icon_button_colored(ui, Icon::Filter, &palette, color, t.list_sort_filter);
-                egui::Popup::menu(&button).show(|ui| render_sort_menu(ui, sess, t));
+                // Stays open so an order, a direction and a filter can be set in one go.
+                egui::Popup::menu(&button)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| render_sort_menu(ui, sess, t));
                 if in_trash && icon_button(ui, Icon::Trash, &palette, t.trash_empty).clicked() {
                     self.pending_empty_trash = true;
                 }
@@ -527,9 +530,11 @@ impl RustPassApp {
             .show_rows(ui, row_height, rows.len(), |ui, range| {
                 for (group, entry) in &rows[range] {
                     let group_name = group.rsplit('/').next().unwrap_or(group);
-                    let subtitle = match (&sess.sidebar_filter, entry.username.is_empty()) {
-                        (SidebarFilter::Group(_), false) => entry.username.clone(),
-                        (_, false) => format!("{group_name} · {}", entry.username),
+                    let hide_group = group_name.is_empty()
+                        || matches!(sess.sidebar_filter, SidebarFilter::Group(_));
+                    let subtitle = match (hide_group, entry.username.is_empty()) {
+                        (true, false) => entry.username.clone(),
+                        (false, false) => format!("{group_name} · {}", entry.username),
                         (_, true) => group_name.to_string(),
                     };
                     let warning = if entry.times.is_expired() {
@@ -562,10 +567,13 @@ impl RustPassApp {
                             )
                         })
                         .inner;
+                    // egui pairs any two quick clicks: a click elsewhere followed by one here
+                    // must select the entry, not open it.
+                    let was_selected = sess.selected_entry == Some(entry.uuid);
                     if response.clicked() || response.secondary_clicked() {
                         sess.select_entry(Some(entry.uuid), reveal_default);
                     }
-                    if response.double_clicked() {
+                    if response.double_clicked() && was_selected {
                         deferred.action = Some(PaletteAction::EditEntry);
                     }
                     response.context_menu(|ui| {
@@ -1645,5 +1653,47 @@ mod tests {
         let sess = app.active_session().unwrap();
         assert_eq!(sess.sidebar_filter, SidebarFilter::AllEntries);
         assert!(!sess.dirty, "browsing tags must not mark the vault dirty");
+    }
+    /// Presses and releases the pointer at `pos`, `time` seconds after the start.
+    fn click(ctx: &egui::Context, app: &mut RustPassApp, pos: egui::Pos2, time: f64) {
+        for (step, pressed) in [None, Some(true), Some(false)].into_iter().enumerate() {
+            let event = match pressed {
+                None => egui::Event::PointerMoved(pos),
+                Some(pressed) => egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1240.0, 810.0),
+                )),
+                time: Some(time + step as f64 * 0.02),
+                events: vec![event],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.render_frame(ui));
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn two_quick_clicks_on_different_entries_do_not_open_the_editor() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        let (first, second) = (egui::pos2(420.0, 145.0), egui::pos2(420.0, 263.0));
+        click(&ctx, &mut app, first, 1.0);
+        let before = app.active_session().unwrap().selected_entry;
+        assert!(before.is_some());
+        click(&ctx, &mut app, second, 1.12);
+        assert_ne!(app.active_session().unwrap().selected_entry, before);
+        assert!(!app.entry_editor.open, "these are two single clicks");
+
+        click(&ctx, &mut app, second, 3.0);
+        click(&ctx, &mut app, second, 3.12);
+        assert!(app.entry_editor.open, "a real double-click opens the entry");
     }
 }
