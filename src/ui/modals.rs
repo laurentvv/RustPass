@@ -65,6 +65,10 @@ pub struct EntryEditorModal {
     pub tags_csv: String,
     pub active_tab: EditorTab,
     pub notes_mode: NotesEditorMode,
+    /// Whether the notes take the whole General tab.
+    pub(crate) notes_large: bool,
+    /// Whether the one-time code secret and its QR code are on screen.
+    show_otp: bool,
     pub new_attr_key: String,
     pub new_attr_val: String,
     pub new_attr_protected: bool,
@@ -119,6 +123,8 @@ impl Default for EntryEditorModal {
             tags_csv: String::new(),
             active_tab: EditorTab::General,
             notes_mode: NotesEditorMode::Source,
+            notes_large: false,
+            show_otp: false,
             new_attr_key: String::new(),
             new_attr_val: String::new(),
             new_attr_protected: true,
@@ -181,6 +187,7 @@ impl EntryEditorModal {
         self.draft = entry;
         self.password_plain = initial_pw;
         self.show_password = false;
+        self.show_otp = false;
         self.otp_raw.clear();
         self.tags_csv.clear();
         self.active_tab = EditorTab::General;
@@ -188,6 +195,7 @@ impl EntryEditorModal {
         self.error_msg = None;
         self.load_layout(version);
         self.notes_mode = NotesEditorMode::Source;
+        self.notes_large = false;
         self.focus_title = self.is_new;
         self.opened = Some(self.snapshot());
     }
@@ -236,6 +244,7 @@ impl EntryEditorModal {
             return;
         }
         self.show_password = false;
+        self.show_otp = false;
         self.revealed.clear();
         self.qr_cache = None;
         self.ask_to_discard(ctx, palette, t, t.ed_hidden_draft);
@@ -314,6 +323,7 @@ impl EntryEditorModal {
         self.draft = entry.clone();
         self.password_plain = entry.password.as_str().to_string();
         self.show_password = false;
+        self.show_otp = false;
         self.otp_raw = entry
             .otp
             .as_ref()
@@ -324,6 +334,7 @@ impl EntryEditorModal {
         self.error_msg = None;
         self.load_layout(version);
         self.notes_mode = NotesEditorMode::Source;
+        self.notes_large = false;
         self.focus_title = self.is_new;
         self.opened = Some(self.snapshot());
     }
@@ -346,13 +357,14 @@ impl EntryEditorModal {
             t.ed_edit_title
         };
         let body_height = (ctx.content_rect().height() - 236.0).max(160.0);
+        let notes_only = self.notes_large && self.active_tab == EditorTab::General;
         // A click outside or Escape must not throw away what was typed: only the close and
         // cancel buttons leave the editor, after a question when the draft changed.
         let ((committed, cancelled), closed) = form_dialog(
             ctx,
             "entry_editor",
             (title, t.ed_close),
-            740.0,
+            if notes_only { 1040.0 } else { 740.0 },
             palette,
             |ui| {
                 let attributes = format!(
@@ -394,6 +406,9 @@ impl EntryEditorModal {
                                 // Same height for every tab, so the tab bar stays under the cursor.
                                 ui.set_min_height(body_height.min(EDITOR_BODY_HEIGHT));
                                 match self.active_tab {
+                                    EditorTab::General if self.notes_large => {
+                                        self.ui_notes(ui, palette, t, body_height - 56.0);
+                                    }
                                     EditorTab::General => {
                                         self.ui_general(ui, palette, t, gen_opts);
                                     }
@@ -597,6 +612,17 @@ impl EntryEditorModal {
             ui.checkbox(&mut self.draft.times.expires, t.ed_enable_expiry);
         });
 
+        self.ui_notes(ui, palette, t, 190.0);
+    }
+
+    /// Notes editor whose text area is at least `height` tall.
+    fn ui_notes(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &VaultPalette,
+        t: &'static Texts,
+        height: f32,
+    ) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(t.lbl_notes).size(14.0));
@@ -610,6 +636,12 @@ impl EntryEditorModal {
                 self.notes_mode = mode;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (icon, tip) = if self.notes_large {
+                    (Icon::Shrink, t.md_shrink)
+                } else {
+                    (Icon::Expand, t.md_enlarge)
+                };
+                self.notes_large ^= icon_button(ui, icon, palette, tip).clicked();
                 ui.label(
                     RichText::new(t.md_html_disabled)
                         .size(11.5)
@@ -619,13 +651,19 @@ impl EntryEditorModal {
         });
         ui.add_space(4.0);
         match self.notes_mode {
-            NotesEditorMode::Source => notes_source(ui, &mut self.draft.notes),
+            NotesEditorMode::Source => notes_source(ui, &mut self.draft.notes, height),
             NotesEditorMode::Preview => {
-                notes_preview(ui, &self.draft.notes, palette, "ed_md_preview");
+                notes_preview(ui, &self.draft.notes, palette, "ed_md_preview", height);
             }
             NotesEditorMode::Split => ui.columns(2, |cols| {
-                notes_source(&mut cols[0], &mut self.draft.notes);
-                notes_preview(&mut cols[1], &self.draft.notes, palette, "ed_md_split");
+                notes_source(&mut cols[0], &mut self.draft.notes, height);
+                notes_preview(
+                    &mut cols[1],
+                    &self.draft.notes,
+                    palette,
+                    "ed_md_split",
+                    height,
+                );
             }),
         }
     }
@@ -856,11 +894,16 @@ impl EntryEditorModal {
         t: &'static Texts,
     ) {
         ui.label(t.ed_totp_hint);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.otp_raw)
-                .font(egui::TextStyle::Monospace)
-                .desired_width(f32::INFINITY),
-        );
+        ui.add_space(4.0);
+        let tip = if self.show_otp {
+            t.btn_hide
+        } else {
+            t.ed_totp_show
+        };
+        let trailing = Some((reveal_icon(self.show_otp, t).0, tip));
+        let masked = !self.show_otp;
+        let (_, toggled) = input_field(ui, &mut self.otp_raw, masked, "", trailing, palette);
+        self.show_otp ^= toggled;
         ui.add_space(8.0);
 
         if !self.otp_raw.trim().is_empty() {
@@ -883,10 +926,15 @@ impl EntryEditorModal {
                                     .strong()
                                     .color(palette.accent),
                             );
-                            ui.label(format!("({rem}s remaining)"));
+                            ui.label(fill(t.ed_totp_left, &[&rem]));
                         });
                     }
 
+                    // The QR code holds the secret: it is hidden with it.
+                    if !self.show_otp {
+                        self.qr_cache = None;
+                        return;
+                    }
                     let uri = cfg.to_otpauth_uri();
                     let need_rebuild = self
                         .qr_cache
@@ -1275,23 +1323,24 @@ fn reveal_icon(revealed: bool, t: &'static Texts) -> (Icon, &'static str) {
     }
 }
 
-fn notes_source(ui: &mut egui::Ui, notes: &mut String) {
+fn notes_source(ui: &mut egui::Ui, notes: &mut String, height: f32) {
+    let line = ui.text_style_height(&egui::TextStyle::Body);
     ui.add(
         egui::TextEdit::multiline(notes)
-            .desired_rows(7)
+            .desired_rows(((height - 16.0) / line).max(1.0) as usize)
             .margin(egui::Margin::symmetric(10, 8))
             .desired_width(f32::INFINITY),
     );
 }
 
-fn notes_preview(ui: &mut egui::Ui, notes: &str, palette: &VaultPalette, id: &str) {
+fn notes_preview(ui: &mut egui::Ui, notes: &str, palette: &VaultPalette, id: &str, height: f32) {
     egui::Frame::group(ui.style())
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
-            ui.set_min_size(egui::vec2(ui.available_width(), 126.0));
+            ui.set_min_size(egui::vec2(ui.available_width(), height - 20.0));
             egui::ScrollArea::vertical()
                 .id_salt(id)
-                .max_height(170.0)
+                .max_height(height - 20.0)
                 .show(ui, |ui| render_markdown_preview(ui, notes, palette, id));
         });
 }
@@ -1826,6 +1875,47 @@ mod tests {
         let mut plain = Entry::new("Mail");
         plain.set_custom_attribute("Flag", "", false);
         assert_eq!(save(&mut open(&plain, KdbxVersion::default())), plain);
+    }
+
+    #[test]
+    fn the_one_time_code_secret_and_its_qr_code_stay_hidden_until_asked() {
+        const SECRET: &str = "KRSXG5CTMVRXEZLU";
+        let mut entry = Entry::new("Mail");
+        entry.otp = Some(ProtectedString::new(format!(
+            "otpauth://totp/Mail?secret={SECRET}"
+        )));
+        let mut editor = open(&entry, KdbxVersion::default());
+        editor.active_tab = EditorTab::Totp;
+        let ctx = egui::Context::default();
+        let palette = crate::ui::themes::apply_theme(&ctx, crate::settings::ThemeChoice::RelayDark);
+        let (palette, options) = (palette, PasswordGeneratorOptions::default());
+        let shown = |editor: &mut EntryEditorModal| {
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    editor.ui(ui.ctx(), &palette, texts_en(), &options);
+                });
+                output.textures_delta.clear();
+                texts = output
+                    .shapes
+                    .iter()
+                    .map(|s| format!("{:?}", s.shape))
+                    .collect();
+            }
+            (texts.concat().contains(SECRET), editor.qr_cache.is_some())
+        };
+        assert_eq!(shown(&mut editor), (false, false));
+        editor.show_otp = true;
+        assert_eq!(shown(&mut editor), (true, true));
+        editor.show_otp = false;
+        assert_eq!(shown(&mut editor), (false, false));
+        editor.show_otp = true;
+        editor.open_edit(&entry, KdbxVersion::default());
+        assert!(!editor.show_otp, "hidden again for the next entry");
+    }
+
+    fn texts_en() -> &'static Texts {
+        texts(Language::English)
     }
 
     #[test]
