@@ -2,9 +2,11 @@
 //!
 //! Templates live in the application only. An entry created from one is an ordinary `KDBX` entry:
 //! extra fields are plain custom attributes, so `KeePass` and `KeePassXC` read them as usual, and
-//! changing a template never touches existing entries.
+//! changing a template never touches existing entries. The entry gets its own copy of the
+//! sections, see [`crate::layout`].
 
 use crate::i18n::Language;
+use crate::layout::{Field, Layout, LineKind, Section};
 
 /// Text available in both interface languages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +96,27 @@ pub fn attribute_label(key: &str, lang: Language) -> &str {
         .map_or(key, |f| f.label.get(lang))
 }
 
+/// Title of a section: translated when a template defines it, else as stored.
+#[must_use]
+pub fn section_label(title: &str, lang: Language) -> &str {
+    TEMPLATES
+        .iter()
+        .flat_map(|t| t.sections)
+        .find(|s| s.title.en == title)
+        .map_or(title, |s| s.title.get(lang))
+}
+
+/// Name given by a template to a standard field: translated likewise.
+#[must_use]
+pub fn standard_field_label(label: &str, lang: Language) -> &str {
+    TEMPLATES
+        .iter()
+        .flat_map(|t| t.sections)
+        .flat_map(|s| s.fields)
+        .find(|f| !f.kind.is_custom() && f.label.en == label)
+        .map_or(label, |f| f.label.get(lang))
+}
+
 /// Fields that belong together, such as the management controller of a server.
 #[derive(Debug, Clone, Copy)]
 pub struct TemplateSection {
@@ -123,6 +146,48 @@ impl EntryTemplate {
             .flat_map(|s| s.fields)
             .find(|f| f.kind == kind && !kind.is_custom())
             .map(|f| f.label)
+    }
+
+    /// Sections given to an entry created from this template.
+    ///
+    /// Names are stored in English whatever the interface language, like [`TemplateField::key`].
+    #[must_use]
+    pub fn layout(&self) -> Layout {
+        // The usual names are left out: they are what an entry without layout shows anyway.
+        let renamed = |kind, usual: &str| {
+            let label = self.standard_label(kind)?.en;
+            (label != usual).then(|| label.to_string())
+        };
+        let sections = self.sections.iter().filter_map(|section| {
+            let fields: Vec<Field> = section
+                .fields
+                .iter()
+                .filter_map(|f| {
+                    let kind = match f.kind {
+                        FieldKind::Text => LineKind::Text,
+                        FieldKind::Secret => LineKind::Secret,
+                        FieldKind::Multiline => LineKind::Multiline,
+                        FieldKind::SecretMultiline => LineKind::SecretMultiline,
+                        _ => return None,
+                    };
+                    Some(Field {
+                        key: f.key().to_string(),
+                        kind,
+                    })
+                })
+                .collect();
+            (!fields.is_empty()).then(|| Section {
+                title: section.title.en.to_string(),
+                fields,
+            })
+        });
+        Layout {
+            credentials: self.credentials_title().map(|l| l.en.to_string()),
+            username: renamed(FieldKind::Username, "Username"),
+            password: renamed(FieldKind::Password, "Password"),
+            url: renamed(FieldKind::Url, "Website"),
+            sections: sections.collect(),
+        }
     }
 
     /// Title of the section holding only standard credentials, such as "iDRAC / IPMI".

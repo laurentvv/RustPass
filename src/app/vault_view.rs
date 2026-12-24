@@ -1705,7 +1705,8 @@ mod tests {
             "{texts:?}"
         );
 
-        app.entry_editor.open_edit(&entry);
+        app.entry_editor
+            .open_edit(&entry, crate::model::KdbxVersion::default());
         app.entry_editor.active_tab = crate::ui::modals::EditorTab::History;
         painted(&mut app);
         let texts = painted(&mut app);
