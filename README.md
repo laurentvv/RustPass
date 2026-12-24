@@ -139,6 +139,7 @@
 - **Recycle Bin Management:** Per-entry and bulk **Restore / Empty Trash** from the sidebar and inspector. Every permanent deletion asks first, with Cancel as the default answer.
 - **Nothing Lost by Accident:** Closing the entry editor, or the window behind it, asks before discarding a changed draft. If the vault locks by inactivity meanwhile, the draft leaves the screen and comes back once that vault is unlocked. A search or filter that hides the selected entry selects the first match, so shortcuts never act on an entry you cannot see.
 - **Group Management:** Rename and delete groups (with tombstoned subtree semantics safe for merges) directly from the sidebar.
+- **Several Websites per Entry:** The main URL stays first; the others use the same fields as KeePassXC and Keepass2Android, and are searchable (`url:`). RustPass fills browsers for the main URL only.
 - **Tags:** The sidebar lists every tag with its entry count. Click a tag there, or on an entry, to show matching entries from all groups; search works inside the result.
 - **Appearance:** **View → Appearance** previews the eight themes and sets the system theme, density and text size. Every change applies immediately.
 - **Auto-Type Integration:** Windows `SendInput` Unicode keystroke emulation (`Ctrl+V`) with real `{CLEARFIELD}` support and strict placeholder validation. It types into the previously used window once the shortcut keys are released, and types nothing if Windows did not switch to it.

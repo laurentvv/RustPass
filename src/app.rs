@@ -1456,12 +1456,9 @@ impl RustPassApp {
                     .active_session()
                     .and_then(|s| s.db.as_ref().zip(s.selected_entry))
                     .and_then(|(db, id)| db.root.find_entry_by_uuid(id))
-                    .map(|e| e.url.trim().to_string())
-                    && (url.starts_with("https://") || url.starts_with("http://"))
+                    .map(|e| e.url.clone())
                 {
-                    let _ = open::that(&url);
-                    self.status_message =
-                        fill(texts(self.settings.language).st_opened_url, &[&url]);
+                    self.open_website(&url);
                 }
             }
             PaletteAction::PerformAutoType => {
@@ -1522,6 +1519,15 @@ impl RustPassApp {
             PaletteAction::ShowShortcuts => {
                 self.show_shortcuts = true;
             }
+        }
+    }
+
+    /// Opens `url` in the browser; anything but a web address is ignored.
+    fn open_website(&mut self, url: &str) {
+        let url = url.trim();
+        if url.starts_with("https://") || url.starts_with("http://") {
+            let _ = open::that(url);
+            self.status_message = fill(texts(self.settings.language).st_opened_url, &[&url]);
         }
     }
 
@@ -2204,6 +2210,29 @@ mod tests {
         let (code, remaining) = totp.generate_now().expect("totp token");
         assert_eq!(code.len(), 6);
         assert!(remaining <= 30);
+    }
+
+    #[test]
+    fn test_gui_additional_websites_are_edited_and_empty_ones_dropped() {
+        let ctx = egui::Context::default();
+        let args = GuiCliArgs {
+            showcase: true,
+            ..Default::default()
+        };
+        let mut app = RustPassApp::new_for_test(&ctx, args);
+        let sess = app.active_session().expect("session");
+        let db = sess.db.as_ref().expect("unlocked");
+        let mut entry = db.all_entries(false)[0].1.clone();
+        entry.add_additional_url("https://backup.example");
+
+        app.entry_editor.open_edit(&entry);
+        app.entry_editor.draft.add_additional_url("");
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
+        output.textures_delta.clear();
+        let saved = app.entry_editor.commit(texts(Language::English));
+        let saved = saved.expect("valid entry").entry;
+        let urls: Vec<&str> = saved.additional_urls().collect();
+        assert_eq!(urls, ["https://backup.example"]);
     }
 
     #[test]
@@ -3411,6 +3440,20 @@ mod tests {
             click_label(&ctx, &mut app, "Cancel");
             assert!(!app.entry_editor.open, "{}", entry.title);
         }
+    }
+
+    #[test]
+    fn test_gui_only_a_typed_website_counts_as_a_change() {
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        app.trigger_action(PaletteAction::EditEntry);
+        app.entry_editor.draft.add_additional_url("");
+        assert!(!app.entry_editor.has_unsaved_draft(), "nothing was typed");
+        app.entry_editor
+            .draft
+            .add_additional_url("https://backup.example");
+        click_label(&ctx, &mut app, "Cancel");
+        assert!(app.entry_editor.open && app.entry_editor.asks_to_discard());
     }
 
     #[test]

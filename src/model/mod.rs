@@ -451,6 +451,20 @@ pub struct Entry {
     pub history: Vec<Entry>,
 }
 
+/// Prefix of the custom attributes that hold additional URLs.
+///
+/// `KeePassXC` and `KeePass2Android` use the same names, so the URLs show up there as well.
+pub const ADDITIONAL_URL_PREFIX: &str = "KP2A_URL";
+
+impl CustomAttribute {
+    /// Whether the attribute holds an additional URL. A protected one stays an ordinary masked
+    /// field: listing it with the websites would show a value the user chose to hide.
+    #[must_use]
+    pub fn is_additional_url(&self) -> bool {
+        !self.protected && self.key.starts_with(ADDITIONAL_URL_PREFIX)
+    }
+}
+
 impl Entry {
     /// Creates a new entry with a fresh random v4 UUID and `Title`.
     #[must_use]
@@ -516,6 +530,33 @@ impl Entry {
                 .find(|a| a.key.eq_ignore_ascii_case(name))
                 .map(|a| a.value.as_str())
         }
+    }
+
+    /// URLs of the entry besides [`Self::url`], in stored order.
+    pub fn additional_urls(&self) -> impl Iterator<Item = &str> {
+        self.custom_attributes
+            .iter()
+            .filter(|a| a.is_additional_url())
+            .map(|a| a.value.as_str())
+    }
+
+    /// Adds an additional URL under the first free `KeePassXC` name.
+    pub fn add_additional_url(&mut self, url: &str) {
+        let taken = |key: &str| {
+            let mut attributes = self.custom_attributes.iter();
+            attributes.any(|a| a.key.eq_ignore_ascii_case(key))
+        };
+        let mut key = ADDITIONAL_URL_PREFIX.to_string();
+        let mut number = 0usize;
+        while taken(&key) {
+            number += 1;
+            key = format!("{ADDITIONAL_URL_PREFIX}_{number}");
+        }
+        self.custom_attributes.push(CustomAttribute {
+            key,
+            value: ProtectedString::new(url),
+            protected: false,
+        });
     }
 
     /// Sets or inserts a custom attribute.
@@ -1467,6 +1508,23 @@ mod tests {
         });
         assert!(!vault.merge_from(&other, false).is_empty());
         assert!(vault.merge_from(&other, false).is_empty());
+    }
+
+    #[test]
+    fn additional_urls_take_free_names_and_leave_protected_fields_alone() {
+        let mut entry = Entry::new("Server");
+        entry.set_custom_attribute("KP2A_URL_1", "https://hidden.example", true);
+        for url in ["https://a.example", "https://b.example"] {
+            entry.add_additional_url(url);
+        }
+        let keys: Vec<&str> = entry
+            .custom_attributes
+            .iter()
+            .map(|a| a.key.as_str())
+            .collect();
+        assert_eq!(keys, ["KP2A_URL_1", "KP2A_URL", "KP2A_URL_2"]);
+        let urls: Vec<&str> = entry.additional_urls().collect();
+        assert_eq!(urls, ["https://a.example", "https://b.example"]);
     }
 
     #[test]

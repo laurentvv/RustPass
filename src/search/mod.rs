@@ -161,7 +161,9 @@ impl SearchTerm {
             SearchField::Title => self.text_match(&entry.title),
             SearchField::Username => self.text_match(&entry.username),
             SearchField::Password => self.text_match(entry.password.as_str()),
-            SearchField::Url => self.text_match(&entry.url),
+            SearchField::Url => {
+                self.text_match(&entry.url) || entry.additional_urls().any(|u| self.text_match(u))
+            }
             SearchField::Notes => self.text_match(&entry.notes),
             SearchField::Group => self.text_match(group_path),
             SearchField::Uuid => self.text_match(&entry.uuid.to_string()),
@@ -422,6 +424,11 @@ mod tests {
         e2.url = "http://192.168.1.1".to_string();
         db.add_entry_at_path("Infra/Router", e2).expect("add");
 
+        db.resolve_entry_mut("Infra/Router")
+            .expect("router")
+            .add_additional_url("https://router-backup.example");
+
+        assert_eq!(search_database(&db, "url:backup", false).len(), 1);
         assert_eq!(search_database(&db, "u:alice is:totp", false).len(), 1);
         assert_eq!(search_database(&db, "is:http", false).len(), 1);
         assert_eq!(search_database(&db, "is:reused", false).len(), 2);

@@ -35,6 +35,8 @@ struct Deferred {
     action: Option<PaletteAction>,
     copy: Option<(&'static str, String)>,
     status: Option<String>,
+    /// Website to open in the browser.
+    open_url: Option<String>,
     /// `rp://` reference to copy. It names a field and never contains its value.
     reference: Option<String>,
 }
@@ -143,6 +145,9 @@ impl RustPassApp {
         }
         if let Some(message) = deferred.status {
             self.status_message = message;
+        }
+        if let Some(url) = deferred.open_url {
+            self.open_website(&url);
         }
         if let Some(action) = deferred.db {
             self.apply_db_action(action);
@@ -881,6 +886,7 @@ impl DetailView<'_> {
         if entry.username.is_empty()
             && entry.password.is_empty()
             && entry.url.is_empty()
+            && entry.additional_urls().next().is_none()
             && totp.is_none()
         {
             return;
@@ -985,38 +991,35 @@ impl DetailView<'_> {
                 }
             }
 
-            if !entry.url.is_empty() {
+            let urls = std::iter::once(entry.url.as_str())
+                .chain(entry.additional_urls())
+                .enumerate()
+                .filter(|(_, url)| !url.is_empty());
+            for (i, url) in urls {
                 divide(ui);
-                field_row(
-                    ui,
-                    1,
-                    |ui| field_label(ui, t.ins_url, &palette),
-                    |ui| {
-                        if is_safe_http_url(&entry.url) {
-                            let link = egui::Label::new(
-                                RichText::new(&entry.url).size(15.0).color(palette.accent),
-                            )
-                            .selectable(false)
-                            .sense(Sense::click())
-                            .wrap();
-                            if ui
-                                .add(link)
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text(t.open_url)
-                                .clicked()
-                            {
-                                self.deferred.action = Some(PaletteAction::OpenUrl);
+                let label = match i {
+                    0 => t.ins_url.to_string(),
+                    _ => fill(t.ins_url_n, &[&(i + 1)]),
+                };
+                ui.push_id(("url", i), |ui| {
+                    field_row(
+                        ui,
+                        1,
+                        |ui| field_label(ui, &label, &palette),
+                        |ui| {
+                            // The shortcut only opens the first one.
+                            let tip = if i == 0 { t.open_url } else { t.open_website };
+                            if website_label(ui, url, tip, &palette) {
+                                self.deferred.open_url = Some(url.to_string());
                             }
-                        } else {
-                            value_label(ui, &entry.url, false);
-                        }
-                    },
-                    |ui| {
-                        if icon_button(ui, Icon::Copy, &palette, t.copy_url).clicked() {
-                            self.deferred.copy = Some(("URL", entry.url.clone()));
-                        }
-                    },
-                );
+                        },
+                        |ui| {
+                            if icon_button(ui, Icon::Copy, &palette, t.copy_url).clicked() {
+                                self.deferred.copy = Some(("URL", url.to_string()));
+                            }
+                        },
+                    );
+                });
             }
         });
     }
@@ -1043,7 +1046,12 @@ impl DetailView<'_> {
     fn attributes(&mut self, ui: &mut egui::Ui) {
         let (t, palette, entry) = (self.t, self.palette, self.entry);
         let lang = t.lang;
-        if entry.custom_attributes.is_empty() {
+        // Additional websites are listed with the first one.
+        let shown = || {
+            let attributes = entry.custom_attributes.iter();
+            attributes.filter(|a| !a.is_additional_url())
+        };
+        if shown().next().is_none() {
             return;
         }
         ui.add_space(12.0);
@@ -1052,7 +1060,7 @@ impl DetailView<'_> {
         }
         ui.add_space(4.0);
         card(ui, &palette, |ui| {
-            for (i, attr) in entry.custom_attributes.iter().enumerate() {
+            for (i, attr) in shown().enumerate() {
                 if i > 0 {
                     card_divider(ui, &palette);
                 }
@@ -1066,8 +1074,13 @@ impl DetailView<'_> {
                         |ui| {
                             if attr.protected {
                                 secret_label(ui, attr.value.as_str(), revealed);
-                            } else {
-                                value_label(ui, attr.value.as_str(), false);
+                            } else if website_label(
+                                ui,
+                                attr.value.as_str(),
+                                t.open_website,
+                                &palette,
+                            ) {
+                                self.deferred.open_url = Some(attr.value.as_str().to_string());
                             }
                         },
                         |ui| {
@@ -1548,6 +1561,22 @@ fn value_label(ui: &mut egui::Ui, value: &str, monospace: bool) {
         text = text.monospace();
     }
     ui.add(egui::Label::new(text).wrap());
+}
+
+/// Shows `value`, as a link when it is a web address; returns whether the link was clicked.
+fn website_label(ui: &mut egui::Ui, value: &str, tip: &str, palette: &VaultPalette) -> bool {
+    if !is_safe_http_url(value) {
+        value_label(ui, value, false);
+        return false;
+    }
+    let link = egui::Label::new(RichText::new(value).size(15.0).color(palette.accent))
+        .selectable(false)
+        .sense(Sense::click())
+        .wrap();
+    ui.add(link)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+        .clicked()
 }
 
 /// Secret value; the mask has a constant length so it never leaks the real one.
