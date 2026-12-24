@@ -244,7 +244,7 @@ fn project_status(
     })
 }
 
-/// Path without the `\\\\?\\` prefix that Windows adds to absolute drive paths.
+/// Path without the `\\?\` prefix that Windows adds to absolute drive paths.
 fn plain_path(path: &Path) -> String {
     let text = path.display().to_string();
     match text.strip_prefix(r"\\?\") {
