@@ -437,3 +437,444 @@ fn bidirectional_interoperability_with_real_keepassxc_cli() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `rustpass-cli check`: read-only `rp://` reference validation that never prints values and
+/// never touches the KDBX file.
+#[test]
+fn check_validates_rp_references_without_leaking_values() {
+    use rustpass::crypto::kdf::MasterCredentials;
+    use rustpass::model::{CustomAttribute, Database, Entry, ProtectedString};
+
+    const SECRET: &str = "Unique-Dummy-Secret-4b1d9e";
+    const MASTER: &str = "CheckMaster#2026";
+
+    let dir = temp_test_dir("check");
+    let vault = dir.join("refs.kdbx");
+    let vault_str = vault.to_str().expect("utf8 path");
+    let bin = rustpass_cli_bin();
+
+    let mut db = Database::new("Refs");
+    let mut grafana = Entry::new("Grafana");
+    grafana.url = "https://grafana.example".to_string();
+    grafana.password = ProtectedString::new(SECRET);
+    grafana.custom_attributes.push(CustomAttribute {
+        key: "API_TOKEN".to_string(),
+        value: ProtectedString::new(SECRET),
+        protected: true,
+    });
+    let grafana_uuid = grafana.uuid;
+    db.add_entry_at_path("Monitoring/Grafana", grafana)
+        .expect("add grafana");
+    let creds = MasterCredentials::new(Some(MASTER.to_string()), None).expect("creds");
+    db.save_atomic(&vault, &creds).expect("save vault");
+    let before = std::fs::read(&vault).expect("read vault");
+
+    let env_ok = dir.join(".env.rp");
+    std::fs::write(
+        &env_ok,
+        format!(
+            "# references only\nGRAFANA_URL=rp://Monitoring/Grafana/url\nGRAFANA_TOKEN=rp://Monitoring/Grafana/API_TOKEN\nDB_PASSWORD=rp://uuid/{grafana_uuid}/password\n"
+        ),
+    )
+    .expect("write env");
+    let stdin = format!("{MASTER}\n");
+
+    // All references resolve: exit 0, text report, no values anywhere.
+    let (ok, stdout, stderr) = run_bin(
+        &bin,
+        None,
+        &["check", "-q", "-e", env_ok.to_str().unwrap(), vault_str],
+        stdin.as_bytes(),
+    );
+    assert!(ok, "check failed: {stdout} {stderr}");
+    assert!(stdout.contains("GRAFANA_TOKEN  OK"), "{stdout}");
+    assert!(stdout.contains("3 of 3 variables ready"), "{stdout}");
+    assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
+
+    // Broken bindings (renamed field, literal value): non-zero exit, JSON with codes only.
+    let env_bad = dir.join("bad.env");
+    std::fs::write(
+        &env_bad,
+        format!(
+            "GRAFANA_TOKEN=rp://Monitoring/Grafana/Read-only%20token\nLITERAL={SECRET}\nGRAFANA_URL=rp://Monitoring/Grafana/url\n"
+        ),
+    )
+    .expect("write env");
+    let (ok, stdout, stderr) = run_bin(
+        &bin,
+        None,
+        &[
+            "check",
+            "-q",
+            "--json",
+            "-e",
+            env_bad.to_str().unwrap(),
+            vault_str,
+        ],
+        stdin.as_bytes(),
+    );
+    assert!(!ok, "check must fail on broken bindings");
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("json report");
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["results"][0]["status"], "MISSING_FIELD");
+    assert_eq!(report["results"][1]["status"], "INVALID_REFERENCE");
+    assert_eq!(report["results"][2]["status"], "OK");
+    assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
+
+    // Env-file errors are reported before any unlock attempt and without values.
+    let env_dup = dir.join("dup.env");
+    std::fs::write(&env_dup, format!("A={SECRET}\nA={SECRET}\n")).expect("write env");
+    let (ok, stdout, stderr) = run_bin(
+        &bin,
+        None,
+        &["check", "-q", "-e", env_dup.to_str().unwrap(), vault_str],
+        b"",
+    );
+    assert!(!ok);
+    assert!(stderr.contains("duplicate variable A"), "{stderr}");
+    assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
+
+    // An empty file checks nothing: it must not look like success.
+    let env_empty = dir.join("empty.env");
+    std::fs::write(&env_empty, "# nothing yet\n").expect("write env");
+    let args = ["check", "-q", "-e", env_empty.to_str().unwrap(), vault_str];
+    let (ok, _, stderr) = run_bin(&bin, None, &args, b"");
+    assert!(!ok);
+    assert!(stderr.contains("no variables defined"), "{stderr}");
+
+    // The vault bytes are untouched by every run.
+    assert_eq!(before, std::fs::read(&vault).expect("reread vault"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `rustpass-cli check --manifest` + `rustpass-cli docs --check` + move/rotation/duplicate tests.
+#[test]
+fn manifest_check_docs_and_entry_lifecycle_invariants() {
+    use rustpass::crypto::kdf::MasterCredentials;
+    use rustpass::model::{CustomAttribute, Database, Entry, ProtectedString};
+    use rustpass::reference::manifest::{DOCS_END_MARKER, DOCS_START_MARKER};
+
+    const SECRET: &str = "RotSecret-9a8b7c-DUMMY";
+    const BAD_URL: &str = "http://insecure-internal-leak-777.local";
+    const MASTER: &str = "ManifestMaster#2026";
+
+    let dir = temp_test_dir("manifest");
+    let vault = dir.join("proj.kdbx");
+    let vault_str = vault.to_str().expect("utf8 path");
+    let bin = rustpass_cli_bin();
+
+    let mut db = Database::new("Proj");
+    let mut grafana = Entry::new("Grafana");
+    grafana.url = BAD_URL.to_string();
+    grafana.password = ProtectedString::new(SECRET);
+    grafana.custom_attributes.push(CustomAttribute {
+        key: "API_TOKEN".to_string(),
+        value: ProtectedString::new(SECRET),
+        protected: true,
+    });
+    let grafana_uuid = grafana.uuid;
+    db.add_entry_at_path("Monitoring/Grafana", grafana)
+        .expect("add grafana");
+    // Two entries with duplicate title in the same group
+    let dup_grp = db.mkdir_p("Dup");
+    dup_grp.entries.push(Entry::new("Same"));
+    dup_grp.entries.push(Entry::new("Same"));
+
+    let creds = MasterCredentials::new(Some(MASTER.to_string()), None).expect("creds");
+    db.save_atomic(&vault, &creds).expect("save vault");
+
+    let manifest_path = dir.join("rustpass.project.toml");
+    std::fs::write(
+        &manifest_path,
+        r#"
+version = 1
+
+[variables.GRAFANA_URL]
+type = "https_url"
+required = true
+description = "Dashboard base URL"
+
+[variables.GRAFANA_PASS]
+type = "secret"
+required = true
+description = "Service password"
+
+[variables.OPT_HOOK]
+type = "url"
+required = false
+description = "Optional webhook"
+"#,
+    )
+    .expect("write manifest");
+
+    let env_path = dir.join(".env.rp");
+    std::fs::write(
+        &env_path,
+        format!(
+            "GRAFANA_URL=rp://Monitoring/Grafana/url\nGRAFANA_PASS=rp://uuid/{grafana_uuid}/password\n"
+        ),
+    )
+    .expect("write env");
+    let stdin = format!("{MASTER}\n");
+
+    // 1. Malformed URL (http instead of https) -> INVALID_VALUE, never echoes BAD_URL or SECRET.
+    let (ok, stdout, stderr) = run_bin(
+        &bin,
+        None,
+        &[
+            "check",
+            "-q",
+            "--json",
+            "-m",
+            manifest_path.to_str().unwrap(),
+            "-e",
+            env_path.to_str().unwrap(),
+            vault_str,
+        ],
+        stdin.as_bytes(),
+    );
+    assert!(!ok);
+    let rep: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(rep["results"][0]["status"], "INVALID_VALUE");
+    assert_eq!(rep["results"][1]["status"], "OK");
+    assert_eq!(rep["results"][2]["status"], "OPTIONAL_UNSET");
+    assert!(!stdout.contains(BAD_URL) && !stderr.contains(BAD_URL));
+    assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
+
+    // 2. Fix URL, rotate password, and move entry to Archive: UUID binding stays OK while path breaks.
+    db.resolve_entry_mut("Monitoring/Grafana").unwrap().url = "https://grafana.example".to_string();
+    db.resolve_entry_mut("Monitoring/Grafana").unwrap().password =
+        ProtectedString::new("Rotated-New-Pass-1234!");
+    let _ = db.mkdir_p("Archive");
+    db.move_entry("Monitoring/Grafana", "Archive")
+        .expect("move");
+    db.save_atomic(&vault, &creds).expect("resave vault");
+
+    let (ok, stdout, _) = run_bin(
+        &bin,
+        None,
+        &[
+            "check",
+            "-q",
+            "--json",
+            "-m",
+            manifest_path.to_str().unwrap(),
+            "-e",
+            env_path.to_str().unwrap(),
+            vault_str,
+        ],
+        stdin.as_bytes(),
+    );
+    assert!(!ok);
+    let rep: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(rep["results"][0]["status"], "MISSING_ENTRY"); // moved path
+    assert_eq!(rep["results"][1]["status"], "OK"); // UUID survives move + password rotation
+
+    // 3. Duplicate entry title -> AMBIGUOUS_ENTRY
+    let dup_env = dir.join("dup_title.env");
+    std::fs::write(&dup_env, "DUP=rp://Dup/Same/title\n").expect("write");
+    let (ok, stdout, _) = run_bin(
+        &bin,
+        None,
+        &[
+            "check",
+            "-q",
+            "--json",
+            "-e",
+            dup_env.to_str().unwrap(),
+            vault_str,
+        ],
+        stdin.as_bytes(),
+    );
+    assert!(!ok);
+    let rep: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    assert_eq!(rep["results"][0]["status"], "AMBIGUOUS_ENTRY");
+
+    // 4. `rustpass-cli docs --check` works offline without any vault or stdin.
+    let doc_path = dir.join("SETUP.md");
+    std::fs::write(
+        &doc_path,
+        format!("# Env\n\n{DOCS_START_MARKER}\nold\n{DOCS_END_MARKER}\n\nKeep me.\n"),
+    )
+    .expect("write doc");
+    let (ok, _, _) = run_bin(
+        &bin,
+        None,
+        &[
+            "docs",
+            "-m",
+            manifest_path.to_str().unwrap(),
+            "-o",
+            doc_path.to_str().unwrap(),
+            "--check",
+        ],
+        b"",
+    );
+    assert!(!ok, "stale doc must fail --check");
+
+    let (ok, _, stderr) = run_bin(
+        &bin,
+        None,
+        &[
+            "docs",
+            "-m",
+            manifest_path.to_str().unwrap(),
+            "-o",
+            doc_path.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert!(ok, "docs update failed: {stderr}");
+    let updated = std::fs::read_to_string(&doc_path).expect("read doc");
+    assert!(updated.contains("Keep me."));
+    assert!(updated.contains("| `GRAFANA_URL` | `https_url` | yes |"));
+
+    let (ok, _, stderr) = run_bin(
+        &bin,
+        None,
+        &[
+            "docs",
+            "-m",
+            manifest_path.to_str().unwrap(),
+            "-o",
+            doc_path.to_str().unwrap(),
+            "--check",
+        ],
+        b"",
+    );
+    assert!(ok, "synced doc must pass --check: {stderr}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `init` then `check --profile`: the user approves each mapping, the project cannot.
+#[test]
+fn init_records_approvals_outside_the_project() {
+    use rustpass::crypto::kdf::MasterCredentials;
+    use rustpass::model::{CustomAttribute, Database, Entry, ProtectedString};
+
+    const SECRET: &str = "Unique-Dummy-Secret-91c2e7";
+    const MASTER: &str = "InitMaster#2026";
+
+    let dir = temp_test_dir("init");
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let vault = dir.join("team.kdbx");
+    let store = dir.join("config").join("profiles.json");
+    let env_file = project.join(".env.rp");
+    let (vault_str, store_str, env_str) = (
+        vault.to_str().unwrap(),
+        store.to_str().unwrap(),
+        env_file.to_str().unwrap(),
+    );
+    let bin = rustpass_cli_bin();
+
+    let mut db = Database::new("Team");
+    let mut grafana = Entry::new("Grafana");
+    grafana.custom_attributes.push(CustomAttribute {
+        key: "API_TOKEN".to_string(),
+        value: ProtectedString::new(SECRET),
+        protected: true,
+    });
+    db.add_entry_at_path("Monitoring/Grafana", grafana)
+        .expect("add grafana");
+    let mut pg = Entry::new("PostgreSQL");
+    pg.password = ProtectedString::new(SECRET);
+    db.add_entry_at_path("Databases/PostgreSQL", pg)
+        .expect("add postgres");
+    let creds = MasterCredentials::new(Some(MASTER.to_string()), None).expect("creds");
+    db.save_atomic(&vault, &creds).expect("save vault");
+    let before = std::fs::read(&vault).expect("read vault");
+    std::fs::write(
+        project.join(".env.example"),
+        format!("GRAFANA_TOKEN={SECRET}\nDB_PASSWORD=\nSMTP_HOST=\n"),
+    )
+    .expect("write example");
+
+    let init = |answers: &str| {
+        let args = [
+            "init",
+            "-q",
+            "-e",
+            env_str,
+            "--profile-store",
+            store_str,
+            vault_str,
+        ];
+        let out = run_bin(&bin, None, &args, format!("{MASTER}\n{answers}").as_bytes());
+        assert!(!out.1.contains(SECRET) && !out.2.contains(SECRET));
+        out
+    };
+    let check = || {
+        let args = [
+            "check",
+            "-q",
+            "-e",
+            env_str,
+            "--profile",
+            "dev",
+            "--profile-store",
+            store_str,
+        ];
+        let out = run_bin(&bin, None, &args, format!("{MASTER}\n").as_bytes());
+        assert!(!out.1.contains(SECRET) && !out.2.contains(SECRET));
+        out
+    };
+
+    // Input that ends early, or a refusal, writes nothing.
+    let (ok, _, stderr) = init("1\n");
+    assert!(!ok && stderr.contains("nothing was written"), "{stderr}");
+    let (ok, stdout, _) = init("1\n\n\nn\n");
+    assert!(ok && stdout.contains("nothing was written"), "{stdout}");
+    assert!(!env_file.exists() && !store.exists());
+
+    // First suggestion, then a search, then a skipped variable, then the approval.
+    let (ok, stdout, stderr) = init("1\npostgres pass\n1\n\ny\n");
+    assert!(ok, "{stdout} {stderr}");
+    assert!(stdout.contains("2 of 3 variables mapped"), "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(&env_file).expect("env file"),
+        "GRAFANA_TOKEN=rp://Monitoring/Grafana/API_TOKEN\n\
+         DB_PASSWORD=rp://Databases/PostgreSQL/password\n"
+    );
+    let saved = std::fs::read_to_string(&store).expect("profiles");
+    assert!(!saved.contains(SECRET) && !saved.contains(MASTER));
+
+    // The profile remembers the database.
+    let (ok, stdout, stderr) = check();
+    assert!(ok, "{stdout} {stderr}");
+
+    // A pull that redirects a variable is refused until it is approved again.
+    std::fs::write(
+        &env_file,
+        "GRAFANA_TOKEN=rp://Databases/PostgreSQL/password\n\
+         DB_PASSWORD=rp://Databases/PostgreSQL/password\n",
+    )
+    .expect("edit env");
+    let (ok, stdout, _) = check();
+    assert!(!ok);
+    assert!(stdout.contains("GRAFANA_TOKEN  UNAPPROVED"), "{stdout}");
+    assert!(stdout.contains("DB_PASSWORD    OK"), "{stdout}");
+    let (ok, stdout, _) = init("\n\ny\n");
+    assert!(
+        ok && stdout.contains("DB_PASSWORD  already approved"),
+        "{stdout}"
+    );
+    let (ok, stdout, _) = check();
+    assert!(ok, "{stdout}");
+
+    // Another database is not accepted under the same profile.
+    let mut other = Database::new("Other");
+    other.save_atomic(&vault, &creds).expect("replace vault");
+    let (ok, _, stderr) = check();
+    assert!(
+        !ok && stderr.contains("not the database approved"),
+        "{stderr}"
+    );
+    std::fs::write(&vault, &before).expect("restore vault");
+    let (ok, _, _) = check();
+    assert!(ok);
+    assert_eq!(before, std::fs::read(&vault).expect("reread vault"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
