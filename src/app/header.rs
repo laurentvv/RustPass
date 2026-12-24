@@ -498,7 +498,12 @@ impl RustPassApp {
                         );
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.add(egui::Label::new(muted(self.status_message.clone())).truncate());
+                        let status = if self.status_message.is_empty() {
+                            t.st_ready
+                        } else {
+                            &self.status_message
+                        };
+                        ui.add(egui::Label::new(muted(status.to_string())).truncate());
                     });
                 });
             });

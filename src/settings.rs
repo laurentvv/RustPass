@@ -211,6 +211,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interface_starts_in_english() {
+        assert_eq!(AppSettings::default().language, Language::English);
+    }
+
+    #[test]
     fn in_memory_settings_never_reach_the_disk() {
         let on_disk = || AppSettings::config_path().and_then(|p| std::fs::read(p).ok());
         let before = on_disk();
