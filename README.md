@@ -12,7 +12,7 @@
 [![Clippy](https://img.shields.io/badge/Clippy-0%20Warnings-brightgreen?style=for-the-badge&logo=rust)](https://github.com/rust-lang/rust-clippy)
 [![Tests Passing](https://img.shields.io/badge/Tests-23%2F23%20Passed-success?style=for-the-badge&logo=checkmarx&logoColor=white)](cargo-test)
 [![Memory Safety](https://img.shields.io/badge/Memory-Zeroize%20Protected-orange?style=for-the-badge&logo=shield&logoColor=white)](https://crates.io/crates/zeroize)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-informational?style=for-the-badge)](https://github.com/laurentvv/RustPass)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-informational?style=for-the-badge)](https://github.com/laurentvv/RustPass)
 
 <p align="center">
   <b>A modern, high-performance desktop password manager, scriptable CLI, and browser integration built in pure Rust.</b><br>
@@ -179,7 +179,7 @@
 ### Prerequisites
 - **Rust:** Rust 1.85+ (Edition 2024).
 - **Cargo:** Bundled with Rust toolchain.
-- **Platform:** Windows 10/11, Linux (X11/Wayland), macOS 12+.
+- **Platform:** Windows 10/11, Linux (X11/Wayland).
 - **Linux packages:** building needs only a C toolchain (`build-essential` on Ubuntu). The desktop app loads its display libraries when it starts: under X11 it stops with `libxkbcommon-x11.so could not be loaded` if that one is missing. On Ubuntu:
 
   ```bash
@@ -211,7 +211,7 @@ Release binaries will be generated in `target/release/`:
 - `rustpass-cli.exe`
 - `rustpass-proxy.exe`
 
-On Linux and macOS the names have no `.exe`.
+On Linux the names have no `.exe`.
 
 ---
 
