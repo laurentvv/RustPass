@@ -217,6 +217,16 @@ fn async_welcome_handle(
     })
 }
 
+/// Runs `save` so that even a panic gives the vault, and its unsaved edits, back to the caller.
+fn run_save(
+    db: &mut Database,
+    save: impl FnOnce(&mut Database) -> crate::error::Result<()>,
+) -> Result<(), String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save(db)))
+        .map_err(|_| "internal error".to_string())?
+        .map_err(|e| e.to_string())
+}
+
 /// Vault crypto operations running on a worker thread (Argon2 blocks for 0.5-2 s at
 /// production parameters; running it on the UI thread froze every frame including the
 /// TOTP countdown and the clipboard-clear timer). Results are polled each frame.
@@ -651,14 +661,17 @@ impl RustPassApp {
             },
             BackgroundVaultOp::Save { tab, dest, handle } => {
                 if let Some(sess) = self.sessions.get_mut(tab) {
-                    let (db, res) = handle.join().unwrap_or_else(|_| {
-                        (
-                            Database::new("Recovered"),
-                            Err("Background save worker crashed".to_string()),
-                        )
-                    });
+                    // A lost vault leaves the session locked, never replaced by an empty one
+                    // that the next save would write over the file.
+                    let (db, res) = match handle.join() {
+                        Ok((db, res)) => (Some(db), res),
+                        Err(_) => (
+                            None,
+                            Err(texts(self.settings.language).st_worker_crashed.to_string()),
+                        ),
+                    };
                     sess.saving = false;
-                    sess.db = Some(db);
+                    sess.db = db;
                     let lock_now = std::mem::take(&mut sess.lock_after_save) && res.is_ok();
                     match res {
                         Ok(()) => {
@@ -852,7 +865,7 @@ impl RustPassApp {
         let status = texts(self.settings.language).busy_saving.to_string();
         let dest = path.clone();
         let handle = std::thread::spawn(move || {
-            let res = db.save_atomic(&dest, &creds).map_err(|e| e.to_string());
+            let res = run_save(&mut db, |db| db.save_atomic(&dest, &creds));
             (db, res)
         });
         self.bg_op = Some(BackgroundVaultOp::Save {
@@ -2771,6 +2784,53 @@ mod tests {
             render_pass(&mut app);
         }
         assert_eq!(app.entry_editor.draft.notes, original_notes);
+    }
+
+    #[test]
+    fn test_gui_crashed_save_keeps_the_vault() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        let sess = app.active_session_mut().unwrap();
+        sess.dirty = true;
+        sess.saving = true;
+        let mut db = sess.db.take().unwrap();
+        let entries = db.all_entries(false).len();
+        let handle = std::thread::spawn(move || {
+            let res = run_save(&mut db, |_| panic!("simulated crash"));
+            (db, res)
+        });
+        while !handle.is_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.bg_op = Some(BackgroundVaultOp::Save {
+            tab: 0,
+            dest: temp_test_file("never_written.kdbx"),
+            handle,
+        });
+        app.poll_background_op(&ctx);
+        let sess = app.active_session().unwrap();
+        let db = sess.db.as_ref().expect("the vault stays open");
+        assert_eq!(db.all_entries(false).len(), entries);
+        assert!(sess.dirty && !sess.saving);
+
+        // Should the worker itself be lost, the tab is locked rather than emptied.
+        let handle = std::thread::spawn(|| panic!("simulated crash"));
+        while !handle.is_finished() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        app.bg_op = Some(BackgroundVaultOp::Save {
+            tab: 0,
+            dest: temp_test_file("never_written.kdbx"),
+            handle,
+        });
+        app.poll_background_op(&ctx);
+        assert!(app.active_session().unwrap().db.is_none());
     }
 
     #[test]
