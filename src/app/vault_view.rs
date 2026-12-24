@@ -102,22 +102,29 @@ impl RustPassApp {
 
         egui::CentralPanel::no_frame().show(root_ui, |ui| {
             paint_panel(ui, &palette);
-            egui::ScrollArea::vertical()
+            let mut area = egui::ScrollArea::vertical()
                 .id_salt("entry_detail")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    egui::Frame::NONE
-                        .inner_margin(egui::Margin {
-                            left: 30,
-                            right: 26,
-                            top: 20,
-                            bottom: 28,
-                        })
-                        .show(ui, |ui| {
-                            ui.set_max_width(ui.available_width().min(820.0));
-                            self.render_detail(ui, ctx, &mut deferred);
-                        });
-                });
+                .auto_shrink([false, false]);
+            // Another entry opens at its title, wherever the previous one was scrolled to.
+            let shown = self.active_session().and_then(|s| s.selected_entry);
+            let last = egui::Id::unique("entry_detail_shown");
+            if ui.data(|d| d.get_temp::<Option<uuid::Uuid>>(last)) != Some(shown) {
+                ui.data_mut(|d| d.insert_temp(last, shown));
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show(ui, |ui| {
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin {
+                        left: 30,
+                        right: 26,
+                        top: 20,
+                        bottom: 28,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width().min(820.0));
+                        self.render_detail(ui, ctx, &mut deferred);
+                    });
+            });
         });
 
         self.render_group_dialogs(ctx, &mut deferred);
@@ -1065,11 +1072,20 @@ impl DetailView<'_> {
                         },
                         |ui| {
                             let tip = fill(t.save_named, &[&attachment.name]);
-                            if icon_button(ui, Icon::Download, &palette, &tip).clicked()
-                                && let Err(e) = save_attachment(attachment)
-                            {
-                                self.deferred.status =
-                                    Some(fill(self.t.st_attachment_failed, &[&e]));
+                            if icon_button(ui, Icon::Download, &palette, &tip).clicked() {
+                                match save_attachment(attachment) {
+                                    Ok(Some(dest)) => {
+                                        self.deferred.status = Some(fill(
+                                            t.st_exported,
+                                            &[&attachment.name, &dest.display()],
+                                        ));
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        self.deferred.status =
+                                            Some(fill(t.st_attachment_failed, &[&e]));
+                                    }
+                                }
                             }
                         },
                     );
@@ -1502,16 +1518,16 @@ fn human_size(bytes: usize) -> String {
     }
 }
 
-/// Asks for a destination and writes the attachment. Only the file-name component of the stored
+/// Asks for a destination and writes the attachment; returns where, or `None` if cancelled. Only the file-name component of the stored
 /// name is suggested, so a crafted vault cannot point the dialog at another directory.
-fn save_attachment(attachment: &Attachment) -> std::io::Result<()> {
+fn save_attachment(attachment: &Attachment) -> std::io::Result<Option<std::path::PathBuf>> {
     let safe_name = std::path::Path::new(&attachment.name)
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("attachment.bin");
     match rfd::FileDialog::new().set_file_name(safe_name).save_file() {
-        Some(dest) => std::fs::write(dest, &attachment.data),
-        None => Ok(()),
+        Some(dest) => std::fs::write(&dest, &attachment.data).map(|()| Some(dest)),
+        None => Ok(None),
     }
 }
 

@@ -698,7 +698,7 @@ impl RustPassApp {
                         && let Some(ref mut dst_db) = sess.db
                     {
                         let rep = dst_db.merge_from(&src_db, false);
-                        sess.dirty = true;
+                        sess.dirty |= !rep.is_empty();
                         self.status_message = fill(
                             texts(self.settings.language).st_merged,
                             &[&rep.entries_added.len(), &rep.entries_updated.len()],
@@ -894,12 +894,27 @@ impl RustPassApp {
     /// when any session is dirty.
     fn request_close(&mut self, close: PendingClose) {
         self.pending_close = Some(close);
-        if !self.sessions.iter().any(|s| s.dirty && !s.saving) {
-            let quit = self.execute_pending_close();
-            if quit {
-                self.close_viewport_requested = true;
-            }
+        self.settle_pending_close();
+    }
+
+    /// Runs the pending close once nothing can be lost: a save in flight is waited for, and
+    /// unsaved changes leave the decision to the confirmation dialog.
+    fn settle_pending_close(&mut self) {
+        if self.sessions.iter().any(|s| s.saving || s.dirty) {
+            return;
         }
+        if self.execute_pending_close() {
+            self.close_viewport_requested = true;
+        }
+    }
+
+    /// The window's own close button (or Alt+F4) follows the same path as the Quit command.
+    /// Returns `true` when the window has to stay open for now.
+    fn intercept_window_close(&mut self) -> bool {
+        if !self.close_viewport_requested {
+            self.request_close(PendingClose::Quit);
+        }
+        !self.close_viewport_requested
     }
 
     /// Saves every dirty session that has a file path; returns how many remain dirty.
@@ -951,7 +966,8 @@ impl RustPassApp {
 
     /// Confirmation modal shown whenever a close action meets dirty sessions.
     fn render_confirm_close_modal(&mut self, ctx: &egui::Context) {
-        if self.pending_close.is_none() {
+        self.settle_pending_close();
+        if self.pending_close.is_none() || self.sessions.iter().any(|s| s.saving) {
             return;
         }
         let t = texts(self.settings.language);
@@ -1699,6 +1715,9 @@ impl RustPassApp {
 impl eframe::App for RustPassApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_background_op(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && self.intercept_window_close() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
         self.poll_clipboard_and_autolock(ctx);
         self.handle_shortcuts(ctx);
 
@@ -2494,6 +2513,109 @@ mod tests {
         assert!(!quit);
         assert!(app.sessions.is_empty());
         assert!(app.pending_close.is_none());
+    }
+
+    #[test]
+    fn test_gui_another_entry_opens_at_its_title() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        // Draws one frame and returns how far down the entry's title is.
+        let title_y = |app: &mut RustPassApp, title: &str, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1240.0, 560.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.render_frame(ui));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.expect("enabled");
+            tree.nodes
+                .iter()
+                .filter(|(_, n)| n.value() == Some(title) || n.label() == Some(title))
+                .filter_map(|(_, n)| n.bounds())
+                .filter(|b| b.x0 > 580.0)
+                .map(|b| b.y0)
+                .next()
+        };
+        let uuid_of = |app: &RustPassApp, title: &str| {
+            let db = app.active_session().unwrap().db.as_ref().unwrap();
+            let all = db.all_entries(false);
+            all.iter().find(|(_, e)| e.title == title).unwrap().1.uuid
+        };
+        let (first, second) = ("ESXi-Node-01", "GitHub Enterprise");
+        let ids = (uuid_of(&app, first), uuid_of(&app, second));
+
+        app.active_session_mut().unwrap().selected_entry = Some(ids.0);
+        for _ in 0..3 {
+            title_y(&mut app, first, vec![]);
+        }
+        let top = title_y(&mut app, first, vec![]).expect("title drawn");
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        };
+        let over = egui::Event::PointerMoved(egui::pos2(900.0, 300.0));
+        title_y(&mut app, first, vec![over]);
+        title_y(&mut app, first, vec![wheel]);
+        for _ in 0..20 {
+            title_y(&mut app, first, vec![]);
+        }
+        assert!(
+            title_y(&mut app, first, vec![]).is_none_or(|y| y < top - 50.0),
+            "the page scrolled"
+        );
+
+        app.active_session_mut().unwrap().selected_entry = Some(ids.1);
+        for _ in 0..3 {
+            title_y(&mut app, second, vec![]);
+        }
+        let y = title_y(&mut app, second, vec![]).expect("title drawn");
+        assert!((y - top).abs() < 1.0, "title at {y}, expected {top}");
+    }
+
+    #[test]
+    fn test_gui_window_close_button_protects_edits() {
+        let ctx = egui::Context::default();
+        let cli = || GuiCliArgs {
+            showcase: true,
+            ..Default::default()
+        };
+
+        // Nothing to lose: the window closes at once.
+        let mut app = RustPassApp::new_for_test(&ctx, cli());
+        assert!(!app.intercept_window_close());
+
+        // Unsaved changes: the window stays, with the confirmation pending.
+        let mut app = RustPassApp::new_for_test(&ctx, cli());
+        app.active_session_mut().unwrap().dirty = true;
+        assert!(app.intercept_window_close());
+        assert_eq!(app.pending_close, Some(PendingClose::Quit));
+
+        // A save in flight: the window waits for it, then closes without a question.
+        let mut app = RustPassApp::new_for_test(&ctx, cli());
+        let sess = app.active_session_mut().unwrap();
+        (sess.dirty, sess.saving) = (true, true);
+        assert!(app.intercept_window_close());
+        app.settle_pending_close();
+        assert!(!app.close_viewport_requested, "the save is still running");
+        let sess = app.active_session_mut().unwrap();
+        (sess.dirty, sess.saving) = (false, false);
+        app.settle_pending_close();
+        assert!(app.close_viewport_requested);
+        assert!(!app.intercept_window_close(), "the second request goes on");
     }
 
     #[test]
