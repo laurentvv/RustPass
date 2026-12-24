@@ -140,7 +140,7 @@
 - **Group Management:** Rename and delete groups (with tombstoned subtree semantics safe for merges) directly from the sidebar.
 - **Tags:** The sidebar lists every tag with its entry count. Click a tag there, or on an entry, to show matching entries from all groups; search works inside the result.
 - **Appearance:** **View → Appearance** previews the eight themes and sets the system theme, density and text size. Every change applies immediately.
-- **Auto-Type Integration:** Windows `SendInput` Unicode keystroke emulation (`Ctrl+V`) with real `{CLEARFIELD}` support and strict placeholder validation. It types into the previously used window once the shortcut keys are released.
+- **Auto-Type Integration:** Windows `SendInput` Unicode keystroke emulation (`Ctrl+V`) with real `{CLEARFIELD}` support and strict placeholder validation. It types into the previously used window once the shortcut keys are released, and types nothing if Windows did not switch to it.
 - **Timed Clipboard Clearing:** Configurable clipboard clearing timer (default 12s) with active countdown — a newer copy is never wiped.
 - **Protected GUI Clipboard:** Copy/cut from text fields uses the same timed clearing and Windows history/monitoring exclusions as the copy buttons. Native paste is supported. Automatic publication of selected text to the Linux PRIMARY selection is disabled.
 - **Idle Auto-Lock:** Unlocked vaults lock after configurable inactivity, saving unsaved edits first; every close path (window ×, `Alt+F4`, tab ×, `Ctrl+N/W/Q`, menus) waits for a running save and confirms before discarding unsaved changes.

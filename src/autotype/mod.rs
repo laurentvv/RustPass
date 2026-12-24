@@ -186,6 +186,63 @@ pub fn execute_autotype(actions: &[AutoTypeAction], switch_previous_window: bool
     }
 }
 
+/// Waits until a window of another process has been in front for a moment.
+#[cfg(windows)]
+fn wait_for_other_application() -> bool {
+    use std::time::{Duration, Instant};
+
+    const STABLE: Duration = Duration::from_millis(150);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut candidate = None;
+    while Instant::now() < deadline {
+        let front = foreground_target();
+        match (front, candidate) {
+            (Some(window), Some((seen, since))) if window == seen => {
+                if Instant::elapsed(&since) >= STABLE {
+                    return true;
+                }
+            }
+            _ => candidate = front.map(|window| (window, Instant::now())),
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    false
+}
+
+/// Window in front, unless it is ours or the Windows task switcher itself.
+#[cfg(windows)]
+fn foreground_target() -> Option<isize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
+    };
+
+    let mut pid = 0;
+    let mut class = [0u16; 64];
+    // SAFETY: both buffers outlive the calls, and a stale window handle only makes them fail.
+    let (window, length) = unsafe {
+        let window = GetForegroundWindow();
+        GetWindowThreadProcessId(window, &raw mut pid);
+        let length = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
+        (window, length)
+    };
+    let class = String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or(0)]);
+    let usable = !window.is_null() && pid != 0 && pid != std::process::id();
+    (usable && !is_task_switcher(&class)).then_some(window as isize)
+}
+
+/// Whether `class` is a window Windows shows while switching between applications.
+#[cfg(windows)]
+fn is_task_switcher(class: &str) -> bool {
+    [
+        "XamlExplorerHostIslandWindow",
+        "ForegroundStaging",
+        "MultitaskingViewFrame",
+        "TaskSwitcherWnd",
+        "TaskSwitcherOverlayWnd",
+    ]
+    .contains(&class)
+}
+
 #[cfg(windows)]
 fn execute_autotype_windows(
     actions: &[AutoTypeAction],
@@ -288,7 +345,13 @@ fn execute_autotype_windows(
             make_vk(VK_MENU, true),
         ];
         send_batch(&alt_tab)?;
-        thread::sleep(Duration::from_millis(220));
+        // Type only once another application is in front: a slow or refused switch must never
+        // send the password to the wrong window.
+        if !wait_for_other_application() {
+            return Err(RustPassError::UnsupportedFeature(
+                "Windows did not switch to another window: nothing was typed".to_string(),
+            ));
+        }
     }
 
     for action in actions {
@@ -337,6 +400,13 @@ fn execute_autotype_windows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn the_task_switcher_is_never_a_target() {
+        assert!(is_task_switcher("XamlExplorerHostIslandWindow"));
+        assert!(!is_task_switcher("Chrome_WidgetWin_1"));
+    }
 
     #[test]
     fn compiles_standard_and_custom_placeholders() {
