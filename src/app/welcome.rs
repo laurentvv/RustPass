@@ -243,10 +243,7 @@ impl RustPassApp {
                 }
                 if !self.welcome_pw.is_empty() {
                     let estimate = estimate_password(&self.welcome_pw);
-                    let name = match lang {
-                        Language::English => estimate.level.label_en(),
-                        Language::French => estimate.level.label_fr(),
-                    };
+                    let name = estimate.level.label(lang);
                     ui.label(
                         RichText::new(format!("{name}, {:.0} bits", estimate.entropy_bits))
                             .size(12.5)

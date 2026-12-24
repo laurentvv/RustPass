@@ -461,6 +461,22 @@ pub fn paint_logo(painter: &egui::Painter, rect: Rect, color: Color32, hole: Col
     keyhole(at(0.5, 0.37), 0.145, 0.07, 0.115, 0.80, hole);
 }
 
+/// Closest icon for a standard `KeePass` icon number (`0..=68`); a key when nothing fits better.
+#[must_use]
+pub const fn keepass_icon(id: u32) -> Icon {
+    match id {
+        1 | 16 | 35 => Icon::Network,
+        3 | 8 => Icon::Server,
+        6 | 27 | 38 => Icon::Database,
+        7 | 10 | 22 | 28 | 41 | 44 => Icon::Note,
+        18 | 23 => Icon::Monitor,
+        20 | 34 => Icon::Settings,
+        29 | 30 => Icon::Terminal,
+        33 => Icon::Code,
+        _ => Icon::Key,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

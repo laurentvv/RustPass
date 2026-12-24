@@ -343,12 +343,11 @@ mod tests {
     fn kdbx4_chacha20_argon2id_roundtrip_with_attachments_and_history() {
         let mut db = Database::new("Engineering Vault");
         let mut entry = Entry::new("GitLab");
-        entry.username = "laurent".to_string();
+        entry.username = "octo".to_string();
         entry.password = "Sup3r$ecret#2026".into();
         entry.url = "https://gitlab.example.com".to_string();
         entry.notes = "SSH & deploy token".to_string();
-        entry.otp =
-            Some("otpauth://totp/GitLab:laurent?secret=JBSWY3DPEHPK3PXP&issuer=GitLab".into());
+        entry.otp = Some("otpauth://totp/GitLab:octo?secret=JBSWY3DPEHPK3PXP&issuer=GitLab".into());
         entry.set_custom_attribute("API_TOKEN", "glpat-12345", true);
         entry.attachments.push(Attachment {
             name: "recovery.txt".to_string(),
@@ -382,7 +381,7 @@ mod tests {
 
         let reopened = Database::from_kdbx_bytes(&raw, &creds).expect("decode kdbx4");
         let e = reopened.resolve_entry("Infra/GitLab").expect("find entry");
-        assert_eq!(e.username, "laurent");
+        assert_eq!(e.username, "octo");
         assert_eq!(e.password.as_str(), "Rotated$ecret#2026!");
         assert_eq!(e.get_attribute("API_TOKEN"), Some("glpat-12345"));
         assert_eq!(e.attachments.len(), 1);

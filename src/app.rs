@@ -12,6 +12,7 @@ use crate::i18n::{Language, texts};
 use crate::io::{ExportFormat, export_database};
 use crate::model::{Attachment, Database, Entry, Group, ProtectedString};
 use crate::settings::{AppSettings, ThemeChoice};
+use crate::template::{EntryTemplate, TEMPLATES};
 use crate::totp::TotpConfig;
 use crate::ui::fonts::configure_fonts;
 use crate::ui::modals::{
@@ -19,6 +20,7 @@ use crate::ui::modals::{
     show_about_window, show_shortcuts_window,
 };
 use crate::ui::palette::{CommandPaletteState, PaletteAction};
+use crate::ui::template_picker::TemplatePicker;
 use crate::ui::themes::{VaultPalette, apply_appearance};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, TextureHandle};
 use std::collections::HashSet;
@@ -288,6 +290,7 @@ pub struct RustPassApp {
     clipboard_guard: Option<PendingClipboardClear>,
     cmd_palette: CommandPaletteState,
     entry_editor: EntryEditorModal,
+    template_picker: TemplatePicker,
     generator_modal: GeneratorModal,
     audit_modal: SecurityAuditModal,
     db_settings_modal: DbSettingsModal,
@@ -345,6 +348,7 @@ impl RustPassApp {
             clipboard_guard: None,
             cmd_palette: CommandPaletteState::default(),
             entry_editor: EntryEditorModal::default(),
+            template_picker: TemplatePicker::default(),
             generator_modal: gen_modal,
             audit_modal: SecurityAuditModal::default(),
             db_settings_modal: DbSettingsModal::default(),
@@ -403,7 +407,8 @@ impl RustPassApp {
             match m.to_lowercase().as_str() {
                 "generator" => app.generator_modal.open = true,
                 "audit" => app.trigger_action(PaletteAction::OpenSecurityAudit),
-                "editor" => app.trigger_action(PaletteAction::AddEntry),
+                "templates" => app.trigger_action(PaletteAction::AddEntry),
+                "editor" => app.start_new_entry(&TEMPLATES[0]),
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
                 "palette" => app.cmd_palette.show(),
@@ -455,6 +460,7 @@ impl RustPassApp {
             clipboard_guard: None,
             cmd_palette: CommandPaletteState::default(),
             entry_editor: EntryEditorModal::default(),
+            template_picker: TemplatePicker::default(),
             generator_modal: gen_modal,
             audit_modal: SecurityAuditModal::default(),
             db_settings_modal: DbSettingsModal::default(),
@@ -492,7 +498,8 @@ impl RustPassApp {
             match m.to_lowercase().as_str() {
                 "generator" => app.generator_modal.open = true,
                 "audit" => app.trigger_action(PaletteAction::OpenSecurityAudit),
-                "editor" => app.trigger_action(PaletteAction::AddEntry),
+                "templates" => app.trigger_action(PaletteAction::AddEntry),
+                "editor" => app.start_new_entry(&TEMPLATES[0]),
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
                 "palette" => app.cmd_palette.show(),
@@ -960,7 +967,7 @@ impl RustPassApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.cmd_palette.open || self.entry_editor.open {
+        if self.cmd_palette.open || self.entry_editor.open || self.template_picker.open {
             return;
         }
 
@@ -1060,6 +1067,27 @@ impl RustPassApp {
         }
     }
 
+    /// Opens the editor on a new entry of the selected group, prepared from `template`.
+    fn start_new_entry(&mut self, template: &EntryTemplate) {
+        let Some(sess) = self.sessions.get(self.active_tab) else {
+            return;
+        };
+        let Some(ref db) = sess.db else {
+            return;
+        };
+        let group = match sess.sidebar_filter {
+            SidebarFilter::Group(id) => id,
+            _ => db.root.uuid,
+        };
+        self.entry_editor.open_new(
+            group,
+            &db.meta.default_username,
+            &self.settings.password_generator,
+        );
+        self.entry_editor
+            .apply_template(template, self.settings.language);
+    }
+
     fn prompt_open_file_dialog(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("KeePass Vault", &["kdbx"])
@@ -1113,18 +1141,8 @@ impl RustPassApp {
             PaletteAction::SaveDatabase => self.save_active_vault(false),
             PaletteAction::LockVault => self.lock_active_vault(),
             PaletteAction::AddEntry => {
-                if let Some(sess) = self.sessions.get(self.active_tab)
-                    && let Some(ref db) = sess.db
-                {
-                    let grp_uuid = match sess.sidebar_filter {
-                        SidebarFilter::Group(id) => id,
-                        _ => db.root.uuid,
-                    };
-                    self.entry_editor.open_new(
-                        grp_uuid,
-                        &db.meta.default_username,
-                        &self.settings.password_generator,
-                    );
+                if self.active_session().is_some_and(|s| s.db.is_some()) {
+                    self.template_picker.show();
                 }
             }
             PaletteAction::EditEntry => {
@@ -1473,6 +1491,13 @@ impl RustPassApp {
             self.trigger_action(act);
         }
 
+        if let Some(template) = self
+            .template_picker
+            .ui(&ctx, &self.palette, self.settings.language)
+        {
+            self.start_new_entry(template);
+        }
+
         if let Some(saved) = self.entry_editor.ui(
             &ctx,
             &self.palette,
@@ -1529,7 +1554,7 @@ impl RustPassApp {
         self.render_confirm_close_modal(&ctx);
         self.render_confirm_export_modal(&ctx);
 
-        show_shortcuts_window(&ctx, &mut self.show_shortcuts);
+        show_shortcuts_window(&ctx, &mut self.show_shortcuts, &self.palette);
         show_about_window(&ctx, &mut self.show_about, &self.palette);
 
         if self.close_viewport_requested {
@@ -2744,5 +2769,99 @@ mod tests {
         app.start_welcome_op();
         assert!(app.bg_op.is_none() && app.welcome_error.is_some());
         assert_eq!(app.welcome_pw, "one");
+    }
+
+    #[test]
+    fn test_gui_template_picker_creates_a_plain_entry() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        let press = |app: &mut RustPassApp, keys: &[Key]| {
+            let events = keys.iter().map(|&key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+            let input = egui::RawInput {
+                events: events.collect(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.handle_shortcuts(ui.ctx());
+                app.render_frame(ui);
+            });
+            output.textures_delta.clear();
+        };
+
+        // Escape leaves the picker without creating anything.
+        app.trigger_action(PaletteAction::AddEntry);
+        press(&mut app, &[]);
+        press(&mut app, &[Key::Escape]);
+        assert!(!app.template_picker.open && !app.entry_editor.open);
+
+        // Down then Enter picks the second template, the physical server.
+        app.trigger_action(PaletteAction::AddEntry);
+        press(&mut app, &[Key::ArrowDown, Key::Enter]);
+        assert!(!app.template_picker.open && app.entry_editor.open);
+        let editor = &mut app.entry_editor;
+        assert_eq!(editor.draft.icon_id, 3);
+        assert!(editor.draft.username.is_empty() && editor.password_plain.is_empty());
+        let raid = editor
+            .draft
+            .custom_attributes
+            .iter_mut()
+            .find(|a| a.key == "RAID password")
+            .expect("template field");
+        assert!(raid.protected);
+        raid.value = ProtectedString::new("raid-secret");
+        press(&mut app, &[]);
+
+        // Escape must not throw away a draft.
+        press(&mut app, &[Key::Escape]);
+        assert!(app.entry_editor.open);
+
+        // Only filled fields reach the vault.
+        app.entry_editor.draft.title = "Rack 4".to_string();
+        let saved = app.entry_editor.commit(texts(Language::English)).unwrap();
+        let keys: Vec<_> = saved
+            .entry
+            .custom_attributes
+            .iter()
+            .map(|a| a.key.as_str())
+            .collect();
+        assert_eq!(keys, ["RAID password"]);
+    }
+
+    #[test]
+    fn test_multiline_private_key_survives_a_vault_round_trip() {
+        let key = "-----BEGIN KEY-----\nline one\nline two\n-----END KEY-----\n";
+        let mut db = Database::new("Keys");
+        let mut entry = Entry::new("Deploy key");
+        entry.custom_attributes.push(crate::model::CustomAttribute {
+            key: "Private key".to_string(),
+            value: ProtectedString::new(key),
+            protected: true,
+        });
+        db.root.entries.push(entry);
+        let file = temp_test_file("multiline_key.kdbx");
+        let creds = MasterCredentials::with_password("demo-master-password");
+        db.save_atomic(&file, &creds).unwrap();
+        let reopened = Database::open(&file, &creds).unwrap();
+        let entries = reopened.all_entries(false);
+        assert_eq!(
+            entries[0]
+                .1
+                .get_attribute("Private key")
+                .map(|v| v.to_string()),
+            Some(key.to_string())
+        );
+        let _ = std::fs::remove_file(&file);
     }
 }
