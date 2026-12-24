@@ -39,6 +39,10 @@ pub struct GuiCliArgs {
     /// Force interface language ('en' for English, 'fr' for French).
     #[arg(long = "lang")]
     pub lang: Option<String>,
+
+    /// Optional visual theme override (`relay-dark`, `workspace-light`, `emerald-dark`, `solarized-dark`, `obsidian-dark`, ...).
+    #[arg(long = "theme")]
+    pub theme: Option<String>,
 }
 
 /// Scriptable command-line vault manager (`rustpass-cli.exe`).
