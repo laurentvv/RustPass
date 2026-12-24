@@ -10,15 +10,15 @@ use crate::model::{
     Argon2Variant, Attachment, CipherAlgorithm, CustomAttribute, Database, Entry, KdbxVersion,
     KdfConfig, ProtectedString,
 };
-use crate::template::{EntryTemplate, FieldKind};
+use crate::template::{EntryTemplate, FieldKind, TemplateField};
 use crate::totp::TotpConfig;
 use crate::totp::qr::QrMatrix;
 use crate::ui::markdown::render_markdown_preview;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
 use crate::ui::vectors::Icon;
 use crate::ui::widgets::{
-    dialog_buttons, form_row, icon_button, input_field, modal_dialog, primary_button, segmented,
-    semibold_text,
+    dialog_buttons, form_dialog, form_row, icon_button, input_field, modal_dialog, primary_button,
+    segmented, semibold_text,
 };
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 use std::collections::BTreeSet;
@@ -77,13 +77,14 @@ struct ActiveTemplate {
     password: Option<&'static str>,
     url: Option<&'static str>,
     /// Custom attributes by section title.
-    sections: Vec<(&'static str, Vec<(&'static str, FieldKind)>)>,
+    sections: Vec<(&'static str, Vec<TemplateField>)>,
+    lang: Language,
 }
 
 impl ActiveTemplate {
     fn contains_key(&self, key: &str) -> bool {
         let mut fields = self.sections.iter().flat_map(|(_, fields)| fields);
-        fields.any(|(name, _)| *name == key)
+        fields.any(|f| f.key() == key)
     }
 }
 
@@ -162,19 +163,20 @@ impl EntryEditorModal {
             password: name(FieldKind::Password),
             url: name(FieldKind::Url),
             sections: Vec::new(),
+            lang,
         };
         for section in template.sections {
             let fields: Vec<_> = section
                 .fields
                 .iter()
                 .filter(|f| f.kind.is_custom())
-                .map(|f| (f.label.get(lang), f.kind))
+                .copied()
                 .collect();
-            for &(key, kind) in &fields {
+            for field in &fields {
                 self.draft.custom_attributes.push(CustomAttribute {
-                    key: key.to_string(),
+                    key: field.key().to_string(),
                     value: ProtectedString::new(""),
-                    protected: kind.is_secret(),
+                    protected: field.kind.is_secret(),
                 });
             }
             if !fields.is_empty() {
@@ -226,8 +228,8 @@ impl EntryEditorModal {
         let body_height = (ctx.content_rect().height() - 236.0).max(160.0);
         // A click outside or Escape must not throw away what was typed: only the close and
         // cancel buttons leave the editor.
-        let ((committed, cancelled), _) =
-            modal_dialog(ctx, "entry_editor", title, 660.0, palette, |ui| {
+        let ((committed, cancelled), closed) =
+            form_dialog(ctx, "entry_editor", title, 660.0, palette, |ui| {
                 let attributes = format!(
                     "{} ({})",
                     t.ed_tab_attributes,
@@ -284,7 +286,7 @@ impl EntryEditorModal {
                 (committed, cancel)
             });
 
-        if committed.is_some() || cancelled {
+        if committed.is_some() || cancelled || closed {
             self.close();
         }
         committed
@@ -464,7 +466,8 @@ impl EntryEditorModal {
         for (title, fields) in &template.sections {
             ui.add_space(6.0);
             ui.label(semibold_text(*title, 14.5).color(palette.text_primary));
-            for &(key, kind) in fields {
+            for field in fields {
+                let (key, kind) = (field.key(), field.kind);
                 let Some(attr) = self
                     .draft
                     .custom_attributes
@@ -477,7 +480,7 @@ impl EntryEditorModal {
                 let revealed = self.revealed.contains(key);
                 let masked = kind.is_secret() && !revealed;
                 let mut toggled = false;
-                let changed = form_row(ui, key, palette, |ui| {
+                let changed = form_row(ui, field.label.get(template.lang), palette, |ui| {
                     if matches!(kind, FieldKind::Multiline | FieldKind::SecretMultiline) {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if kind.is_secret() {
