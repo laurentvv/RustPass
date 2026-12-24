@@ -4,7 +4,7 @@ use super::{BackgroundVaultOp, PendingClose, RustPassApp, SidebarFilter};
 use crate::i18n::{Language, fill, texts};
 use crate::io::{ExportFormat, import_csv_into, import_keepass_xml};
 use crate::model::Database;
-use crate::settings::{ThemeChoice, UiDensity};
+use crate::settings::ThemeChoice;
 use crate::ui::palette::PaletteAction;
 use crate::ui::themes::{apply_appearance, mix};
 use crate::ui::vectors::{Icon, paint_icon, paint_logo};
@@ -62,7 +62,7 @@ impl RustPassApp {
         let menu = icon_button(&mut left, Icon::Menu, &palette, t.main_menu);
         egui::Popup::menu(&menu).show(|ui| {
             ui.set_min_width(190.0);
-            self.render_main_menu(ui, ctx);
+            self.render_main_menu(ui);
         });
         let (logo, _) = left.allocate_exact_size(vec2(24.0, 30.0), Sense::hover());
         paint_logo(left.painter(), logo, palette.accent, palette.bg_sidebar);
@@ -249,7 +249,7 @@ impl RustPassApp {
         }
     }
 
-    fn apply_and_save_appearance(&mut self, ctx: &egui::Context) {
+    pub(super) fn apply_and_save_appearance(&mut self, ctx: &egui::Context) {
         self.palette = apply_appearance(
             ctx,
             self.settings.theme,
@@ -259,7 +259,7 @@ impl RustPassApp {
         self.settings.save();
     }
 
-    fn render_main_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn render_main_menu(&mut self, ui: &mut egui::Ui) {
         let t = texts(self.settings.language);
         let unlocked = self.active_session().is_some_and(|s| s.db.is_some());
 
@@ -294,7 +294,7 @@ impl RustPassApp {
                 self.cmd_palette.show();
             }
         });
-        ui.menu_button(t.menu_view, |ui| self.render_view_menu(ui, ctx));
+        ui.menu_button(t.menu_view, |ui| self.render_view_menu(ui));
         ui.menu_button(t.menu_help, |ui| {
             if menu_item(ui, true, t.shortcuts_help) {
                 self.show_shortcuts = true;
@@ -305,30 +305,11 @@ impl RustPassApp {
         });
     }
 
-    fn render_view_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn render_view_menu(&mut self, ui: &mut egui::Ui) {
         let t = texts(self.settings.language);
-        let mut restyle = false;
-        ui.menu_button(t.theme_menu, |ui| {
-            for choice in ThemeChoice::ALL {
-                restyle |= ui
-                    .radio_value(&mut self.settings.theme, choice, choice.label())
-                    .clicked();
-            }
-        });
-        ui.menu_button(t.density_menu, |ui| {
-            for d in UiDensity::ALL {
-                restyle |= ui
-                    .radio_value(&mut self.settings.density, d, d.label())
-                    .clicked();
-            }
-        });
-        ui.menu_button(t.font_size_menu, |ui| {
-            for pct in [90u16, 100, 110, 120] {
-                restyle |= ui
-                    .radio_value(&mut self.settings.font_scale_pct, pct, format!("{pct}%"))
-                    .clicked();
-            }
-        });
+        if menu_item(ui, true, t.appearance_menu) {
+            self.trigger_action(PaletteAction::OpenAppearance);
+        }
         ui.menu_button(t.language_menu, |ui| {
             for l in [Language::French, Language::English] {
                 if ui
@@ -339,9 +320,6 @@ impl RustPassApp {
                 }
             }
         });
-        if restyle {
-            self.apply_and_save_appearance(ctx);
-        }
     }
 
     fn render_database_menu(&mut self, ui: &mut egui::Ui, unlocked: bool) {

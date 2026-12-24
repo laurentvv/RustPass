@@ -25,6 +25,7 @@ pub enum PaletteAction {
     ExportCsv,
     ExportXml,
     ExportHtml,
+    OpenAppearance,
     ToggleLanguage,
     ShowShortcuts,
 }
@@ -149,6 +150,12 @@ const ITEMS: &[PaletteItem] = &[
         action: PaletteAction::ExportHtml,
         label_en: "Database: Export Printable HTML Sheet",
         label_fr: "Base : Exporter une fiche HTML imprimable",
+        shortcut: "",
+    },
+    PaletteItem {
+        action: PaletteAction::OpenAppearance,
+        label_en: "View: Appearance (theme, density, text size)",
+        label_fr: "Affichage : Apparence (thème, densité, taille du texte)",
         shortcut: "",
     },
     PaletteItem {

@@ -14,21 +14,6 @@ pub enum UiDensity {
     Comfortable,
 }
 
-impl UiDensity {
-    /// All selectable density presets.
-    pub const ALL: [Self; 3] = [Self::Compact, Self::Standard, Self::Comfortable];
-
-    /// Display label in the View → Density menu.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Compact => "Compact",
-            Self::Standard => "Standard",
-            Self::Comfortable => "Comfortable",
-        }
-    }
-}
-
 const fn default_font_scale_pct() -> u16 {
     100
 }
@@ -71,7 +56,7 @@ impl ThemeChoice {
         Self::ClassicLight,
     ];
 
-    /// Display label in the View → Theme menu.
+    /// Display label under the theme preview.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -113,7 +98,7 @@ pub struct AppSettings {
     /// Interface spacing density.
     #[serde(default)]
     pub density: UiDensity,
-    /// UI font scale percentage (`90`, `100`, or `110`).
+    /// UI font scale percentage (`90` to `120`, in steps of 10).
     #[serde(default = "default_font_scale_pct")]
     pub font_scale_pct: u16,
     /// Selected interface language.
