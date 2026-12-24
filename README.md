@@ -192,7 +192,7 @@ cd RustPass
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 
-# Execute test suite (23 unit and integration tests)
+# Execute the unit and integration tests
 cargo test
 
 # Build optimized release binaries
