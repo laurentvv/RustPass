@@ -192,9 +192,10 @@ fn execute_autotype_windows(
     switch_previous_window: bool,
 ) -> Result<()> {
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        KEYEVENTF_UNICODE, SendInput,
     };
 
     const VK_BACK: u16 = 0x08;
@@ -202,6 +203,10 @@ fn execute_autotype_windows(
     const VK_RETURN: u16 = 0x0D;
     const VK_MENU: u16 = 0x12; // Alt
     const VK_ESCAPE: u16 = 0x1B;
+    const VK_SHIFT: u16 = 0x10;
+    const VK_CONTROL: u16 = 0x11;
+    const VK_LWIN: u16 = 0x5B;
+    const VK_RWIN: u16 = 0x5C;
     const VK_SPACE: u16 = 0x20;
 
     let make_vk = |vk: u16, up: bool| -> INPUT {
@@ -258,6 +263,23 @@ fn execute_autotype_windows(
         Ok(())
     };
 
+    // Keys of the shortcut still held down would turn every typed character into another shortcut.
+    let held = || {
+        [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]
+            .iter()
+            // SAFETY: `GetAsyncKeyState` takes any virtual key code and only reads its state.
+            .any(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while held() {
+        if Instant::now() > deadline {
+            return Err(RustPassError::UnsupportedFeature(
+                "Auto-Type needs Ctrl, Shift, Alt and Windows keys released".to_string(),
+            ));
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+
     if switch_previous_window {
         let alt_tab = [
             make_vk(VK_MENU, false),
@@ -287,7 +309,6 @@ fn execute_autotype_windows(
             }
             AutoTypeAction::ClearField => {
                 // Select everything in the focused control, then delete it.
-                const VK_CONTROL: u16 = 0x11;
                 const VK_A: u16 = 0x41;
                 const VK_DELETE: u16 = 0x2E;
                 send_batch(&[

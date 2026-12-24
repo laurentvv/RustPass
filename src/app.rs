@@ -304,6 +304,8 @@ pub struct RustPassApp {
     focus_search_next: bool,
     status_message: String,
     last_interaction: Instant,
+    /// When Auto-Type last ended, to ignore the keys that started it.
+    last_autotype: Option<Instant>,
     clipboard_guard: Option<PendingClipboardClear>,
     cmd_palette: CommandPaletteState,
     entry_editor: EntryEditorModal,
@@ -363,6 +365,7 @@ impl RustPassApp {
             focus_search_next: false,
             status_message: String::new(),
             last_interaction: Instant::now(),
+            last_autotype: None,
             clipboard_guard: None,
             cmd_palette: CommandPaletteState::default(),
             entry_editor: EntryEditorModal::default(),
@@ -480,6 +483,7 @@ impl RustPassApp {
             focus_search_next: false,
             status_message: String::new(),
             last_interaction: Instant::now(),
+            last_autotype: None,
             clipboard_guard: None,
             cmd_palette: CommandPaletteState::default(),
             entry_editor: EntryEditorModal::default(),
@@ -1139,7 +1143,9 @@ impl RustPassApp {
             return;
         }
 
-        if consume(ctx, ctrl, Key::I) {
+        if let Some(action) = self.clipboard_shortcut(ctx) {
+            self.trigger_action(action);
+        } else if consume(ctx, ctrl, Key::I) {
             self.trigger_action(PaletteAction::AddEntry);
         } else if consume(ctx, ctrl, Key::E) {
             self.trigger_action(PaletteAction::EditEntry);
@@ -1149,15 +1155,49 @@ impl RustPassApp {
             self.trigger_action(PaletteAction::DeleteEntry);
         } else if consume(ctx, ctrl, Key::B) {
             self.trigger_action(PaletteAction::CopyUsername);
-        } else if consume(ctx, ctrl, Key::C) {
-            self.trigger_action(PaletteAction::CopyPassword);
         } else if consume(ctx, ctrl, Key::T) {
             self.trigger_action(PaletteAction::CopyTotp);
         } else if consume(ctx, ctrl, Key::U) {
             self.trigger_action(PaletteAction::OpenUrl);
-        } else if consume(ctx, ctrl, Key::V) {
-            self.trigger_action(PaletteAction::PerformAutoType);
         }
+    }
+
+    /// Entry action asked with `Ctrl+C` or `Ctrl+V`.
+    ///
+    /// The windowing layer turns these keys into copy and paste events, so they never arrive as
+    /// key presses. With an empty clipboard, `Ctrl+V` only shows when the key is released.
+    fn clipboard_shortcut(&self, ctx: &egui::Context) -> Option<PaletteAction> {
+        use egui::Event;
+        // Text selected with the mouse is what the user wants to copy, not the password.
+        let text_selected = ctx
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .has_selection();
+        // Repeats and the release of the keys that started Auto-Type must not start it again.
+        let just_typed = self
+            .last_autotype
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        ctx.input_mut(|i| {
+            let copy = !text_selected && i.events.contains(&Event::Copy);
+            let paste = i.events.iter().any(|event| match event {
+                Event::Paste(_) | Event::PasteImage(_) => !i.modifiers.shift,
+                Event::Key {
+                    key: Key::V,
+                    pressed: false,
+                    modifiers,
+                    ..
+                } => modifiers.command_only(),
+                _ => false,
+            });
+            if copy {
+                i.events.retain(|event| *event != Event::Copy);
+                Some(PaletteAction::CopyPassword)
+            } else if paste && !just_typed {
+                Some(PaletteAction::PerformAutoType)
+            } else {
+                None
+            }
+        })
     }
 
     /// Opens the editor on a new entry of the selected group, prepared from `template`.
@@ -1368,7 +1408,9 @@ impl RustPassApp {
                     .and_then(|(db, id)| db.root.find_entry_by_uuid(id))
                     .map(|e| compile_autotype_sequence(e, None));
                 if let Some(Ok(actions)) = compiled {
-                    match execute_autotype(&actions, true) {
+                    let outcome = execute_autotype(&actions, true);
+                    self.last_autotype = Some(Instant::now());
+                    match outcome {
                         Ok(()) => {
                             self.status_message =
                                 texts(self.settings.language).st_autotype_done.to_string()
@@ -3043,6 +3085,52 @@ mod tests {
         sess.select_entry(Some(ids[1]), false);
         assert!(!sess.reveal_inspector_pw && !sess.show_inspector_qr);
         assert!(sess.toggled_attrs.is_empty());
+    }
+
+    #[test]
+    fn test_gui_copy_and_paste_events_act_on_the_entry() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        // Only asks which action would run: running Auto-Type would type on the test machine.
+        let asked = |app: &RustPassApp, event: egui::Event, modifiers: Modifiers| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::ModifiersChanged(modifiers), event],
+                ..Default::default()
+            };
+            let mut action = None;
+            let mut output = ctx.run_ui(input, |ui| action = app.clipboard_shortcut(ui.ctx()));
+            output.textures_delta.clear();
+            action
+        };
+        let release_v = |modifiers| egui::Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers,
+        };
+        let ctrl = Modifiers::COMMAND;
+        let paste = || egui::Event::Paste("anything".to_string());
+
+        let copied = asked(&app, egui::Event::Copy, ctrl);
+        assert!(matches!(copied, Some(PaletteAction::CopyPassword)));
+        let typed = asked(&app, paste(), ctrl);
+        assert!(matches!(typed, Some(PaletteAction::PerformAutoType)));
+        // Empty clipboard: the press is lost, only the release arrives.
+        let typed = asked(&app, release_v(ctrl), ctrl);
+        assert!(matches!(typed, Some(PaletteAction::PerformAutoType)));
+
+        assert!(asked(&app, release_v(Modifiers::NONE), Modifiers::NONE).is_none());
+        assert!(asked(&app, paste(), Modifiers::SHIFT).is_none());
+        app.last_autotype = Some(Instant::now());
+        assert!(asked(&app, release_v(ctrl), ctrl).is_none());
+        assert!(asked(&app, paste(), ctrl).is_none());
     }
 
     #[test]
