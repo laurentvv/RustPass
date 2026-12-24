@@ -9,9 +9,9 @@
 //! - Validation errors never echo field values (including malformed URLs).
 
 use crate::model::Database;
+use crate::reference::profile::Profile;
 use crate::reference::{
-    CheckReport, CheckResult, CheckStatus, EnvBinding, ParseError, parse_reference, resolve,
-    valid_name,
+    CheckReport, CheckResult, CheckStatus, EnvBinding, resolve_binding, valid_name,
 };
 use std::collections::HashMap;
 
@@ -322,6 +322,7 @@ pub fn check_with_manifest(
     db: &Database,
     manifest: &ProjectManifest,
     bindings: &[EnvBinding],
+    profile: Option<&Profile>,
 ) -> CheckReport {
     let by_name: HashMap<&str, &str> = bindings
         .iter()
@@ -340,26 +341,12 @@ pub fn check_with_manifest(
                         CheckStatus::OptionalUnset
                     }
                 }
-                Some(raw_ref) => match parse_reference(raw_ref) {
-                    Ok(reference) => match resolve(db, &reference) {
-                        Ok("") => {
-                            if spec.required {
-                                CheckStatus::Empty
-                            } else {
-                                CheckStatus::OptionalUnset
-                            }
-                        }
-                        Ok(val) => {
-                            if spec.var_type.validates(val) {
-                                CheckStatus::Ok
-                            } else {
-                                CheckStatus::InvalidValue
-                            }
-                        }
-                        Err(s) => s,
-                    },
-                    Err(ParseError::UnsupportedField) => CheckStatus::UnsupportedField,
-                    Err(_) => CheckStatus::InvalidReference,
+                Some(raw_ref) => match resolve_binding(db, &spec.name, raw_ref, profile) {
+                    Ok("") if spec.required => CheckStatus::Empty,
+                    Ok("") => CheckStatus::OptionalUnset,
+                    Ok(value) if spec.var_type.validates(value) => CheckStatus::Ok,
+                    Ok(_) => CheckStatus::InvalidValue,
+                    Err(status) => status,
                 },
             };
             CheckResult {
@@ -484,7 +471,7 @@ description = "Optional alert webhook"
         )
         .unwrap();
 
-        let report = check_with_manifest(&db, &manifest, &bindings);
+        let report = check_with_manifest(&db, &manifest, &bindings, None);
         assert!(!report.ok);
         assert_eq!(report.results[0].status, CheckStatus::InvalidValue);
         assert_eq!(report.results[1].status, CheckStatus::Ok);
@@ -496,7 +483,7 @@ description = "Optional alert webhook"
         // Fix URL to https:// -> report becomes OK even with OPTIONAL_WEBHOOK unset.
         db.resolve_entry_mut("Monitoring/Grafana").unwrap().url =
             "https://grafana.example".to_string();
-        let report_ok = check_with_manifest(&db, &manifest, &bindings);
+        let report_ok = check_with_manifest(&db, &manifest, &bindings, None);
         assert!(report_ok.ok);
         assert_eq!(report_ok.results[0].status, CheckStatus::Ok);
         assert_eq!(report_ok.results[2].status, CheckStatus::OptionalUnset);

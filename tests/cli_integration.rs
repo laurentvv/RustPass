@@ -747,3 +747,134 @@ description = "Optional webhook"
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `init` then `check --profile`: the user approves each mapping, the project cannot.
+#[test]
+fn init_records_approvals_outside_the_project() {
+    use rustpass::crypto::kdf::MasterCredentials;
+    use rustpass::model::{CustomAttribute, Database, Entry, ProtectedString};
+
+    const SECRET: &str = "Unique-Dummy-Secret-91c2e7";
+    const MASTER: &str = "InitMaster#2026";
+
+    let dir = temp_test_dir("init");
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let vault = dir.join("team.kdbx");
+    let store = dir.join("config").join("profiles.json");
+    let env_file = project.join(".env.rp");
+    let (vault_str, store_str, env_str) = (
+        vault.to_str().unwrap(),
+        store.to_str().unwrap(),
+        env_file.to_str().unwrap(),
+    );
+    let bin = rustpass_cli_bin();
+
+    let mut db = Database::new("Team");
+    let mut grafana = Entry::new("Grafana");
+    grafana.custom_attributes.push(CustomAttribute {
+        key: "API_TOKEN".to_string(),
+        value: ProtectedString::new(SECRET),
+        protected: true,
+    });
+    db.add_entry_at_path("Monitoring/Grafana", grafana)
+        .expect("add grafana");
+    let mut pg = Entry::new("PostgreSQL");
+    pg.password = ProtectedString::new(SECRET);
+    db.add_entry_at_path("Databases/PostgreSQL", pg)
+        .expect("add postgres");
+    let creds = MasterCredentials::new(Some(MASTER.to_string()), None).expect("creds");
+    db.save_atomic(&vault, &creds).expect("save vault");
+    let before = std::fs::read(&vault).expect("read vault");
+    std::fs::write(
+        project.join(".env.example"),
+        format!("GRAFANA_TOKEN={SECRET}\nDB_PASSWORD=\nSMTP_HOST=\n"),
+    )
+    .expect("write example");
+
+    let init = |answers: &str| {
+        let args = [
+            "init",
+            "-q",
+            "-e",
+            env_str,
+            "--profile-store",
+            store_str,
+            vault_str,
+        ];
+        let out = run_bin(&bin, None, &args, format!("{MASTER}\n{answers}").as_bytes());
+        assert!(!out.1.contains(SECRET) && !out.2.contains(SECRET));
+        out
+    };
+    let check = || {
+        let args = [
+            "check",
+            "-q",
+            "-e",
+            env_str,
+            "--profile",
+            "dev",
+            "--profile-store",
+            store_str,
+        ];
+        let out = run_bin(&bin, None, &args, format!("{MASTER}\n").as_bytes());
+        assert!(!out.1.contains(SECRET) && !out.2.contains(SECRET));
+        out
+    };
+
+    // Input that ends early, or a refusal, writes nothing.
+    let (ok, _, stderr) = init("1\n");
+    assert!(!ok && stderr.contains("nothing was written"), "{stderr}");
+    let (ok, stdout, _) = init("1\n\n\nn\n");
+    assert!(ok && stdout.contains("nothing was written"), "{stdout}");
+    assert!(!env_file.exists() && !store.exists());
+
+    // First suggestion, then a search, then a skipped variable, then the approval.
+    let (ok, stdout, stderr) = init("1\npostgres pass\n1\n\ny\n");
+    assert!(ok, "{stdout} {stderr}");
+    assert!(stdout.contains("2 of 3 variables mapped"), "{stdout}");
+    assert_eq!(
+        std::fs::read_to_string(&env_file).expect("env file"),
+        "GRAFANA_TOKEN=rp://Monitoring/Grafana/API_TOKEN\n\
+         DB_PASSWORD=rp://Databases/PostgreSQL/password\n"
+    );
+    let saved = std::fs::read_to_string(&store).expect("profiles");
+    assert!(!saved.contains(SECRET) && !saved.contains(MASTER));
+
+    // The profile remembers the database.
+    let (ok, stdout, stderr) = check();
+    assert!(ok, "{stdout} {stderr}");
+
+    // A pull that redirects a variable is refused until it is approved again.
+    std::fs::write(
+        &env_file,
+        "GRAFANA_TOKEN=rp://Databases/PostgreSQL/password\n\
+         DB_PASSWORD=rp://Databases/PostgreSQL/password\n",
+    )
+    .expect("edit env");
+    let (ok, stdout, _) = check();
+    assert!(!ok);
+    assert!(stdout.contains("GRAFANA_TOKEN  UNAPPROVED"), "{stdout}");
+    assert!(stdout.contains("DB_PASSWORD    OK"), "{stdout}");
+    let (ok, stdout, _) = init("\n\ny\n");
+    assert!(
+        ok && stdout.contains("DB_PASSWORD  already approved"),
+        "{stdout}"
+    );
+    let (ok, stdout, _) = check();
+    assert!(ok, "{stdout}");
+
+    // Another database is not accepted under the same profile.
+    let mut other = Database::new("Other");
+    other.save_atomic(&vault, &creds).expect("replace vault");
+    let (ok, _, stderr) = check();
+    assert!(
+        !ok && stderr.contains("not the database approved"),
+        "{stderr}"
+    );
+    std::fs::write(&vault, &before).expect("restore vault");
+    let (ok, _, _) = check();
+    assert!(ok);
+    assert_eq!(before, std::fs::read(&vault).expect("reread vault"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

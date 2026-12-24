@@ -297,9 +297,38 @@ pub enum CliCommand {
         /// Optional shared TOML manifest (`rustpass.project.toml`) for typed & optional checks.
         #[arg(short = 'm', long = "manifest")]
         manifest: Option<PathBuf>,
+        /// Only accept bindings approved with `init` under this name.
+        #[arg(long = "profile")]
+        profile: Option<String>,
+        /// Alternative location of the local profiles.
+        #[arg(long = "profile-store", requires = "profile")]
+        profile_store: Option<PathBuf>,
         /// Emit a versioned JSON report (names and status codes only).
         #[arg(long = "json")]
         json: bool,
+        /// Path to the `.kdbx` database (default: the one recorded in the profile).
+        #[arg(required_unless_present = "profile")]
+        database: Option<PathBuf>,
+    },
+
+    /// Map the variables of a project to database fields and approve them locally.
+    #[command(name = "init")]
+    Init {
+        #[command(flatten)]
+        open: VaultOpenArgs,
+        /// File listing the variables: dotenv example (names only) or `.toml` manifest
+        /// [default: `.env.example` when it exists].
+        #[arg(long = "from")]
+        from: Option<PathBuf>,
+        /// Env file of `NAME=rp://...` assignments to create or update.
+        #[arg(short = 'e', long = "env-file", default_value = crate::reference::DEFAULT_ENV_FILE)]
+        env_file: PathBuf,
+        /// Name of the local profile that records the approvals.
+        #[arg(long = "profile", default_value = crate::reference::profile::DEFAULT_PROFILE)]
+        profile: String,
+        /// Alternative location of the local profiles.
+        #[arg(long = "profile-store")]
+        profile_store: Option<PathBuf>,
         /// Path to the `.kdbx` database.
         database: PathBuf,
     },

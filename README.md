@@ -78,7 +78,7 @@
 | Binary | Role | Description |
 | :--- | :--- | :--- |
 | **`rustpass.exe`** | Desktop GUI | GPU-accelerated desktop password manager with multi-vault tabs, command palette (`Ctrl+Shift+P`), and live TOTP clock. |
-| **`rustpass-cli.exe`** | Automation CLI | Full-featured 27-subcommand CLI for scripting, headless servers, and terminal workflows. |
+| **`rustpass-cli.exe`** | Automation CLI | Full-featured 29-subcommand CLI for scripting, headless servers, and terminal workflows. |
 | **`rustpass-proxy.exe`** | Browser Proxy | High-throughput `u32 LE` JSON stdio Native Messaging host for browser auto-fill integration. |
 
 ---
@@ -185,7 +185,7 @@ Release binaries will be generated in `target/release/`:
 
 ## CLI Cheatsheet (`rustpass-cli`)
 
-`rustpass-cli` provides 27 subcommands (the 25 `keepassxc-cli` ones plus `otp-import` and `check`) for automated vault operations:
+`rustpass-cli` provides 29 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check` and `docs`) for automated vault operations:
 
 ```powershell
 # 1. Create a new KDBX v4.1 vault with Argon2id and a generated XML v2.0 keyfile
@@ -253,10 +253,41 @@ $ rustpass-cli docs --manifest rustpass.project.toml -o docs/env.md --check
   anything else is a custom field matched by its exact key. A standard alias that collides with
   a custom field gives `AMBIGUOUS_FIELD`. `notes` and `otp` are `UNSUPPORTED_FIELD`.
 - **Statuses**: `OK`, `EMPTY`, `MISSING_ENTRY`, `MISSING_FIELD`, `AMBIGUOUS_ENTRY`,
-  `AMBIGUOUS_FIELD`, `IN_RECYCLE_BIN`, `INVALID_REFERENCE`, `UNSUPPORTED_FIELD`. Exit code is 0
-  only when every variable is `OK`.
+  `AMBIGUOUS_FIELD`, `IN_RECYCLE_BIN`, `INVALID_REFERENCE`, `UNSUPPORTED_FIELD`; with a manifest
+  also `UNBOUND`, `OPTIONAL_UNSET`, `INVALID_VALUE`. Exit code is 0 only when every variable is
+  `OK` or an unset optional.
 - **Desktop**: the inspector's **Reference** menu copies a field's path reference, UUID reference
   or a `NAME=rp://...` line (no secret value, no clipboard auto-clear needed).
+
+#### Map a project once: `init` and local profiles
+
+`rustpass-cli init` reads the variable **names** of `.env.example` (or of a manifest given with
+`--from`), suggests matching fields and writes the `.env.rp` file. It never selects a field by
+itself and writes nothing before you confirm the whole list:
+
+```console
+$ rustpass-cli init --profile dev vault.kdbx
+
+GRAFANA_TOKEN
+  1) rp://Monitoring/Grafana/API_TOKEN
+  2) rp://Monitoring/Grafana/password
+  Number, words to search, rp:// reference, or Enter to skip: 1
+...
+Write .env.rp and approve? [y/N] y
+$ rustpass-cli check --profile dev         # the profile remembers the database
+```
+
+The approvals are stored in your user configuration directory (`RustPass/project-profiles.json`),
+outside the project, and pinned to the database, the entry and the exact reference. With
+`--profile`, `check` therefore also reports:
+
+- `UNAPPROVED`: the variable is new or its reference changed, for example after a `git pull`. Run
+  `init` again; it only asks about what changed.
+- `ENTRY_CHANGED`: another entry now sits at the approved path. It is never used silently.
+
+Rotating a value or moving the entry needs no new approval. Profiles contain references and
+identifiers, never a value or a master password. Keep `.env.rp` out of Git, since references
+reveal entry names. RustPass does not start programs with these values: there is no `run` command.
 
 The check makes no network requests: `OK` means the field exists and is non-empty, not that the
 remote service still accepts it.
@@ -297,7 +328,7 @@ RustPass/
 │   ├── app.rs               # egui/eframe 0.37 desktop application loop
 │   ├── audit.rs             # Security health audit scanner
 │   ├── autotype.rs          # Unicode Auto-Type sequence parser
-│   ├── cli.rs               # 27-subcommand CLI router & argument parsing
+│   ├── cli.rs               # 29-subcommand CLI router & argument parsing
 │   ├── crypto/              # Argon2id, AES, ChaCha20, and XML v2.0 KeyFiles
 │   ├── generator.rs         # CSPRNG & EFF Diceware passphrase generators
 │   ├── io.rs                # CSV & XML import/export engines

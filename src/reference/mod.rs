@@ -17,8 +17,10 @@
 //! [`CheckStatus`] code only.
 
 pub mod manifest;
+pub mod profile;
 
 use crate::model::{Database, Entry, Group};
+use crate::reference::profile::Profile;
 use serde::Serialize;
 use std::fmt;
 use uuid::Uuid;
@@ -263,6 +265,10 @@ pub enum CheckStatus {
     InvalidReference,
     /// The reference selects `notes` or `otp`.
     UnsupportedField,
+    /// The profile does not contain this exact reference for this variable.
+    Unapproved,
+    /// Another entry took the place of the approved one.
+    EntryChanged,
     /// A required manifest variable has no binding in the env file.
     Unbound,
     /// An optional manifest variable is unbound or empty.
@@ -285,6 +291,8 @@ impl CheckStatus {
             Self::InRecycleBin => "IN_RECYCLE_BIN",
             Self::InvalidReference => "INVALID_REFERENCE",
             Self::UnsupportedField => "UNSUPPORTED_FIELD",
+            Self::Unapproved => "UNAPPROVED",
+            Self::EntryChanged => "ENTRY_CHANGED",
             Self::Unbound => "UNBOUND",
             Self::OptionalUnset => "OPTIONAL_UNSET",
             Self::InvalidValue => "INVALID_VALUE",
@@ -361,19 +369,36 @@ pub fn resolve<'a>(db: &'a Database, reference: &Reference) -> Result<&'a str, C
     }
 }
 
+/// Resolves the assignment `name=raw`, restricted to the approvals of `profile` when given.
+/// Callers must treat the value as a secret.
+fn resolve_binding<'a>(
+    db: &'a Database,
+    name: &str,
+    raw: &str,
+    profile: Option<&Profile>,
+) -> Result<&'a str, CheckStatus> {
+    let reference = parse_reference(raw).map_err(|e| match e {
+        ParseError::UnsupportedField => CheckStatus::UnsupportedField,
+        ParseError::NotAReference | ParseError::Malformed => CheckStatus::InvalidReference,
+    })?;
+    match profile {
+        Some(profile) => profile.resolve(db, name, raw, &reference),
+        None => resolve(db, &reference),
+    }
+}
+
+fn presence(resolved: Result<&str, CheckStatus>) -> CheckStatus {
+    match resolved {
+        Ok("") => CheckStatus::Empty,
+        Ok(_) => CheckStatus::Ok,
+        Err(status) => status,
+    }
+}
+
 /// Checks one raw reference string against `db`. Never returns the value.
 #[must_use]
 pub fn check_reference(db: &Database, raw: &str) -> CheckStatus {
-    let reference = match parse_reference(raw) {
-        Ok(r) => r,
-        Err(ParseError::UnsupportedField) => return CheckStatus::UnsupportedField,
-        Err(_) => return CheckStatus::InvalidReference,
-    };
-    match resolve(db, &reference) {
-        Ok("") => CheckStatus::Empty,
-        Ok(_) => CheckStatus::Ok,
-        Err(s) => s,
-    }
+    presence(resolve_binding(db, "", raw, None))
 }
 
 /// One `NAME=value` assignment read from an env file.
@@ -533,14 +558,19 @@ impl CheckReport {
     }
 }
 
-/// Checks every binding against `db` (read-only).
+/// Checks every binding against `db` (read-only), and against the approvals of `profile` when
+/// given.
 #[must_use]
-pub fn check_bindings(db: &Database, bindings: &[EnvBinding]) -> CheckReport {
+pub fn check_bindings(
+    db: &Database,
+    bindings: &[EnvBinding],
+    profile: Option<&Profile>,
+) -> CheckReport {
     let results: Vec<CheckResult> = bindings
         .iter()
         .map(|b| CheckResult {
             name: b.name.clone(),
-            status: check_reference(db, &b.value),
+            status: presence(resolve_binding(db, &b.name, &b.value, profile)),
         })
         .collect();
     CheckReport {
@@ -839,7 +869,7 @@ mod tests {
             "TOKEN=rp://Monitoring/Grafana/API_TOKEN\nLITERAL={SECRET}\n"
         ))
         .unwrap();
-        let report = check_bindings(&db, &bindings);
+        let report = check_bindings(&db, &bindings, None);
         assert!(!report.ok);
         assert_eq!(report.ready_count(), 1);
         let json = serde_json::to_string(&report).unwrap();
