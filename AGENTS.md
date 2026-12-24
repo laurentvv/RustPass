@@ -107,6 +107,8 @@ cargo build --release
 - **[2026-12-24] Screenshots while the display sleeps** — A real `eframe` window is captured white when the monitor is asleep, and synthetic clicks on file buttons open a real system dialog that blocks the process. Render UI states offscreen with `Context::run_ui` on `new_for_test`, always under a timeout, and never through `RustPassApp::new` (it loads the user's recent files).
 - **[2026-12-24] Relay dialogs** — Build dialogs with `widgets::modal_dialog` / `dialog_buttons` / `form_row`; editors holding typed data ignore the dismiss flag so `Escape` cannot discard it. Multi-line secrets (SSH keys) need a multi-line field: a single-line one replaces pasted newlines.
 - **[2026-12-24] Tests and user settings** — `RustPassApp::new_for_test` keeps preferences in memory (`AppSettings::in_memory`). GUI tests used to save over the real `settings.json`; any new test constructor must set the flag too.
+- **[2026-12-24] Try releases on a fresh Windows** — A development machine hides missing runtimes, light-mode colors and dead shortcuts. Before publishing, install the `.msi` in Windows Sandbox (`wsb`, network and clipboard off), start all three programs there and run Auto-Type against a real window.
+- **[2026-12-24] `Ctrl+C` / `Ctrl+V` in egui** — They arrive as `Event::Copy` / `Event::Paste`, never as key presses: `consume_shortcut` cannot see them.
 
 ### References
 - REAP Inventory & Coverage Matrix: `docs/inventory.md`

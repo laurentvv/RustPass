@@ -10,12 +10,17 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of RustPass is already installed." />
     <MediaTemplate EmbedCab="yes" />
     <Icon Id="RustPassIcon" SourceFile="..\assets\icon.ico" />
+    <!-- Icon of an advertised shortcut: its name must end like the target file. -->
+    <Icon Id="RustPassShortcutIcon.exe" SourceFile="..\assets\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="RustPassIcon" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="RustPass">
         <Component Id="MainBinaries" Guid="3F6B9104-6A82-47D1-8B53-7192A4C60E15">
-          <File Id="RustPassGuiExe" Source="..\target\release\rustpass.exe" KeyPath="yes" />
+          <File Id="RustPassGuiExe" Source="..\target\release\rustpass.exe" KeyPath="yes">
+            <!-- Advertised: the shortcut then belongs to the program itself, for every user, with no per-user registry key. -->
+            <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="RustPass" Description="KeePass KDBX password manager" WorkingDirectory="INSTALLFOLDER" Icon="RustPassShortcutIcon.exe" Advertise="yes" />
+          </File>
           <File Id="RustPassCliExe" Source="..\target\release\rustpass-cli.exe" />
           <File Id="RustPassProxyExe" Source="..\target\release\rustpass-proxy.exe" />
           <ProgId Id="RustPass.kdbx" Description="KeePass KDBX Password Database" Icon="RustPassGuiExe">
@@ -26,6 +31,8 @@
         </Component>
       </Directory>
     </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder" />
 
     <Feature Id="ProductFeature" Title="RustPass Suite (GUI, CLI, Browser Proxy)" Level="1">
       <ComponentRef Id="MainBinaries" />
