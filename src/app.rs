@@ -1098,8 +1098,8 @@ impl RustPassApp {
         let Some(ref db) = sess.db else {
             return;
         };
-        let group = match sess.sidebar_filter {
-            SidebarFilter::Group(id) => id,
+        let group = match &sess.sidebar_filter {
+            SidebarFilter::Group(id) => *id,
             _ => db.root.uuid,
         };
         self.entry_editor.open_new(
