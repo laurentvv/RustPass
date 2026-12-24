@@ -2899,6 +2899,57 @@ mod tests {
     }
 
     #[test]
+    fn test_gui_entry_editor_leaves_by_its_close_button_only() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
+        app.entry_editor
+            .open_new(Uuid::nil(), "", &AppSettings::default().password_generator);
+        let frame = |app: &mut RustPassApp, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.render_frame(ui));
+            output.textures_delta.clear();
+            let nodes = output.platform_output.accesskit_update.unwrap().nodes;
+            nodes.into_iter().find_map(|(_, node)| {
+                let bounds = node.bounds().filter(|_| node.label() == Some("Esc"))?;
+                let (x, y) = (bounds.x0 + bounds.x1, bounds.y0 + bounds.y1);
+                Some(egui::pos2(x as f32 / 2.0, y as f32 / 2.0))
+            })
+        };
+        frame(&mut app, Vec::new());
+        frame(
+            &mut app,
+            vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(app.entry_editor.open, "Escape must not discard the draft");
+        // The dialog moves while its size settles: read the button position afterwards.
+        for _ in 0..4 {
+            frame(&mut app, Vec::new());
+        }
+        let pos = frame(&mut app, Vec::new()).expect("close button");
+        frame(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(&mut app, vec![click]);
+        }
+        assert!(!app.entry_editor.open, "the close button leaves the editor");
+    }
+
+    #[test]
     fn test_gui_template_picker_creates_a_plain_entry() {
         let ctx = egui::Context::default();
         let mut app = RustPassApp::new_for_test(
@@ -2964,6 +3015,12 @@ mod tests {
             .map(|a| a.key.as_str())
             .collect();
         assert_eq!(keys, ["RAID password"]);
+
+        // The stored name does not depend on the interface language, only its label does.
+        app.entry_editor
+            .apply_template(&TEMPLATES[1], Language::French);
+        let attrs = &app.entry_editor.draft.custom_attributes;
+        assert!(attrs.iter().any(|a| a.key == "RAID password"));
     }
 
     #[test]

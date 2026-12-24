@@ -67,7 +67,7 @@
 | **Entry Templates** |
 |:---:|
 | <img src="assets/screenshots/relay_templates.png" alt="New entry dialog with ten templates and a preview of the included fields" width="92%" /> |
-| *Ten built-in starting points. Fields are stored as ordinary KeePass attributes and empty ones are not saved.* |
+| *Ten built-in starting points. Fields are stored as ordinary KeePass attributes; extra fields left empty are not saved.* |
 
 <br/>
 
