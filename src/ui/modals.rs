@@ -771,11 +771,7 @@ pub fn build_qr_texture(
             }
         }
     }
-    let img = ColorImage {
-        size: [dim, dim],
-        source_size: egui::vec2(dim as f32, dim as f32),
-        pixels,
-    };
+    let img = ColorImage::new([dim, dim], pixels);
     Ok(ctx.load_texture(name, img, TextureOptions::NEAREST))
 }
 

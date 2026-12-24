@@ -10,7 +10,7 @@ All Rust code and assets in `RustPass` (`d:\git\RustPass`) are **100% clean-room
 
 | Upstream Executable | Size | Arch & Framework | Observed Role (PE Resources & Usage) | `RustPass` Binary & Status |
 |---|---|---|---|---|
-| `KeePassXC.exe` | 5.91 MB (6,195,288 B) | x64 PE (`Qt6Widgets`) | Main desktop GUI password vault manager (4,093 imports across 56 DLLs, 18 PE resources incl. `IDI_ICON1` & `IDI_KDBX`, `VS_VERSION_INFO` 2.8.0.0) | ✅ `rustpass.exe` (`egui`/`eframe` 0.37 native desktop app) |
+| `KeePassXC.exe` | 5.91 MB (6,195,288 B) | x64 PE (`Qt6Widgets`) | Main desktop GUI password vault manager (4,093 imports across 56 DLLs, 18 PE resources incl. `IDI_ICON1` & `IDI_KDBX`, `VS_VERSION_INFO` 2.8.0.0) | ✅ `rustpass.exe` (`egui`/`eframe` 0.38 native desktop app) |
 | `keepassxc-cli.exe` | 2.63 MB (2,755,672 B) | x64 PE (`Qt6Core`, UTF-8 manifest) | Full-featured command-line interface (832 imports across 18 DLLs, 25 subcommands) | ✅ `rustpass-cli.exe` (`clap` CLI with drop-in subcommand & flag compatibility) |
 | `keepassxc-proxy.exe` | 40.1 KB (41,048 B) | x64 PE (`Qt6Network`) | Browser extension Native Messaging stdio-to-Named-Pipe bridge (`NativeMessagingProxy` -> `org.keepassxc.KeePassXC.BrowserServer`) | ✅ `rustpass-proxy.exe` (Native Messaging `u32 LE` JSON stdio bridge & standalone protocol handler) |
 | `vc_redist.x64.exe` | 17.86 MB | x86 bootstrapper | Microsoft Visual C++ Runtime installer | n/a (Pure Rust static CRT / zero Qt/Botan runtime DLLs; WiX MSI definition in `installer/rustpass.wxs`) |
@@ -25,7 +25,7 @@ All Rust code and assets in `RustPass` (`d:\git\RustPass`) are **100% clean-room
 | `z.dll` + `minizip.dll` | 158 KB | GZip / Zlib compression for KDBX inner payload and KDBX 3.1 `<Binary Compressed="True">` | ✅ `flate2` 1.1 |
 | `qrencode.dll` | 57 KB | ISO/IEC 18004 QR Code matrix encoder (`BitStream_*`, `QRcode_encodeString`) for `otpauth://` TOTP provisioning | ✅ Native clean-room QR matrix renderer (`src/totp/qr.rs`) |
 | `readline.dll` | 179 KB | Interactive line editing for `keepassxc-cli open` shell | ✅ Interactive REPL loop in `rustpass-cli open` + `rpassword` 7.5 hidden prompts |
-| `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Widgets.dll`, `Qt6Svg*.dll`, `Qt6Concurrent.dll` | 26.8 MB | UI widgets, XML DOM, settings, translations (`.qm`), SVG icons, clipboard | ✅ `egui` / `eframe` 0.37, `roxmltree` 0.21, `arboard` 3.7, `rfd` 0.17, `serde_json`, `src/i18n.rs` (EN/FR) |
+| `Qt6Core.dll`, `Qt6Gui.dll`, `Qt6Widgets.dll`, `Qt6Svg*.dll`, `Qt6Concurrent.dll` | 26.8 MB | UI widgets, XML DOM, settings, translations (`.qm`), SVG icons, clipboard | ✅ `egui` / `eframe` 0.38, `roxmltree` 0.21, `arboard` 3.7, `rfd` 0.18, `serde_json`, `src/i18n.rs` (EN/FR) |
 | `Qt6Network.dll`, `tls\qschannelbackend.dll` | 1.7 MB | Local IPC socket for Browser Integration | ✅ Standard library I/O + Windows Named Pipe / JSON Native Messaging (`src/proxy/`) |
 | `opengl32sw.dll`, `dxcompiler.dll`, `dxil.dll`, `d3dcompiler_47.dll` | 39.2 MB | Software OpenGL / DirectX shader fallback for Qt6 RHI | ✅ Native `eframe` `Glow` renderer (single compact `.exe`, zero companion DLLs) |
 | `WinSCard.dll`, `HID.DLL`, `SETUPAPI.dll` (OS imports) | OS | PC/SC & USB HID YubiKey HMAC-SHA1 challenge-response | ❌ Absent (Hardware YubiKey USB HID challenge-response out of clean-room v0.1 scope; explicit error returned if `-y/--yubikey` is passed) |
@@ -98,6 +98,6 @@ All Rust code and assets in `RustPass` (`d:\git\RustPass`) are **100% clean-room
 - **Core Cryptography & Storage (`KDBX 4.0 / 4.1` & `KDBX 3.1`)**: ✅ Complete bidirectional binary interoperability with KeePassXC 2.8.0 (Argon2id, Argon2d, AES-KDF; ChaCha20, AES-256-CBC; HMAC-SHA-256 block stream; Salsa20/ChaCha20 inner protected stream; GZip; `.keyx` v2.0 & v1.0 key files; attachments; history; merge).
 - **2FA / Password Generation / Security Audit**: ✅ RFC 6238 TOTP (SHA-1/256/512 + Steam + QR), CSPRNG & Diceware generators, entropy estimator, Vault Health Check + HIBP offline check.
 - **CLI (`rustpass-cli`)**: ✅ All 25 `keepassxc-cli` commands implemented with matching flags.
-- **Desktop GUI (`rustpass`)**: ✅ Full 3-pane vault manager (`egui`/`eframe` 0.37), multi-vault tabs, timed clipboard auto-clear, Auto-Type, Command Palette, 6 themes + Follow Windows Theme, bilingual EN/FR, entry templates.
+- **Desktop GUI (`rustpass`)**: ✅ Full 3-pane vault manager (`egui`/`eframe` 0.38), multi-vault tabs, timed clipboard auto-clear, Auto-Type, Command Palette, 6 themes + Follow Windows Theme, bilingual EN/FR, entry templates.
 - **Browser Proxy (`rustpass-proxy`)**: 🟡 Native Messaging binary framing & JSON protocol core implemented; full browser extension pairing UX partial.
 - **Hardware YubiKey / SSH Agent / Passkeys / KeeShare**: ❌ Out of scope for clean-room v0.1 (explicitly reported).

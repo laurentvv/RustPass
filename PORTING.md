@@ -24,7 +24,7 @@
 | Password / Passphrase | `PasswordGenerator` + `Diceware` | `src/generator/{mod,wordlist}.rs` (rejection-sampled OS CSPRNG) |
 | Search & Health Reports | `SearchParser` + `PasswordHealth` | `src/search/mod.rs` & `src/health/mod.rs` (incl. offline HIBP SHA-1 scan) |
 | Auto-Type | `AutoTypeWindows` (`user32.dll`) | `src/autotype/mod.rs` (`windows-sys` Unicode `SendInput`) |
-| Desktop UI | `Qt6Widgets.dll` (~45 MB runtime) | `src/app.rs` + `src/ui/*` (`egui`/`eframe` 0.37 single self-contained `.exe`) |
+| Desktop UI | `Qt6Widgets.dll` (~45 MB runtime) | `src/app.rs` + `src/ui/*` (`egui`/`eframe` 0.38 single self-contained `.exe`) |
 | CLI & Browser Host | `keepassxc-cli.exe`, `keepassxc-proxy.exe` | `src/bin/rustpass-cli.rs`, `src/bin/rustpass-proxy.rs` |
 
 ---
