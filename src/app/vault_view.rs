@@ -524,10 +524,6 @@ impl RustPassApp {
         let Some(db) = sess.db.take() else {
             return;
         };
-        let search_ctx = SearchContext::from_database(&db);
-        let rows = visible_rows(sess, &db, &search_ctx);
-        let selection_moved = sync_selection(sess, &rows, reveal_default);
-
         ui.add_space(16.0);
         let in_trash = !db.meta.recycle_bin_uuid.is_nil()
             && sess.sidebar_filter == SidebarFilter::Group(db.meta.recycle_bin_uuid);
@@ -571,6 +567,11 @@ impl RustPassApp {
             });
         });
         ui.add_space(8.0);
+
+        // After the filter menu, so that its changes choose the selection of this very frame.
+        let search_ctx = SearchContext::from_database(&db);
+        let rows = visible_rows(sess, &db, &search_ctx);
+        let selection_moved = sync_selection(sess, &rows, reveal_default);
 
         if rows.is_empty() {
             ui.add_space(24.0);
@@ -1846,6 +1847,53 @@ mod tests {
         let sess = app.active_session().unwrap();
         assert_eq!(sess.selected_entry, Some(one));
         assert!(!sess.dirty, "browsing must not mark the vault dirty");
+    }
+
+    #[test]
+    fn search_keeps_the_inspector_on_a_visible_entry() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        let sess = app.active_session_mut().unwrap();
+        let db = sess.db.as_ref().unwrap();
+        let one = db.resolve_entry("Ops/One").unwrap().uuid;
+        let two = db.resolve_entry("Lab/Two").unwrap().uuid;
+        sess.select_entry(Some(two), false);
+        sess.show_inspector_qr = true;
+        let mut show = |query: &str, filter: SidebarFilter| {
+            let sess = app.active_session_mut().unwrap();
+            sess.search_query = query.to_string();
+            sess.sidebar_filter = filter;
+            render(&ctx, &mut app);
+            let sess = app.active_session().unwrap();
+            assert!(!sess.show_inspector_qr && !sess.dirty);
+            sess.selected_entry
+        };
+        assert_eq!(show("title:One", SidebarFilter::AllEntries), Some(one));
+        assert_eq!(show("zzznomatchxyz", SidebarFilter::AllEntries), None);
+        assert_eq!(show("title:Two", SidebarFilter::AllEntries), Some(two));
+        assert_eq!(show("", SidebarFilter::Tag("rack".into())), Some(two));
+        assert_eq!(show("", SidebarFilter::Tag("Rack".into())), Some(one));
+    }
+
+    #[test]
+    fn deleting_during_a_search_does_not_select_the_next_match() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        app.active_session_mut().unwrap().search_query = "tag:rack".to_string();
+        render(&ctx, &mut app);
+        let listed = titles(app.active_session().unwrap()).len();
+        assert!(listed > 1);
+        for _ in 0..3 {
+            app.trigger_action(PaletteAction::DeleteEntry);
+            render(&ctx, &mut app);
+        }
+        let sess = app.active_session().unwrap();
+        assert_eq!(sess.selected_entry, None);
+        assert_eq!(
+            titles(sess).len(),
+            listed - 1,
+            "one deletion for one choice"
+        );
     }
 
     #[test]

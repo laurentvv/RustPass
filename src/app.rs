@@ -3279,7 +3279,8 @@ mod tests {
         assert_eq!(app.welcome_pw, "one");
     }
 
-    /// Renders one frame like the real window and returns the center of every named button.
+    /// Renders one frame like the real window and returns the center of every named button and
+    /// check box.
     fn frame_with_labels(
         ctx: &egui::Context,
         app: &mut RustPassApp,
@@ -3298,10 +3299,11 @@ mod tests {
             app.render_frame(ui);
         });
         output.textures_delta.clear();
+        use egui::accesskit::Role;
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;
         let buttons = nodes
             .into_iter()
-            .filter(|(_, node)| node.role() == egui::accesskit::Role::Button);
+            .filter(|(_, node)| matches!(node.role(), Role::Button | Role::CheckBox));
         let named = buttons.filter_map(|(_, node)| {
             let (bounds, label) = (node.bounds()?, node.label()?.to_string());
             let (x, y) = (bounds.x0 + bounds.x1, bounds.y0 + bounds.y1);
@@ -3361,6 +3363,25 @@ mod tests {
         let mut app = RustPassApp::new_for_test(ctx, args);
         app.settings.language = Language::English;
         app
+    }
+
+    #[test]
+    fn test_gui_filter_menu_updates_the_selection_in_the_same_frame() {
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        let sess = app.active_session_mut().unwrap();
+        let entries = sess.db.as_ref().unwrap().all_entries(false);
+        let host = entries.iter().find(|(_, e)| e.title == "ESXi-Node-01");
+        sess.selected_entry = Some(host.unwrap().1.uuid);
+        let t = texts(Language::English);
+        click_label(&ctx, &mut app, t.list_sort_filter);
+        // Ends with the very frame that handles the click: a shortcut may come right after it.
+        click_label(&ctx, &mut app, t.totp_entries);
+        let sess = app.active_session().unwrap();
+        assert_eq!(sess.sidebar_filter, SidebarFilter::TotpOnly);
+        let db = sess.db.as_ref().unwrap();
+        let selected = db.root.find_entry_by_uuid(sess.selected_entry.unwrap());
+        assert!(selected.unwrap().otp.is_some(), "the hidden host is gone");
     }
 
     #[test]
