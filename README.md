@@ -180,6 +180,13 @@
 - **Rust:** Rust 1.85+ (Edition 2024).
 - **Cargo:** Bundled with Rust toolchain.
 - **Platform:** Windows 10/11, Linux (X11/Wayland), macOS 12+.
+- **Linux packages:** building needs only a C toolchain (`build-essential` on Ubuntu). The desktop app loads its display libraries when it starts: under X11 it stops with `libxkbcommon-x11.so could not be loaded` if that one is missing. On Ubuntu:
+
+  ```bash
+  sudo apt install libxkbcommon0 libxkbcommon-x11-0 libegl1 libgl1
+  ```
+
+  File dialogs use the desktop portal (`xdg-desktop-portal`). Auto-Type is Windows only.
 
 ### Build from Source
 
@@ -203,6 +210,8 @@ Release binaries will be generated in `target/release/`:
 - `rustpass.exe`
 - `rustpass-cli.exe`
 - `rustpass-proxy.exe`
+
+On Linux and macOS the names have no `.exe`.
 
 ---
 

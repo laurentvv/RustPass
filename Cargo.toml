@@ -56,6 +56,10 @@ urlencoding = "2.1.3"
 uuid = { version = "1.28.0", features = ["v4", "serde"] }
 zeroize = { version = "1.9.1", features = ["derive"] }
 
+# The window library refuses to compile on these systems without at least one display backend.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["wayland", "x11"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.101.0"
 windows-sys = { version = "0.101.0", features = [
