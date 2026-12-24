@@ -27,8 +27,16 @@
       </Directory>
     </StandardDirectory>
 
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuEntry" Guid="7C1E5D52-0B7A-4C0E-9C55-6E0B1F3A9D41">
+        <Shortcut Id="StartMenuShortcut" Name="RustPass" Description="KeePass KDBX password manager" Target="[INSTALLFOLDER]rustpass.exe" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\RustPass" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
     <Feature Id="ProductFeature" Title="RustPass Suite (GUI, CLI, Browser Proxy)" Level="1">
       <ComponentRef Id="MainBinaries" />
+      <ComponentRef Id="StartMenuEntry" />
     </Feature>
   </Package>
 </Wix>
