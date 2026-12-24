@@ -501,6 +501,34 @@ pub fn modal_dialog<R>(
     palette: &VaultPalette,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
+    let (result, closed, dismissed) = dialog(ctx, id, title, width, palette, add);
+    (result, closed || dismissed)
+}
+
+/// [`modal_dialog`] for a form: only its close button leaves it, so `Escape` or a click outside
+/// cannot throw away what was typed.
+pub fn form_dialog<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    palette: &VaultPalette,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    let (result, closed, _) = dialog(ctx, id, title, width, palette, add);
+    (result, closed)
+}
+
+/// Returns the content result, whether the close button was clicked, and whether `Escape` or a
+/// click outside asked to leave.
+fn dialog<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    palette: &VaultPalette,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool, bool) {
     let frame = egui::Frame::popup(&ctx.global_style())
         .fill(palette.bg_sidebar)
         .corner_radius(14.0)
@@ -523,7 +551,7 @@ pub fn modal_dialog<R>(
         });
     let dismissed = modal.should_close();
     let (result, closed) = modal.inner;
-    (result, closed || dismissed)
+    (result, closed, dismissed)
 }
 
 /// Right-aligned `[cancel] [confirm]`; returns which one was clicked.
