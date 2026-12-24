@@ -1,0 +1,531 @@
+//! Unified application header (brand, search, primary actions), main menu and status line.
+
+use super::{BackgroundVaultOp, PendingClose, RustPassApp, SidebarFilter};
+use crate::i18n::{Language, fill, texts};
+use crate::io::{ExportFormat, import_csv_into, import_keepass_xml};
+use crate::model::Database;
+use crate::settings::{ThemeChoice, UiDensity};
+use crate::ui::palette::PaletteAction;
+use crate::ui::themes::{apply_appearance, mix};
+use crate::ui::vectors::{Icon, paint_icon, paint_logo};
+use crate::ui::widgets::{accent_button, icon_button, paint_gradient, semibold_text};
+use eframe::egui::{
+    self, Align, FontId, Key, Layout, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2,
+};
+use std::time::Instant;
+
+const HEADER_HEIGHT: f32 = 58.0;
+
+impl RustPassApp {
+    /// Header plus, when several vaults are open, the vault tab strip.
+    pub(super) fn render_top_bars(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
+        let palette = self.palette;
+        egui::Panel::top("rustpass_header")
+            .exact_size(HEADER_HEIGHT)
+            .frame(egui::Frame::NONE)
+            .show_separator_line(false)
+            .show(root_ui, |ui| {
+                let rect = ui.max_rect();
+                paint_gradient(ui.painter(), rect, palette.bg_sidebar, palette.bg_canvas);
+                ui.painter().hline(
+                    rect.x_range(),
+                    rect.bottom() - 0.5,
+                    Stroke::new(1.0, mix(palette.bg_canvas, palette.border, 0.45)),
+                );
+                self.render_header(ui, ctx, rect.shrink2(vec2(16.0, 0.0)));
+            });
+
+        if self.sessions.len() > 1 {
+            egui::Panel::top("rustpass_vault_tabs")
+                .frame(
+                    egui::Frame::NONE
+                        .fill(palette.bg_canvas)
+                        .inner_margin(egui::Margin::symmetric(16, 5)),
+                )
+                .show(root_ui, |ui| self.render_vault_tabs(ui));
+        }
+    }
+
+    fn render_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect) {
+        let t = texts(self.settings.language);
+        let palette = self.palette;
+        let unlocked = self.active_session().is_some_and(|s| s.db.is_some());
+
+        // Left cluster: menu, brand, sidebar toggle.
+        let mut left = ui.new_child(
+            UiBuilder::new()
+                .id_salt("left")
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        left.spacing_mut().item_spacing.x = 8.0;
+        let menu = icon_button(&mut left, Icon::Menu, &palette, t.main_menu);
+        egui::Popup::menu(&menu).show(|ui| {
+            ui.set_min_width(190.0);
+            self.render_main_menu(ui, ctx);
+        });
+        let (logo, _) = left.allocate_exact_size(vec2(24.0, 30.0), Sense::hover());
+        paint_logo(left.painter(), logo, palette.accent, palette.bg_sidebar);
+        left.label(semibold_text("RustPass", 21.0).color(palette.text_primary));
+        if unlocked && let Some(sess) = self.active_session_mut() {
+            let tip = if sess.sidebar_collapsed {
+                t.tb_show_tree
+            } else {
+                t.tb_hide_tree
+            };
+            if icon_button(&mut left, Icon::Sidebar, &palette, tip).clicked() {
+                sess.sidebar_collapsed = !sess.sidebar_collapsed;
+            }
+        }
+        let left_end = left.min_rect().right();
+
+        // Right cluster, laid out from the window edge.
+        let mut right = ui.new_child(
+            UiBuilder::new()
+                .id_salt("right")
+                .max_rect(rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        right.spacing_mut().item_spacing.x = 4.0;
+        if unlocked && icon_button(&mut right, Icon::Lock, &palette, t.lock_vault).clicked() {
+            self.lock_active_vault();
+        }
+        let (theme_icon, theme_tip, next_theme) = if palette.dark {
+            (Icon::Sun, t.switch_to_light, ThemeChoice::WorkspaceLight)
+        } else {
+            (Icon::Moon, t.switch_to_dark, ThemeChoice::RelayDark)
+        };
+        if icon_button(&mut right, theme_icon, &palette, theme_tip).clicked() {
+            self.settings.theme = next_theme;
+            self.apply_and_save_appearance(ctx);
+        }
+        if unlocked {
+            if accent_button(&mut right, Some(Icon::Plus), t.tb_add_entry, &palette)
+                .on_hover_text(t.add_entry)
+                .clicked()
+            {
+                self.trigger_action(PaletteAction::AddEntry);
+            }
+            if self.active_session().is_some_and(|s| s.dirty)
+                && accent_button(&mut right, Some(Icon::Save), t.tb_save, &palette)
+                    .on_hover_text(t.save_database)
+                    .clicked()
+            {
+                self.save_active_vault(false);
+            }
+        }
+        let right_start = right.min_rect().left();
+
+        if self.active_session().is_some_and(|s| s.db.is_some()) {
+            // Centered in the window when there is room, otherwise in the remaining gap.
+            let gap = Rect::from_x_y_ranges(
+                (left_end + 20.0)..=(right_start - 20.0).max(left_end + 20.0),
+                rect.y_range(),
+            );
+            let width = gap.width().min(600.0);
+            let center_x = rect
+                .center()
+                .x
+                .min(gap.right() - width * 0.5)
+                .max(gap.left() + width * 0.5);
+            let field = Rect::from_center_size(pos2(center_x, rect.center().y), vec2(width, 38.0));
+            self.render_search_field(ui, field);
+        }
+    }
+
+    fn render_search_field(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let t = texts(self.settings.language);
+        let palette = self.palette;
+        let focus_requested = std::mem::take(&mut self.focus_search_next);
+        let Some(sess) = self.active_session_mut() else {
+            return;
+        };
+        let scope = match (sess.sidebar_filter, sess.db.as_ref()) {
+            (SidebarFilter::Group(gid), Some(db)) => {
+                db.root.find_group_by_uuid(gid).map(|g| g.name.clone())
+            }
+            (SidebarFilter::NotesOnly, _) => Some(t.notes_entries.to_string()),
+            _ => None,
+        };
+        let hint = scope.map_or_else(
+            || t.search_placeholder.to_string(),
+            |name| fill(t.search_in_scope, &[&name]),
+        );
+
+        let id = ui.make_persistent_id("vault_search");
+        let focused = ui.memory(|m| m.has_focus(id));
+        let stroke = if focused {
+            Stroke::new(1.5, palette.accent)
+        } else {
+            Stroke::new(1.0, mix(palette.bg_canvas, palette.border, 0.7))
+        };
+        ui.painter().rect(
+            rect,
+            10.0,
+            mix(palette.bg_canvas, palette.text_primary, 0.06),
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        let icon_rect =
+            Rect::from_center_size(pos2(rect.left() + 21.0, rect.center().y), vec2(17.0, 17.0));
+        paint_icon(ui.painter(), icon_rect, Icon::Search, palette.text_muted);
+
+        let mut field = ui.new_child(
+            UiBuilder::new()
+                .id_salt("search")
+                .max_rect(Rect::from_min_max(
+                    pos2(rect.left() + 40.0, rect.top()),
+                    pos2(rect.right() - 6.0, rect.bottom()),
+                ))
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        let mut clear = false;
+        if sess.search_query.is_empty() {
+            let hint = field.painter().layout_no_wrap(
+                "Ctrl+F".to_string(),
+                FontId::proportional(11.0),
+                palette.text_muted,
+            );
+            let (badge, _) =
+                field.allocate_exact_size(hint.size() + vec2(12.0, 6.0), Sense::hover());
+            field.painter().rect_filled(
+                badge,
+                5.0,
+                mix(palette.bg_canvas, palette.text_primary, 0.10),
+            );
+            let at = badge.center() - hint.size() * 0.5;
+            field.painter().galley(at, hint, palette.text_muted);
+        } else if icon_button(&mut field, Icon::Close, &palette, t.search_clear).clicked() {
+            clear = true;
+        }
+        let response = field.add(
+            egui::TextEdit::singleline(&mut sess.search_query)
+                .id(id)
+                .frame(egui::Frame::NONE)
+                .desired_width(f32::INFINITY)
+                .align(egui::Align2::LEFT_CENTER)
+                .hint_text(RichText::new(hint).color(palette.text_muted)),
+        );
+        if focus_requested {
+            response.request_focus();
+        }
+        if response.lost_focus() && field.input(|i| i.key_pressed(Key::Escape)) {
+            clear = true;
+        }
+        if clear {
+            sess.search_query.clear();
+        }
+        response.on_hover_text(t.search_help);
+    }
+
+    fn render_vault_tabs(&mut self, ui: &mut egui::Ui) {
+        let t = texts(self.settings.language);
+        let palette = self.palette;
+        let mut close = None;
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for i in 0..self.sessions.len() {
+                    let title = self.sessions[i].tab_title();
+                    let label = semibold_text(title, 13.0).color(palette.text_primary);
+                    if ui
+                        .add(egui::Button::selectable(i == self.active_tab, label))
+                        .clicked()
+                    {
+                        self.active_tab = i;
+                    }
+                    if icon_button(ui, Icon::Close, &palette, t.close_vault).clicked() {
+                        close = Some(i);
+                    }
+                }
+                if icon_button(ui, Icon::Plus, &palette, t.open_database).clicked() {
+                    self.prompt_open_file_dialog();
+                }
+            });
+        });
+        if let Some(i) = close {
+            self.request_close(PendingClose::Tab(i));
+        }
+    }
+
+    fn apply_and_save_appearance(&mut self, ctx: &egui::Context) {
+        self.palette = apply_appearance(
+            ctx,
+            self.settings.theme,
+            self.settings.density,
+            self.settings.font_scale_pct,
+        );
+        self.settings.save();
+    }
+
+    fn render_main_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let t = texts(self.settings.language);
+        let unlocked = self.active_session().is_some_and(|s| s.db.is_some());
+
+        ui.menu_button(t.menu_database, |ui| {
+            self.render_database_menu(ui, unlocked)
+        });
+        ui.menu_button(t.menu_entries, |ui| {
+            for (label, action) in [
+                (t.add_entry, PaletteAction::AddEntry),
+                (t.edit_entry, PaletteAction::EditEntry),
+                (t.clone_entry, PaletteAction::CloneEntry),
+                (t.delete_entry, PaletteAction::DeleteEntry),
+                (t.copy_username, PaletteAction::CopyUsername),
+                (t.copy_password, PaletteAction::CopyPassword),
+                (t.copy_totp, PaletteAction::CopyTotp),
+                (t.open_url, PaletteAction::OpenUrl),
+                (t.perform_autotype, PaletteAction::PerformAutoType),
+            ] {
+                if menu_item(ui, unlocked, label) {
+                    self.trigger_action(action);
+                }
+            }
+        });
+        ui.menu_button(t.menu_tools, |ui| {
+            if menu_item(ui, true, t.password_generator) {
+                self.generator_modal.open = true;
+            }
+            if menu_item(ui, unlocked, t.security_audit) {
+                self.trigger_action(PaletteAction::OpenSecurityAudit);
+            }
+            if menu_item(ui, true, t.command_palette) {
+                self.cmd_palette.show();
+            }
+        });
+        ui.menu_button(t.menu_view, |ui| self.render_view_menu(ui, ctx));
+        ui.menu_button(t.menu_help, |ui| {
+            if menu_item(ui, true, t.shortcuts_help) {
+                self.show_shortcuts = true;
+            }
+            if menu_item(ui, true, t.about) {
+                self.show_about = true;
+            }
+        });
+    }
+
+    fn render_view_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let t = texts(self.settings.language);
+        let mut restyle = false;
+        ui.menu_button(t.theme_menu, |ui| {
+            for choice in ThemeChoice::ALL {
+                restyle |= ui
+                    .radio_value(&mut self.settings.theme, choice, choice.label())
+                    .clicked();
+            }
+        });
+        ui.menu_button(t.density_menu, |ui| {
+            for d in UiDensity::ALL {
+                restyle |= ui
+                    .radio_value(&mut self.settings.density, d, d.label())
+                    .clicked();
+            }
+        });
+        ui.menu_button(t.font_size_menu, |ui| {
+            for pct in [90u16, 100, 110, 120] {
+                restyle |= ui
+                    .radio_value(&mut self.settings.font_scale_pct, pct, format!("{pct}%"))
+                    .clicked();
+            }
+        });
+        ui.menu_button(t.language_menu, |ui| {
+            for l in [Language::French, Language::English] {
+                if ui
+                    .radio_value(&mut self.settings.language, l, l.label())
+                    .clicked()
+                {
+                    self.settings.save();
+                }
+            }
+        });
+        if restyle {
+            self.apply_and_save_appearance(ctx);
+        }
+    }
+
+    fn render_database_menu(&mut self, ui: &mut egui::Ui, unlocked: bool) {
+        let t = texts(self.settings.language);
+        if menu_item(ui, true, t.new_database) {
+            self.request_close(PendingClose::NewVault);
+        }
+        if menu_item(ui, true, t.open_database) {
+            self.prompt_open_file_dialog();
+        }
+        if menu_item(ui, unlocked, t.save_database) {
+            self.save_active_vault(false);
+        }
+        if menu_item(ui, unlocked, t.save_as) {
+            self.save_active_vault(true);
+        }
+        ui.separator();
+        if menu_item(ui, unlocked, t.db_settings) {
+            self.trigger_action(PaletteAction::OpenDbSettings);
+        }
+        if menu_item(ui, unlocked, t.merge_kdbx) {
+            self.merge_from_dialog();
+        }
+        ui.separator();
+        if menu_item(ui, unlocked, t.import_csv) {
+            self.import_csv_dialog();
+        }
+        if menu_item(ui, unlocked, t.import_xml) {
+            self.import_xml_dialog();
+        }
+        for (label, format, ext) in [
+            (t.export_csv, ExportFormat::Csv, "csv"),
+            (t.export_xml, ExportFormat::Xml, "xml"),
+            (t.export_html, ExportFormat::Html, "html"),
+        ] {
+            if menu_item(ui, unlocked, label) {
+                self.pending_export = Some((format, ext));
+            }
+        }
+        ui.separator();
+        if menu_item(ui, unlocked, t.lock_vault) {
+            self.lock_active_vault();
+        }
+        if menu_item(ui, !self.sessions.is_empty(), t.close_vault) {
+            self.request_close(PendingClose::Tab(self.active_tab));
+        }
+        if menu_item(ui, true, t.quit) {
+            self.request_close(PendingClose::Quit);
+        }
+    }
+
+    fn merge_from_dialog(&mut self) {
+        let Some(src_path) = rfd::FileDialog::new()
+            .add_filter("KeePass Vault", &["kdbx"])
+            .pick_file()
+        else {
+            return;
+        };
+        if self.bg_op.is_some() {
+            self.status_message = "Another vault operation is already running".to_string();
+            return;
+        }
+        let Some(creds) = self
+            .active_session()
+            .filter(|s| s.db.is_some())
+            .map(|s| s.credentials.clone())
+        else {
+            self.status_message = "Merge cancelled: no unlocked vault".to_string();
+            return;
+        };
+        let src = src_path.clone();
+        let handle =
+            std::thread::spawn(move || Database::open(&src, &creds).map_err(|e| e.to_string()));
+        self.bg_op = Some(BackgroundVaultOp::MergeFrom { src_path, handle });
+        self.status_message = texts(self.settings.language).busy_merging.to_string();
+    }
+
+    fn import_csv_dialog(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .pick_file()
+        else {
+            return;
+        };
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) => {
+                self.status_message = format!("CSV import failed reading {}: {e}", path.display());
+                return;
+            }
+        };
+        self.status_message = match self.active_session_mut() {
+            Some(sess) if sess.db.is_some() => {
+                let db = sess.db.as_mut().expect("checked by the guard");
+                match import_csv_into(db, &raw) {
+                    Ok(n) => {
+                        sess.dirty = true;
+                        format!("Imported {n} CSV entries")
+                    }
+                    Err(e) => format!("CSV import failed: {e}"),
+                }
+            }
+            _ => "CSV import failed: no unlocked vault".to_string(),
+        };
+    }
+
+    fn import_xml_dialog(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("XML", &["xml"])
+            .pick_file()
+        else {
+            return;
+        };
+        let parsed = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| import_keepass_xml(&raw).map_err(|e| e.to_string()));
+        self.status_message = match (parsed, self.active_session_mut()) {
+            (Ok(src), Some(sess)) if sess.db.is_some() => {
+                let db = sess.db.as_mut().expect("checked by the guard");
+                let report = db.merge_from(&src, false);
+                sess.dirty = true;
+                format!("Imported {} XML entries", report.entries_added.len())
+            }
+            (Ok(_), _) => "XML import failed: no unlocked vault".to_string(),
+            (Err(e), _) => format!("XML import failed: {e}"),
+        };
+    }
+
+    /// Slim status line: last action, clipboard countdown, vault format.
+    pub(super) fn render_status_bar(&self, root_ui: &mut egui::Ui) {
+        let t = texts(self.settings.language);
+        let palette = self.palette;
+        let muted = |s: String| RichText::new(s).size(12.0).color(palette.text_muted);
+        egui::Panel::bottom("rustpass_statusbar")
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette.bg_canvas)
+                    .inner_margin(egui::Margin::symmetric(16, 5)),
+            )
+            .show(root_ui, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(db) = self.active_session().and_then(|s| s.db.as_ref()) {
+                        ui.label(muted(format!(
+                            "{} · {} · {}",
+                            db.version.label(),
+                            db.cipher.name(),
+                            db.kdf.summary()
+                        )));
+                    }
+                    if let Some(ref guard) = self.clipboard_guard {
+                        let remaining = guard
+                            .deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_secs_f32();
+                        let total = self.settings.clipboard_clear_seconds.max(1) as f32;
+                        ui.add_space(8.0);
+                        ui.label(
+                            muted(format!(
+                                "{} {:.0} s",
+                                t.clipboard_clearing_in,
+                                remaining.ceil()
+                            ))
+                            .color(palette.warning),
+                        );
+                        crate::ui::widgets::countdown_ring(
+                            ui,
+                            remaining / total,
+                            palette.warning,
+                            &palette,
+                        );
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(egui::Label::new(muted(self.status_message.clone())).truncate());
+                    });
+                });
+            });
+    }
+}
+
+/// Menu entry that closes the menu when activated.
+fn menu_item(ui: &mut egui::Ui, enabled: bool, label: &str) -> bool {
+    let clicked = ui.add_enabled(enabled, egui::Button::new(label)).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}

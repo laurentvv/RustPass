@@ -51,7 +51,7 @@
 <div align="center">
 
 ### Main Vault Workspace (3-Pane Layout)
-*Real-time group hierarchy, structured search grammar, entry details, live TOTP countdown, and scannable QR code preview.*
+*Group tree, two-line entry list and a full entry detail pane with credentials, live codes and Markdown notes.*
 
 <img src="assets/screenshots/main_interface.png" alt="RustPass Main Vault Interface" width="92%" />
 
@@ -249,9 +249,12 @@ RustPass/
 ├── assets/                  # Application icons, manifest, and screenshots
 │   ├── banner.png           # Hero header illustration
 │   ├── icon.ico             # Multi-resolution procedural icon (16-256px)
+│   ├── fonts/               # Bundled Inter subset (interface typeface)
+│   ├── licenses/            # Licenses of bundled third-party assets
 │   └── screenshots/         # Verified GUI interface captures
 ├── src/
 │   ├── app.rs               # egui/eframe 0.37 desktop application loop
+│   ├── app/                 # Header and vault views (sidebar, entry list, entry detail)
 │   ├── audit.rs             # Security health audit scanner
 │   ├── autotype.rs          # Unicode Auto-Type sequence parser
 │   ├── cli.rs               # 25-subcommand CLI router & argument parsing
@@ -272,3 +275,8 @@ RustPass/
 ## License
 
 This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
+
+Bundled interface assets keep their own licenses: the [Inter](https://rsms.me/inter/) typeface
+([SIL OFL 1.1](assets/licenses/Inter-OFL.txt)) and icon outlines from [Lucide](https://lucide.dev/)
+([ISC](assets/licenses/Lucide-LICENSE.txt)). The Relay interface design was contributed by
+[@tdslot](https://github.com/tdslot) in [issue 3](https://github.com/laurentvv/RustPass/issues/3).

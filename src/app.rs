@@ -1,25 +1,26 @@
 //! Main `RustPassApp` desktop application state and 3-pane `egui`/`eframe` layout.
 
+mod header;
+mod vault_view;
+
 use crate::autotype::{compile_autotype_sequence, execute_autotype};
 use crate::cli::GuiCliArgs;
 use crate::crypto::kdf::MasterCredentials;
 use crate::crypto::keyfile::write_new_keyfile;
-use crate::generator::{StrengthLevel, estimate_password};
 use crate::health::analyze_database;
 use crate::i18n::{Language, texts};
-use crate::io::{ExportFormat, export_database, import_csv_into, import_keepass_xml};
+use crate::io::{ExportFormat, export_database};
 use crate::model::{Attachment, Database, Entry, Group, ProtectedString};
-use crate::search::{SearchContext, SearchQuery};
-use crate::settings::{AppSettings, ThemeChoice, UiDensity};
+use crate::settings::{AppSettings, ThemeChoice};
 use crate::totp::TotpConfig;
 use crate::ui::fonts::configure_fonts;
 use crate::ui::modals::{
     DbSettingsModal, EntryEditorModal, GeneratorModal, SavedEntryPayload, SecurityAuditModal,
-    build_qr_texture, show_about_window, show_shortcuts_window,
+    show_about_window, show_shortcuts_window,
 };
 use crate::ui::palette::{CommandPaletteState, PaletteAction};
-use crate::ui::themes::{VaultPalette, apply_appearance, strength_color};
-use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, TextureHandle};
+use crate::ui::themes::{VaultPalette, apply_appearance};
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, TextureHandle};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -98,6 +99,8 @@ pub struct VaultSession {
     pub sort_col: SortColumn,
     pub sort_asc: bool,
     pub reveal_inspector_pw: bool,
+    /// Protected attributes whose visibility differs from the default masking preference.
+    pub toggled_attrs: HashSet<String>,
     pub show_inspector_qr: bool,
     /// When `true`, renders entry `Notes` as safe read-only Markdown in the inspector.
     pub notes_markdown_preview: bool,
@@ -105,6 +108,8 @@ pub struct VaultSession {
     pub new_group_prompt: Option<String>,
     /// `true` while the database is owned by a background save thread (db taken out).
     pub saving: bool,
+    /// Lock as soon as the running background save succeeds.
+    lock_after_save: bool,
 }
 
 impl VaultSession {
@@ -127,11 +132,13 @@ impl VaultSession {
             sort_col: SortColumn::Title,
             sort_asc: true,
             reveal_inspector_pw: false,
+            toggled_attrs: HashSet::new(),
             show_inspector_qr: false,
             notes_markdown_preview: true,
             inspector_qr_cache: None,
             new_group_prompt: None,
             saving: false,
+            lock_after_save: false,
         }
     }
 
@@ -162,8 +169,22 @@ impl VaultSession {
         // (the path alone is kept so unlock stays convenient).
         self.credentials.keyfile_key = None;
         self.reveal_inspector_pw = false;
+        self.toggled_attrs.clear();
+        self.show_inspector_qr = false;
         self.inspector_qr_cache = None;
         self.unlock_pw_buf.zeroize();
+    }
+
+    /// Selects an entry and re-masks everything that was revealed for the previous one.
+    fn select_entry(&mut self, id: Option<Uuid>, reveal_by_default: bool) {
+        if self.selected_entry == id {
+            return;
+        }
+        self.selected_entry = id;
+        self.reveal_inspector_pw = reveal_by_default;
+        self.toggled_attrs.clear();
+        self.show_inspector_qr = false;
+        self.inspector_qr_cache = None;
     }
 }
 
@@ -277,6 +298,7 @@ pub struct RustPassApp {
     close_viewport_requested: bool,
     follow_system_last_poll: Instant,
     group_rename_buf: String,
+    pending_group_rename: Option<uuid::Uuid>,
     pending_group_delete: Option<uuid::Uuid>,
     pending_empty_trash: bool,
     bg_op: Option<BackgroundVaultOp>,
@@ -333,6 +355,7 @@ impl RustPassApp {
             close_viewport_requested: false,
             follow_system_last_poll: Instant::now(),
             group_rename_buf: String::new(),
+            pending_group_rename: None,
             pending_group_delete: None,
             pending_empty_trash: false,
             bg_op: None,
@@ -374,9 +397,6 @@ impl RustPassApp {
 
         if cli_args.showcase {
             app.open_showcase_demo_vault();
-            if let Some(sess) = app.sessions.first_mut() {
-                sess.show_inspector_qr = true;
-            }
         }
 
         if let Some(ref m) = cli_args.open_modal {
@@ -445,6 +465,7 @@ impl RustPassApp {
             close_viewport_requested: false,
             follow_system_last_poll: Instant::now(),
             group_rename_buf: String::new(),
+            pending_group_rename: None,
             pending_group_delete: None,
             pending_empty_trash: false,
             bg_op: None,
@@ -466,9 +487,6 @@ impl RustPassApp {
 
         if cli_args.showcase {
             app.open_showcase_demo_vault();
-            if let Some(sess) = app.sessions.first_mut() {
-                sess.show_inspector_qr = true;
-            }
         }
         if let Some(ref m) = cli_args.open_modal {
             match m.to_lowercase().as_str() {
@@ -598,10 +616,14 @@ impl RustPassApp {
                     });
                     sess.saving = false;
                     sess.db = Some(db);
+                    let lock_now = std::mem::take(&mut sess.lock_after_save) && res.is_ok();
                     match res {
                         Ok(()) => {
                             sess.path = Some(dest.clone());
                             sess.dirty = false;
+                            if lock_now {
+                                sess.lock();
+                            }
                             self.settings.record_recent(dest.clone());
                             self.status_message = format!("Saved vault to {}", dest.display());
                         }
@@ -719,6 +741,32 @@ impl RustPassApp {
                         format!("{kept_unsaved} vault(s) with unsaved changes kept unlocked");
                 }
             }
+        }
+    }
+
+    /// Locks the active vault without ever dropping edits: unsaved changes are written first, and
+    /// a vault that has no file yet stays open.
+    fn lock_active_vault(&mut self) {
+        let t = texts(self.settings.language);
+        let Some(sess) = self.sessions.get_mut(self.active_tab) else {
+            return;
+        };
+        if sess.db.is_none() {
+            return;
+        }
+        if sess.path.is_none() {
+            self.status_message = t.lock_needs_file.to_string();
+        } else if sess.dirty {
+            sess.lock_after_save = true;
+            self.save_active_vault(false);
+            if let Some(sess) = self.sessions.get_mut(self.active_tab)
+                && !sess.saving
+            {
+                sess.lock_after_save = false;
+            }
+        } else {
+            sess.lock();
+            self.status_message = t.locked_title.to_string();
         }
     }
 
@@ -966,29 +1014,7 @@ impl RustPassApp {
             return;
         }
         if consume(ctx, ctrl, Key::L) {
-            // Lock any session (unsaved ones are saved first when they have a path;
-            // a failed save keeps the vault open instead of losing the edits).
-            if let Some(sess) = self.active_session_mut()
-                && sess.db.is_some()
-            {
-                if sess.dirty
-                    && let Some(path) = sess.path.clone()
-                {
-                    let saved = sess
-                        .db
-                        .as_mut()
-                        .is_some_and(|db| db.save_atomic(&path, &sess.credentials).is_ok());
-                    if saved {
-                        sess.dirty = false;
-                    } else {
-                        self.status_message =
-                            "Save before lock failed; vault stays unlocked".to_string();
-                        return;
-                    }
-                }
-                sess.lock();
-                self.status_message = "Vault locked".to_string();
-            }
+            self.lock_active_vault();
             return;
         }
         if consume(ctx, ctrl, Key::W) {
@@ -1000,8 +1026,16 @@ impl RustPassApp {
             return;
         }
 
-        // Entry-level shortcuts when no text box currently holds keyboard focus
-        if ctx.egui_wants_keyboard_input() {
+        // Entry-level shortcuts only when no text box or dialog owns the keyboard: Delete must
+        // never reach the entry behind a confirmation.
+        if ctx.egui_wants_keyboard_input()
+            || self.group_dialog_open()
+            || self.generator_modal.open
+            || self.audit_modal.open
+            || self.db_settings_modal.open
+            || self.pending_close.is_some()
+            || self.pending_export.is_some()
+        {
             return;
         }
 
@@ -1041,6 +1075,7 @@ impl RustPassApp {
                     db: None,
                     dirty: false,
                     saving: false,
+                    lock_after_save: false,
                     unlock_pw_buf: String::new(),
                     unlock_error: None,
                     sidebar_filter: SidebarFilter::AllEntries,
@@ -1051,6 +1086,7 @@ impl RustPassApp {
                     sort_col: SortColumn::Title,
                     sort_asc: true,
                     reveal_inspector_pw: false,
+                    toggled_attrs: HashSet::new(),
                     show_inspector_qr: false,
                     notes_markdown_preview: true,
                     inspector_qr_cache: None,
@@ -1075,13 +1111,7 @@ impl RustPassApp {
             }
             PaletteAction::OpenDatabase => self.prompt_open_file_dialog(),
             PaletteAction::SaveDatabase => self.save_active_vault(false),
-            PaletteAction::LockVault => {
-                if let Some(sess) = self.active_session_mut()
-                    && sess.path.is_some()
-                {
-                    sess.lock();
-                }
-            }
+            PaletteAction::LockVault => self.lock_active_vault(),
             PaletteAction::AddEntry => {
                 if let Some(sess) = self.sessions.get(self.active_tab)
                     && let Some(ref db) = sess.db
@@ -1282,23 +1312,24 @@ impl RustPassApp {
         let mut db = Database::new("RustPass Showcase Vault");
         db.meta.database_description =
             "Interactive clean-room KDBX 4.0 demonstration vault".to_string();
-        db.meta.default_username = "laurent@acme-sec.io".to_string();
+        db.meta.default_username = "demo@acme-sec.io".to_string();
 
         let mut e1 = Entry::new("GitHub Enterprise");
-        e1.username = "laurent-sec".to_string();
+        e1.username = "octo-sec".to_string();
         e1.password = "K9#vM2$pL8@qR5!xZ4&nW7".into();
         e1.url = "https://github.com/login".to_string();
         e1.notes = "Primary engineering org account · Hardware SSH keys enrolled.".to_string();
         e1.tags = vec!["dev".to_string(), "critical".to_string(), "2fa".to_string()];
         e1.otp = Some(
-            "otpauth://totp/GitHub:laurent-sec?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&period=30&digits=6&algorithm=SHA1"
+            "otpauth://totp/GitHub:octo-sec?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&period=30&digits=6&algorithm=SHA1"
                 .into(),
         );
         e1.set_custom_attribute("Recovery Token", "ghr-9942-ABCD-EF01", true);
         e1.attachments.push(Attachment {
             name: "ssh_ed25519.pub".to_string(),
-            data: b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRustPassCleanRoomDemoKey laurent@workstation\n"
-                .to_vec(),
+            data:
+                b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRustPassCleanRoomDemoKey demo@workstation\n"
+                    .to_vec(),
             protected: false,
         });
         let _ = db.add_entry_at_path("Engineering/GitHub Enterprise", e1);
@@ -1342,6 +1373,31 @@ impl RustPassApp {
         e5.notes = "Intentionally weak HTTP entry to showcase Security Health Audit.".to_string();
         let _ = db.add_entry_at_path("Lab/Legacy Lab Switch (Audit Sample)", e5);
 
+        for (name, model, node) in [
+            ("ESXi-Node-01", "Dell PowerEdge R760", 1),
+            ("ESXi-Node-02", "Dell PowerEdge R760", 2),
+            ("PVE-Node-01", "HPE ProLiant DL380", 3),
+        ] {
+            let mut server = Entry::new(name);
+            server.icon_id = 3;
+            server.username = "root".to_string();
+            server.password = format!("Demo-iDRAC-{node}!pV7#mQ2xT9").into();
+            server.url = format!("https://idrac0{node}.example.org");
+            server.tags = vec!["server".to_string(), "critical".to_string()];
+            server.set_custom_attribute("Model", model, false);
+            server.set_custom_attribute("Rack", format!("Rack 12 / U{}", 20 + node * 2), false);
+            server.set_custom_attribute(
+                "RAID passphrase",
+                format!("demo-raid-{node}-Kestrel-Basalt"),
+                true,
+            );
+            if node == 1 {
+                server.notes = SHOWCASE_RUNBOOK.to_string();
+            }
+            let path = format!("Infrastructure/Datacenter/Physical Servers/{name}");
+            let _ = db.add_entry_at_path(&path, server);
+        }
+
         let creds = MasterCredentials::with_password("demo-master-password");
         let sess = VaultSession::from_unlocked(None, creds, db);
         self.sessions.push(sess);
@@ -1351,6 +1407,28 @@ impl RustPassApp {
                 .to_string();
     }
 }
+
+/// Markdown sample shown on the first showcase server.
+const SHOWCASE_RUNBOOK: &str = "\
+**Maintenance window** · Sunday 02:00–03:00 CET
+
+- [x] Verify the latest backup
+- [ ] Move active workloads before reboot
+
+> Management traffic uses `VLAN 120`.
+
+## Service checks
+
+| Service | Owner | Status |
+|---|---|---|
+| Storage | Platform | Ready |
+| Monitoring | Operations | Pending |
+
+```
+kubectl get nodes
+kubectl get pods -A
+```
+";
 
 impl RustPassApp {
     /// Renders the complete application layout (top bars, status bar, active view, and open modals).
@@ -1431,7 +1509,8 @@ impl RustPassApp {
             && let Some(sess) = self.active_session_mut()
         {
             sess.sidebar_filter = SidebarFilter::AllEntries;
-            sess.selected_entry = Some(jump_id);
+            sess.search_query.clear();
+            sess.select_entry(Some(jump_id), false);
         }
 
         if self.db_settings_modal.open {
@@ -1514,496 +1593,6 @@ fn apply_saved_entry(
 }
 
 impl RustPassApp {
-    fn render_top_bars(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
-        let lang = self.settings.language;
-        let t = texts(lang);
-        let has_unlocked = self.active_session().is_some_and(|s| s.db.is_some());
-
-        egui::Panel::top("rustpass_menubar").show(root_ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button(t.menu_database, |ui| {
-                    if ui.button(t.new_database).clicked() {
-                        ui.close();
-                        self.request_close(PendingClose::NewVault);
-                    }
-                    if ui.button(t.open_database).clicked() {
-                        ui.close();
-                        self.prompt_open_file_dialog();
-                    }
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.save_database))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.save_active_vault(false);
-                    }
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.save_as))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.save_active_vault(true);
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.db_settings))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.trigger_action(PaletteAction::OpenDbSettings);
-                    }
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.merge_kdbx))
-                        .clicked()
-                    {
-                        ui.close();
-                        let picked = rfd::FileDialog::new()
-                            .add_filter("KeePass Vault", &["kdbx"])
-                            .pick_file();
-                        if self.bg_op.is_some() {
-                            self.status_message =
-                                "Another vault operation is already running".to_string();
-                        } else if let Some(src_path) = picked.as_ref()
-                            && let Some(sess) = self.active_session_mut()
-                            && sess.db.is_some()
-                        {
-                            let creds = sess.credentials.clone();
-                            let src = src_path.clone();
-                            let t = texts(self.settings.language);
-                            let handle = std::thread::spawn(move || {
-                                Database::open(&src, &creds).map_err(|e| e.to_string())
-                            });
-                            self.bg_op = Some(BackgroundVaultOp::MergeFrom {
-                                src_path: src_path.clone(),
-                                handle,
-                            });
-                            self.status_message = t.busy_merging.to_string();
-                        } else if picked.is_some() {
-                            self.status_message = "Merge cancelled: no unlocked vault".to_string();
-                        }
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.import_csv))
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(p) = rfd::FileDialog::new()
-                            .add_filter("CSV", &["csv"])
-                            .pick_file()
-                        {
-                            match std::fs::read_to_string(&p) {
-                                Ok(raw) => {
-                                    if let Some(sess) = self.active_session_mut()
-                                        && let Some(ref mut db) = sess.db
-                                    {
-                                        match import_csv_into(db, &raw) {
-                                            Ok(n) => {
-                                                sess.dirty = true;
-                                                self.status_message =
-                                                    format!("Imported {n} CSV entries");
-                                            }
-                                            Err(e) => {
-                                                self.status_message =
-                                                    format!("CSV import failed: {e}")
-                                            }
-                                        }
-                                    } else {
-                                        self.status_message =
-                                            "CSV import failed: no unlocked vault".to_string();
-                                    }
-                                }
-                                Err(e) => {
-                                    self.status_message =
-                                        format!("CSV import failed reading {}: {e}", p.display())
-                                }
-                            }
-                        }
-                    }
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.import_xml))
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Some(p) = rfd::FileDialog::new()
-                            .add_filter("XML", &["xml"])
-                            .pick_file()
-                        {
-                            match std::fs::read_to_string(&p)
-                                .map_err(|e| e.to_string())
-                                .and_then(|raw| import_keepass_xml(&raw).map_err(|e| e.to_string()))
-                            {
-                                Ok(src_db) => {
-                                    if let Some(sess) = self.active_session_mut()
-                                        && let Some(ref mut db) = sess.db
-                                    {
-                                        let rep = db.merge_from(&src_db, false);
-                                        sess.dirty = true;
-                                        self.status_message = format!(
-                                            "Imported {} XML entries",
-                                            rep.entries_added.len()
-                                        );
-                                    } else {
-                                        self.status_message =
-                                            "XML import failed: no unlocked vault".to_string();
-                                    }
-                                }
-                                Err(e) => self.status_message = format!("XML import failed: {e}"),
-                            }
-                        }
-                    }
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.export_csv))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.pending_export = Some((ExportFormat::Csv, "csv"));
-                    }
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.export_xml))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.pending_export = Some((ExportFormat::Xml, "xml"));
-                    }
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.export_html))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.pending_export = Some((ExportFormat::Html, "html"));
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.lock_vault))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.trigger_action(PaletteAction::LockVault);
-                    }
-                    if ui
-                        .add_enabled(!self.sessions.is_empty(), egui::Button::new(t.close_vault))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.request_close(PendingClose::Tab(self.active_tab));
-                    }
-                    if ui.button(t.quit).clicked() {
-                        ui.close();
-                        self.request_close(PendingClose::Quit);
-                    }
-                });
-
-                ui.menu_button(t.menu_entries, |ui| {
-                    for (lbl, act) in [
-                        (t.add_entry, PaletteAction::AddEntry),
-                        (t.edit_entry, PaletteAction::EditEntry),
-                        (t.clone_entry, PaletteAction::CloneEntry),
-                        (t.delete_entry, PaletteAction::DeleteEntry),
-                        (t.copy_username, PaletteAction::CopyUsername),
-                        (t.copy_password, PaletteAction::CopyPassword),
-                        (t.copy_totp, PaletteAction::CopyTotp),
-                        (t.open_url, PaletteAction::OpenUrl),
-                        (t.perform_autotype, PaletteAction::PerformAutoType),
-                    ] {
-                        if ui
-                            .add_enabled(has_unlocked, egui::Button::new(lbl))
-                            .clicked()
-                        {
-                            ui.close();
-                            self.trigger_action(act);
-                        }
-                    }
-                });
-
-                ui.menu_button(t.menu_tools, |ui| {
-                    if ui.button(t.password_generator).clicked() {
-                        ui.close();
-                        self.generator_modal.open = true;
-                    }
-                    if ui
-                        .add_enabled(has_unlocked, egui::Button::new(t.security_audit))
-                        .clicked()
-                    {
-                        ui.close();
-                        self.trigger_action(PaletteAction::OpenSecurityAudit);
-                    }
-                    if ui.button(t.command_palette).clicked() {
-                        ui.close();
-                        self.cmd_palette.show();
-                    }
-                });
-
-                ui.menu_button(t.menu_view, |ui| {
-                    ui.menu_button(t.theme_menu, |ui| {
-                        for choice in ThemeChoice::ALL {
-                            if ui
-                                .radio_value(&mut self.settings.theme, choice, choice.label())
-                                .clicked()
-                            {
-                                self.palette = apply_appearance(
-                                    ctx,
-                                    choice,
-                                    self.settings.density,
-                                    self.settings.font_scale_pct,
-                                );
-                                self.settings.save();
-                                ui.close();
-                            }
-                        }
-                    });
-                    ui.menu_button(t.density_menu, |ui| {
-                        for d in UiDensity::ALL {
-                            if ui
-                                .radio_value(&mut self.settings.density, d, d.label())
-                                .clicked()
-                            {
-                                self.palette = apply_appearance(
-                                    ctx,
-                                    self.settings.theme,
-                                    d,
-                                    self.settings.font_scale_pct,
-                                );
-                                self.settings.save();
-                                ui.close();
-                            }
-                        }
-                    });
-                    ui.menu_button(t.font_size_menu, |ui| {
-                        for (pct, lbl) in [(90u16, "90%"), (100u16, "100%"), (110u16, "110%")] {
-                            if ui
-                                .radio_value(&mut self.settings.font_scale_pct, pct, lbl)
-                                .clicked()
-                            {
-                                self.palette = apply_appearance(
-                                    ctx,
-                                    self.settings.theme,
-                                    self.settings.density,
-                                    pct,
-                                );
-                                self.settings.save();
-                                ui.close();
-                            }
-                        }
-                    });
-                    ui.menu_button(t.language_menu, |ui| {
-                        for l in [Language::French, Language::English] {
-                            if ui
-                                .radio_value(&mut self.settings.language, l, l.label())
-                                .clicked()
-                            {
-                                self.settings.save();
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-
-                ui.menu_button(t.menu_help, |ui| {
-                    if ui.button(t.shortcuts_help).clicked() {
-                        ui.close();
-                        self.show_shortcuts = true;
-                    }
-                    if ui.button(t.about).clicked() {
-                        ui.close();
-                        self.show_about = true;
-                    }
-                });
-            });
-        });
-
-        if !self.sessions.is_empty() {
-            egui::Panel::top("rustpass_tabs_and_toolbar").show(root_ui, |ui| {
-                // Multi-vault tab strip
-                ui.horizontal(|ui| {
-                    let mut close_idx = None;
-                    for i in 0..self.sessions.len() {
-                        let title = self.sessions[i].tab_title();
-                        let selected = i == self.active_tab;
-                        if ui
-                            .selectable_label(selected, RichText::new(title).strong())
-                            .clicked()
-                        {
-                            self.active_tab = i;
-                        }
-                        if ui.small_button("×").clicked() {
-                            close_idx = Some(i);
-                        }
-                        ui.separator();
-                    }
-                    if let Some(idx) = close_idx {
-                        self.request_close(PendingClose::Tab(idx));
-                    }
-                    if ui.small_button(t.tb_open).clicked() {
-                        self.prompt_open_file_dialog();
-                    }
-                });
-
-                if self
-                    .sessions
-                    .get(self.active_tab)
-                    .is_some_and(|s| s.db.is_some())
-                {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if let Some(sess) = self.sessions.get_mut(self.active_tab) {
-                            let label = if sess.sidebar_collapsed {
-                                format!("» {}", t.tb_show_tree)
-                            } else {
-                                format!("« {}", t.tb_hide_tree)
-                            };
-                            if ui.button(label).clicked() {
-                                sess.sidebar_collapsed = !sess.sidebar_collapsed;
-                            }
-                        }
-                        ui.separator();
-                        if ui
-                            .button(
-                                RichText::new(t.tb_add_entry)
-                                    .color(self.palette.accent)
-                                    .strong(),
-                            )
-                            .on_hover_text(t.add_entry)
-                            .clicked()
-                        {
-                            self.trigger_action(PaletteAction::AddEntry);
-                        }
-                        if ui.button(t.btn_edit).on_hover_text(t.edit_entry).clicked() {
-                            self.trigger_action(PaletteAction::EditEntry);
-                        }
-                        if ui
-                            .button(t.tb_save)
-                            .on_hover_text(t.save_database)
-                            .clicked()
-                        {
-                            self.save_active_vault(false);
-                        }
-                        ui.separator();
-                        if ui
-                            .button(t.tb_copy_user)
-                            .on_hover_text(t.copy_username)
-                            .clicked()
-                        {
-                            self.trigger_action(PaletteAction::CopyUsername);
-                        }
-                        if ui
-                            .button(t.tb_copy_pass)
-                            .on_hover_text(t.copy_password)
-                            .clicked()
-                        {
-                            self.trigger_action(PaletteAction::CopyPassword);
-                        }
-                        if ui
-                            .button(t.tb_copy_2fa)
-                            .on_hover_text(t.copy_totp)
-                            .clicked()
-                        {
-                            self.trigger_action(PaletteAction::CopyTotp);
-                        }
-                        if ui
-                            .button(t.tb_autotype)
-                            .on_hover_text(t.perform_autotype)
-                            .clicked()
-                        {
-                            self.trigger_action(PaletteAction::PerformAutoType);
-                        }
-                        ui.separator();
-                        if ui.button(t.tb_generator).clicked() {
-                            self.generator_modal.open = true;
-                        }
-                        if ui.button(t.tb_health).clicked() {
-                            self.trigger_action(PaletteAction::OpenSecurityAudit);
-                        }
-                        if self.active_session().is_some_and(|s| s.path.is_some())
-                            && ui.button(t.tb_lock).clicked()
-                        {
-                            self.trigger_action(PaletteAction::LockVault);
-                        }
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if let Some(sess) = self.sessions.get_mut(self.active_tab) {
-                                if !sess.search_query.is_empty() && ui.small_button("×").clicked()
-                                {
-                                    sess.search_query.clear();
-                                }
-                                let hint = match (sess.sidebar_filter, sess.db.as_ref()) {
-                                    (SidebarFilter::Group(gid), Some(db)) => db
-                                        .root
-                                        .find_group_by_uuid(gid)
-                                        .map(|g| crate::i18n::fill(t.search_in_scope, &[&g.name]))
-                                        .unwrap_or_else(|| t.search_placeholder.to_string()),
-                                    _ => t.search_placeholder.to_string(),
-                                };
-                                let search_resp = ui.add(
-                                    egui::TextEdit::singleline(&mut sess.search_query)
-                                        .desired_width(270.0)
-                                        .hint_text(hint),
-                                );
-                                if search_resp.has_focus()
-                                    && ui.input(|i| i.key_pressed(Key::Escape))
-                                {
-                                    sess.search_query.clear();
-                                    search_resp.surrender_focus();
-                                }
-                                if self.focus_search_next {
-                                    search_resp.request_focus();
-                                    self.focus_search_next = false;
-                                }
-                            }
-                        });
-                    });
-                }
-            });
-        }
-    }
-
-    fn render_status_bar(&self, root_ui: &mut egui::Ui) {
-        let t = texts(self.settings.language);
-        egui::Panel::bottom("rustpass_statusbar").show(root_ui, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(sess) = self.active_session()
-                    && let Some(ref db) = sess.db
-                {
-                    ui.colored_label(
-                        self.palette.accent,
-                        RichText::new(format!(
-                            "{} · {} · {}",
-                            db.version.label(),
-                            db.cipher.name(),
-                            db.kdf.summary()
-                        ))
-                        .size(11.5)
-                        .strong(),
-                    );
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!("{} entries", db.all_entries(false).len()))
-                            .size(11.5),
-                    );
-                    ui.separator();
-                }
-
-                ui.label(RichText::new(&self.status_message).size(11.5).weak());
-
-                if let Some(ref guard) = self.clipboard_guard {
-                    let rem = guard
-                        .deadline
-                        .saturating_duration_since(Instant::now())
-                        .as_secs_f32();
-                    let total = self.settings.clipboard_clear_seconds.max(1) as f32;
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::ProgressBar::new((rem / total).clamp(0.0, 1.0))
-                                .desired_width(130.0)
-                                .fill(self.palette.warning)
-                                .text(format!("{} {:.0}s", t.clipboard_clearing_in, rem.ceil())),
-                        );
-                    });
-                }
-            });
-        });
-    }
-
     fn render_welcome_screen(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
         let t = texts(self.settings.language);
         let palette = self.palette;
@@ -2410,958 +1999,6 @@ impl RustPassApp {
             });
         });
     }
-
-    fn render_unlocked_vault(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
-        let lang = self.settings.language;
-        let t = texts(lang);
-        let palette = self.palette;
-        // Vault mutations requested from panel closures, applied once borrows release.
-        let mut db_action: Option<VaultDbAction> = None;
-
-        // 1. Left Sidebar: Smart Filters + Collapsible Group Hierarchy
-        let sidebar_collapsed = self
-            .sessions
-            .get(self.active_tab)
-            .is_some_and(|s| s.sidebar_collapsed);
-        if !sidebar_collapsed {
-            egui::Panel::left("rustpass_groups_sidebar")
-                .resizable(true)
-                .default_size(235.0)
-                .min_size(180.0)
-                .show(root_ui, |ui| {
-                    let Some(sess) = self.sessions.get_mut(self.active_tab) else {
-                        return;
-                    };
-                    let Some(ref mut db) = sess.db else {
-                        return;
-                    };
-
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(t.groups_header)
-                            .size(11.0)
-                            .strong()
-                            .color(palette.text_muted),
-                    );
-                    ui.add_space(4.0);
-
-                    let total_active = db.all_entries(false).len();
-                    let notes_count = db
-                        .all_entries(false)
-                        .iter()
-                        .filter(|(_, e)| !e.notes.trim().is_empty())
-                        .count();
-                    if ui
-                        .selectable_label(
-                            sess.sidebar_filter == SidebarFilter::AllEntries,
-                            format!("{} ({total_active})", t.all_entries),
-                        )
-                        .clicked()
-                    {
-                        sess.sidebar_filter = SidebarFilter::AllEntries;
-                    }
-                    if ui
-                        .selectable_label(
-                            sess.sidebar_filter == SidebarFilter::NotesOnly,
-                            format!("{} ({notes_count})", t.notes_entries),
-                        )
-                        .clicked()
-                    {
-                        sess.sidebar_filter = SidebarFilter::NotesOnly;
-                    }
-                    if ui
-                        .selectable_label(
-                            sess.sidebar_filter == SidebarFilter::TotpOnly,
-                            t.totp_entries,
-                        )
-                        .clicked()
-                    {
-                        sess.sidebar_filter = SidebarFilter::TotpOnly;
-                    }
-                    if ui
-                        .selectable_label(
-                            sess.sidebar_filter == SidebarFilter::WeakOrReused,
-                            t.weak_entries,
-                        )
-                        .clicked()
-                    {
-                        sess.sidebar_filter = SidebarFilter::WeakOrReused;
-                    }
-                    if ui
-                        .selectable_label(
-                            sess.sidebar_filter == SidebarFilter::ExpiredOnly,
-                            t.expired_entries,
-                        )
-                        .clicked()
-                    {
-                        sess.sidebar_filter = SidebarFilter::ExpiredOnly;
-                    }
-
-                    ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        render_group_tree_node(
-                            ui,
-                            &db.root,
-                            db.meta.recycle_bin_uuid,
-                            0,
-                            &mut sess.sidebar_filter,
-                            &mut sess.collapsed_groups,
-                        );
-                    });
-
-                    // Trash / group management row for the selected group.
-                    if let SidebarFilter::Group(gid) = sess.sidebar_filter {
-                        ui.separator();
-                        if !db.meta.recycle_bin_uuid.is_nil() && gid == db.meta.recycle_bin_uuid {
-                            ui.horizontal(|ui| {
-                                if ui.small_button(t.trash_restore_all).clicked() {
-                                    db_action = Some(VaultDbAction::RestoreAllTrash);
-                                }
-                                if self.pending_empty_trash {
-                                    if ui
-                                        .small_button(
-                                            RichText::new(t.trash_empty_confirm)
-                                                .color(palette.danger),
-                                        )
-                                        .clicked()
-                                    {
-                                        db_action = Some(VaultDbAction::EmptyTrash);
-                                        self.pending_empty_trash = false;
-                                    }
-                                } else if ui.small_button(t.trash_empty).clicked() {
-                                    self.pending_empty_trash = true;
-                                }
-                            });
-                        } else {
-                            ui.horizontal(|ui| {
-                                let hint = db
-                                    .root
-                                    .find_group_by_uuid(gid)
-                                    .map_or_else(String::new, |g| g.name.clone());
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.group_rename_buf)
-                                        .hint_text(hint)
-                                        .desired_width(110.0),
-                                );
-                                if ui.small_button(t.grp_rename).clicked()
-                                    && !self.group_rename_buf.trim().is_empty()
-                                {
-                                    db_action = Some(VaultDbAction::RenameGroup(
-                                        gid,
-                                        self.group_rename_buf.trim().to_string(),
-                                    ));
-                                    self.group_rename_buf.clear();
-                                }
-                                if self.pending_group_delete == Some(gid) {
-                                    if ui
-                                        .small_button(
-                                            RichText::new(t.grp_delete_confirm)
-                                                .color(palette.danger),
-                                        )
-                                        .clicked()
-                                    {
-                                        db_action = Some(VaultDbAction::DeleteGroup(gid));
-                                        self.pending_group_delete = None;
-                                        sess.sidebar_filter = SidebarFilter::AllEntries;
-                                    }
-                                } else if ui.small_button(t.grp_delete).clicked() {
-                                    self.pending_group_delete = Some(gid);
-                                }
-                            });
-                        }
-                    }
-
-                    ui.separator();
-                    let mut clear_prompt = false;
-                    if let Some(ref mut folder_name) = sess.new_group_prompt {
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(folder_name)
-                                    .hint_text(t.sidebar_group_hint)
-                                    .desired_width(120.0),
-                            );
-                            if ui.small_button(t.btn_add).clicked()
-                                && !folder_name.trim().is_empty()
-                            {
-                                let name = folder_name.trim().to_string();
-                                let parent_id = match sess.sidebar_filter {
-                                    SidebarFilter::Group(id) => id,
-                                    _ => db.root.uuid,
-                                };
-                                if let Some(parent) = db.root.find_group_by_uuid_mut(parent_id) {
-                                    parent.children.push(Group::new(name));
-                                    sess.dirty = true;
-                                }
-                                clear_prompt = true;
-                            } else if ui.small_button("×").clicked() {
-                                clear_prompt = true;
-                            }
-                        });
-                    } else if ui.small_button(t.add_group).clicked() {
-                        sess.new_group_prompt = Some(String::new());
-                    }
-                    if clear_prompt {
-                        sess.new_group_prompt = None;
-                    }
-                });
-        }
-
-        // 2. Right Inspector Panel
-        let mut copy_action: Option<(&'static str, String)> = None;
-        let mut att_save_error: Option<String> = None;
-        let mut edit_selected = false;
-        let mut autotype_selected = false;
-
-        egui::Panel::right("rustpass_entry_inspector")
-            .resizable(true)
-            .default_size(340.0)
-            .min_size(270.0)
-            .show(root_ui, |ui| {
-                let Some(sess) = self.sessions.get_mut(self.active_tab) else {
-                    return;
-                };
-                let Some(ref db) = sess.db else {
-                    return;
-                };
-                let Some(sel_id) = sess.selected_entry else {
-                    ui.centered_and_justified(|ui| {
-                        ui.weak(t.inspector_empty);
-                    });
-                    return;
-                };
-                let Some(entry) = db.root.find_entry_by_uuid(sel_id) else {
-                    ui.weak(t.inspector_empty);
-                    return;
-                };
-
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add_space(6.0);
-
-                    // Full group path breadcrumb above the entry title (keeps group context
-                    // visible even when the left KDBX group tree is collapsed).
-                    if let Some(path) = db.root.entry_group_path(entry.uuid) {
-                        let mut jump_group: Option<SidebarFilter> = None;
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            if ui
-                                .selectable_label(
-                                    false,
-                                    RichText::new(&db.root.name)
-                                        .size(11.5)
-                                        .color(palette.text_muted),
-                                )
-                                .clicked()
-                            {
-                                jump_group = Some(SidebarFilter::AllEntries);
-                            }
-                            for (gid, gname) in &path {
-                                ui.label(RichText::new("›").size(11.5).color(palette.text_muted));
-                                if ui
-                                    .selectable_label(
-                                        false,
-                                        RichText::new(gname).size(11.5).color(palette.text_muted),
-                                    )
-                                    .clicked()
-                                {
-                                    jump_group = Some(SidebarFilter::Group(*gid));
-                                }
-                            }
-                        });
-                        if let Some(next_filter) = jump_group {
-                            sess.sidebar_filter = next_filter;
-                        }
-                    }
-
-                    ui.label(
-                        RichText::new(&entry.title)
-                            .size(19.0)
-                            .strong()
-                            .color(palette.accent),
-                    );
-                    ui.horizontal(|ui| {
-                        if ui.small_button(t.btn_edit).clicked() {
-                            edit_selected = true;
-                        }
-                        if ui.small_button("Auto-Type").clicked() {
-                            autotype_selected = true;
-                        }
-                    });
-
-                    if db.is_in_recycle_bin(entry.uuid) {
-                        ui.colored_label(palette.warning, t.ins_in_trash);
-                        ui.horizontal(|ui| {
-                            if ui.small_button(t.ins_restore).clicked() {
-                                db_action = Some(VaultDbAction::RestoreEntry(entry.uuid));
-                            }
-                            if ui
-                                .small_button(
-                                    RichText::new(t.ins_delete_perm).color(palette.danger),
-                                )
-                                .clicked()
-                            {
-                                db_action = Some(VaultDbAction::DeleteEntryPermanent(entry.uuid));
-                            }
-                        });
-                        ui.add_space(4.0);
-                    }
-
-                    if !entry.tags.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            for tag in &entry.tags {
-                                ui.label(
-                                    RichText::new(format!("#{tag}"))
-                                        .monospace()
-                                        .size(11.5)
-                                        .color(palette.accent),
-                                );
-                            }
-                        });
-                    }
-                    ui.separator();
-
-                    // Grouped Credentials Card
-                    egui::Frame::group(ui.style())
-                        .fill(palette.bg_surface)
-                        .stroke(egui::Stroke::new(1.0, palette.border))
-                        .inner_margin(egui::Margin::same(10))
-                        .corner_radius(8.0)
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(
-                                RichText::new(t.ins_credentials)
-                                    .size(10.5)
-                                    .strong()
-                                    .color(palette.text_muted),
-                            );
-                            ui.add_space(4.0);
-
-                            // Username
-                            ui.weak(t.ins_username);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&entry.username).monospace().size(13.5));
-                                if !entry.username.is_empty() && ui.small_button("Copy").clicked() {
-                                    copy_action = Some(("username", entry.username.clone()));
-                                }
-                            });
-                            ui.add_space(6.0);
-
-                            // Password + Entropy
-                            ui.weak(t.ins_password);
-                            ui.horizontal(|ui| {
-                                let shown = if sess.reveal_inspector_pw {
-                                    entry.password.as_str().to_string()
-                                } else {
-                                    "••••••••••••••".to_string()
-                                };
-                                ui.label(RichText::new(shown).monospace().size(13.5));
-                                if ui
-                                    .small_button(if sess.reveal_inspector_pw {
-                                        "Hide"
-                                    } else {
-                                        "Show"
-                                    })
-                                    .clicked()
-                                {
-                                    sess.reveal_inspector_pw = !sess.reveal_inspector_pw;
-                                }
-                                if !entry.password.is_empty() && ui.small_button("Copy").clicked() {
-                                    copy_action =
-                                        Some(("password", entry.password.as_str().to_string()));
-                                }
-                            });
-
-                            let est = estimate_password(entry.password.as_str());
-                            let s_col = strength_color(est.level, &palette);
-                            ui.horizontal(|ui| {
-                                let frac = (est.entropy_bits / 110.0).clamp(0.0, 1.0) as f32;
-                                ui.add(
-                                    egui::ProgressBar::new(frac)
-                                        .desired_width(150.0)
-                                        .fill(s_col),
-                                );
-                                ui.colored_label(
-                                    s_col,
-                                    RichText::new(format!(
-                                        "{:.0} bits ({})",
-                                        est.entropy_bits,
-                                        est.level.label_en()
-                                    ))
-                                    .size(11.5),
-                                );
-                            });
-
-                            // URL (hidden when empty)
-                            if !entry.url.is_empty() {
-                                ui.add_space(6.0);
-                                ui.weak(t.ins_url);
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui.link(&entry.url).clicked()
-                                        && (entry.url.starts_with("https://")
-                                            || entry.url.starts_with("http://"))
-                                    {
-                                        let _ = open::that(&entry.url);
-                                    }
-                                    if ui.small_button("Copy").clicked() {
-                                        copy_action = Some(("URL", entry.url.clone()));
-                                    }
-                                });
-                            }
-                        });
-
-                    // Live TOTP + QR (hidden when empty)
-                    if let Ok(cfg) = TotpConfig::from_entry(entry)
-                        && let Ok((code, rem)) = cfg.generate_now()
-                    {
-                        ctx.request_repaint_after(Duration::from_secs(1));
-                        ui.add_space(8.0);
-                        egui::Frame::group(ui.style())
-                            .fill(palette.bg_surface)
-                            .stroke(egui::Stroke::new(1.0, palette.border))
-                            .inner_margin(egui::Margin::same(10))
-                            .corner_radius(8.0)
-                            .show(ui, |ui| {
-                                ui.set_min_width(ui.available_width());
-                                ui.weak(t.ins_2fa);
-                                ui.horizontal(|ui| {
-                                    let formatted = if code.len() == 6 {
-                                        format!("{} {}", &code[0..3], &code[3..6])
-                                    } else {
-                                        code.clone()
-                                    };
-                                    ui.label(
-                                        RichText::new(formatted)
-                                            .monospace()
-                                            .size(22.0)
-                                            .strong()
-                                            .color(palette.accent),
-                                    );
-                                    if ui.small_button("Copy 2FA").clicked() {
-                                        copy_action = Some(("TOTP code", code));
-                                    }
-                                    if ui
-                                        .small_button(if sess.show_inspector_qr {
-                                            "Hide QR"
-                                        } else {
-                                            "QR Code"
-                                        })
-                                        .clicked()
-                                    {
-                                        sess.show_inspector_qr = !sess.show_inspector_qr;
-                                    }
-                                });
-                                let progress = (rem as f32) / (cfg.period.max(1) as f32);
-                                ui.add(
-                                    egui::ProgressBar::new(progress)
-                                        .desired_width(220.0)
-                                        .fill(if rem <= 5 {
-                                            palette.danger
-                                        } else {
-                                            palette.accent
-                                        })
-                                        .text(format!("{rem}s")),
-                                );
-
-                                if sess.show_inspector_qr {
-                                    let uri = cfg.to_otpauth_uri();
-                                    let rebuild = sess
-                                        .inspector_qr_cache
-                                        .as_ref()
-                                        .is_none_or(|(u, _)| u != &uri);
-                                    // Texture names are global in egui: keying by entry UUID
-                                    // prevents one tab's QR from overwriting another's.
-                                    let tex_name = format!("inspector_qr_{}", entry.uuid.simple());
-                                    if rebuild
-                                        && let Ok(tex) = build_qr_texture(ctx, &tex_name, &uri)
-                                    {
-                                        sess.inspector_qr_cache = Some((uri, tex));
-                                    }
-                                    if let Some((_, ref tex)) = sess.inspector_qr_cache {
-                                        ui.add_space(6.0);
-                                        ui.image((tex.id(), egui::vec2(164.0, 164.0)));
-                                    }
-                                }
-                            });
-                    }
-
-                    // Custom Attributes (collapsible, hidden when empty)
-                    if !entry.custom_attributes.is_empty() {
-                        ui.add_space(8.0);
-                        egui::CollapsingHeader::new(
-                            RichText::new(format!(
-                                "{} ({})",
-                                t.ins_attrs,
-                                entry.custom_attributes.len()
-                            ))
-                            .size(11.0)
-                            .strong()
-                            .color(palette.text_muted),
-                        )
-                        .id_salt((entry.uuid, "ins_attrs"))
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            for attr in &entry.custom_attributes {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(format!("{}:", attr.key)).strong());
-                                    let val_disp = if attr.protected && !sess.reveal_inspector_pw {
-                                        "••••••••"
-                                    } else {
-                                        attr.value.as_str()
-                                    };
-                                    ui.label(RichText::new(val_disp).monospace());
-                                    if ui.small_button("Copy").clicked() {
-                                        copy_action =
-                                            Some(("attribute", attr.value.as_str().to_string()));
-                                    }
-                                });
-                            }
-                        });
-                    }
-
-                    // Attachments (collapsible, hidden when empty)
-                    if !entry.attachments.is_empty() {
-                        ui.add_space(8.0);
-                        egui::CollapsingHeader::new(
-                            RichText::new(format!(
-                                "{} ({})",
-                                t.ins_attachments,
-                                entry.attachments.len()
-                            ))
-                            .size(11.0)
-                            .strong()
-                            .color(palette.text_muted),
-                        )
-                        .id_salt((entry.uuid, "ins_attachments"))
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            for att in &entry.attachments {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&att.name).monospace());
-                                    ui.weak(format!("({} B)", att.data.len()));
-                                    if ui.small_button("Save…").clicked() {
-                                        let safe_name = std::path::Path::new(&att.name)
-                                            .file_name()
-                                            .and_then(|s| s.to_str())
-                                            .unwrap_or("attachment.bin");
-                                        if let Some(dest) = rfd::FileDialog::new()
-                                            .set_file_name(safe_name)
-                                            .save_file()
-                                            && let Err(e) = std::fs::write(dest, &att.data)
-                                        {
-                                            att_save_error =
-                                                Some(format!("Attachment save failed: {e}"));
-                                        }
-                                    }
-                                });
-                            }
-                        });
-                    }
-
-                    // Notes (collapsible, hidden when empty; safe read-only Markdown preview or raw source)
-                    if !entry.notes.is_empty() {
-                        ui.add_space(8.0);
-                        egui::CollapsingHeader::new(
-                            RichText::new(t.ins_notes)
-                                .size(11.0)
-                                .strong()
-                                .color(palette.text_muted),
-                        )
-                        .id_salt((entry.uuid, "ins_notes"))
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.selectable_value(
-                                    &mut sess.notes_markdown_preview,
-                                    true,
-                                    t.md_preview,
-                                );
-                                ui.selectable_value(
-                                    &mut sess.notes_markdown_preview,
-                                    false,
-                                    t.md_source,
-                                );
-                            });
-                            ui.add_space(4.0);
-                            if sess.notes_markdown_preview {
-                                crate::ui::markdown::render_markdown_preview(
-                                    ui,
-                                    &entry.notes,
-                                    &palette,
-                                    (entry.uuid, "ins_notes_md"),
-                                );
-                            } else {
-                                ui.label(RichText::new(&entry.notes).monospace().size(12.0));
-                            }
-                        });
-                    }
-
-                    ui.add_space(10.0);
-                    ui.separator();
-                    let modified = entry
-                        .times
-                        .last_modification_time
-                        .format("%Y-%m-%d %H:%M")
-                        .to_string();
-                    let revisions = entry.history.len();
-                    ui.weak(crate::i18n::fill(
-                        t.ins_modified_history,
-                        &[&modified, &revisions],
-                    ));
-                });
-            });
-
-        if let Some((lbl, secret)) = copy_action {
-            self.copy_with_auto_clear(lbl, &secret);
-        }
-        if let Some(err) = att_save_error {
-            self.status_message = err;
-        }
-        if let Some(action) = db_action
-            && let Some(sess) = self.active_session_mut()
-            && let Some(ref mut db) = sess.db
-        {
-            let outcome = match action {
-                VaultDbAction::RestoreEntry(id) => db
-                    .restore_entry_from_recycle_bin(id)
-                    .map(|()| "Entry restored to the vault root".to_string()),
-                VaultDbAction::DeleteEntryPermanent(id) => db
-                    .delete_entry_by_uuid(id, true)
-                    .map(|()| "Entry permanently deleted".to_string()),
-                VaultDbAction::RestoreAllTrash => {
-                    let bin_id = db.meta.recycle_bin_uuid;
-                    let ids: Vec<uuid::Uuid> = db
-                        .root
-                        .find_group_by_uuid(bin_id)
-                        .map_or_else(Vec::new, |b| b.entries.iter().map(|e| e.uuid).collect());
-                    let mut restored = 0usize;
-                    let mut first_err = None;
-                    for id in ids {
-                        match db.restore_entry_from_recycle_bin(id) {
-                            Ok(()) => restored += 1,
-                            Err(e) => {
-                                first_err.get_or_insert(e);
-                            }
-                        }
-                    }
-                    match first_err {
-                        Some(e) => Err(e),
-                        None => Ok(format!("Restored {restored} entries to the vault root")),
-                    }
-                }
-                VaultDbAction::EmptyTrash => db
-                    .empty_recycle_bin()
-                    .map(|n| format!("Trash emptied ({n} entries destroyed)")),
-                VaultDbAction::RenameGroup(id, name) => db
-                    .rename_group_by_uuid(id, &name)
-                    .map(|()| "Group renamed".to_string()),
-                VaultDbAction::DeleteGroup(id) => db
-                    .remove_group_by_uuid(id)
-                    .map(|()| "Group deleted (entries tombstoned)".to_string()),
-            };
-            match outcome {
-                Ok(msg) => {
-                    sess.dirty = true;
-                    self.status_message = msg;
-                }
-                Err(e) => self.status_message = format!("Action failed: {e}"),
-            }
-        }
-        if edit_selected {
-            self.trigger_action(PaletteAction::EditEntry);
-        }
-        if autotype_selected {
-            self.trigger_action(PaletteAction::PerformAutoType);
-        }
-
-        // 3. Center Entry Table
-        let mut ctx_action: Option<PaletteAction> = None;
-        let center_frame = egui::Frame::central_panel(root_ui.style()).fill(palette.bg_canvas);
-        egui::CentralPanel::default()
-            .frame(center_frame)
-            .show(root_ui, |ui| {
-                let Some(sess) = self.sessions.get_mut(self.active_tab) else {
-                    return;
-                };
-                let Some(ref db) = sess.db else {
-                    return;
-                };
-
-                let parsed_q = SearchQuery::parse(&sess.search_query);
-                let search_ctx = SearchContext::from_database(db);
-
-                // Collect entries matching sidebar filter + search query
-                let candidates: Vec<(String, &Entry)> = match sess.sidebar_filter {
-                    SidebarFilter::Group(gid) => {
-                        let mut out = Vec::new();
-                        if let Some(grp) = db.root.find_group_by_uuid(gid) {
-                            grp.collect_entries(&grp.name, &mut out);
-                        }
-                        out
-                    }
-                    SidebarFilter::AllEntries
-                    | SidebarFilter::NotesOnly
-                    | SidebarFilter::TotpOnly
-                    | SidebarFilter::WeakOrReused
-                    | SidebarFilter::ExpiredOnly => db.all_entries(false),
-                };
-
-                // Constant query: parse once per process instead of once per frame.
-                static WEAK_OR_REUSED_Q: std::sync::OnceLock<SearchQuery> =
-                    std::sync::OnceLock::new();
-                let weak_q =
-                    WEAK_OR_REUSED_Q.get_or_init(|| SearchQuery::parse("is:weak | is:reused"));
-                let mut rows: Vec<(String, &Entry, f64, StrengthLevel)> = candidates
-                    .into_iter()
-                    .filter(|(g_path, entry)| {
-                        let sidebar_ok = match sess.sidebar_filter {
-                            SidebarFilter::NotesOnly => !entry.notes.trim().is_empty(),
-                            SidebarFilter::TotpOnly => {
-                                entry.otp.as_ref().is_some_and(|o| !o.is_empty())
-                                    || entry.get_attribute("TOTP Seed").is_some()
-                            }
-                            SidebarFilter::WeakOrReused => {
-                                weak_q.matches(g_path, entry, &search_ctx)
-                            }
-                            SidebarFilter::ExpiredOnly => entry.times.is_expired(),
-                            _ => true,
-                        };
-                        sidebar_ok && parsed_q.matches(g_path, entry, &search_ctx)
-                    })
-                    .map(|(g, e)| {
-                        // One estimate per row: reuse it for both the cell text and color.
-                        let est = estimate_password(e.password.as_str());
-                        (g, e, est.entropy_bits, est.level)
-                    })
-                    .collect();
-
-                rows.sort_by(|a, b| {
-                    let cmp = match sess.sort_col {
-                        SortColumn::Title => {
-                            a.1.title.to_lowercase().cmp(&b.1.title.to_lowercase())
-                        }
-                        SortColumn::Username => {
-                            a.1.username
-                                .to_lowercase()
-                                .cmp(&b.1.username.to_lowercase())
-                        }
-                        SortColumn::Url => a.1.url.to_lowercase().cmp(&b.1.url.to_lowercase()),
-                        SortColumn::Strength => a.2.total_cmp(&b.2),
-                        SortColumn::Modified => {
-                            a.1.times
-                                .last_modification_time
-                                .cmp(&b.1.times.last_modification_time)
-                        }
-                    };
-                    if sess.sort_asc { cmp } else { cmp.reverse() }
-                });
-
-                // Active search scope bar (visible when scoped to a folder or smart filter)
-                if sess.sidebar_filter != SidebarFilter::AllEntries {
-                    let mut reset_scope = false;
-                    ui.horizontal(|ui| {
-                        ui.add_space(6.0);
-                        ui.label(
-                            RichText::new(t.scope_label)
-                                .size(11.5)
-                                .color(palette.text_muted),
-                        );
-                        let scope_text = match sess.sidebar_filter {
-                            SidebarFilter::Group(gid) => {
-                                if let Some(path) = db.root.group_path(gid) {
-                                    if path.is_empty() {
-                                        db.root.name.clone()
-                                    } else {
-                                        path.iter()
-                                            .map(|(_, n)| n.as_str())
-                                            .collect::<Vec<_>>()
-                                            .join(" › ")
-                                    }
-                                } else {
-                                    db.root.name.clone()
-                                }
-                            }
-                            SidebarFilter::NotesOnly => t.notes_entries.to_string(),
-                            SidebarFilter::TotpOnly => t.totp_entries.to_string(),
-                            SidebarFilter::WeakOrReused => t.weak_entries.to_string(),
-                            SidebarFilter::ExpiredOnly => t.expired_entries.to_string(),
-                            SidebarFilter::AllEntries => t.all_entries.to_string(),
-                        };
-                        ui.label(RichText::new(scope_text).size(12.0).strong());
-                        ui.weak(format!("({})", rows.len()));
-                        if ui.small_button(t.all_entries).clicked() {
-                            reset_scope = true;
-                        }
-                    });
-                    ui.separator();
-                    if reset_scope {
-                        sess.sidebar_filter = SidebarFilter::AllEntries;
-                    }
-                }
-
-                // Responsive Sortable Column Widths (`break-ui`: zero horizontal clipping across viewport sizes)
-                let avail = (ui.available_width() - 48.0).max(360.0);
-                let w_strength = 68.0_f32;
-                let w_modified = 84.0_f32;
-                let flex = (avail - w_strength - w_modified).max(200.0);
-                let w_title = flex * 0.38;
-                let w_user = flex * 0.28;
-                let w_url = flex * 0.34;
-
-                // Sortable Column Header Row
-                ui.horizontal(|ui| {
-                    ui.add_space(6.0);
-                    for (col, label, width) in [
-                        (SortColumn::Title, t.col_title, w_title),
-                        (SortColumn::Username, t.col_username, w_user),
-                        (SortColumn::Url, t.col_url, w_url),
-                        (SortColumn::Strength, t.col_strength, w_strength),
-                        (SortColumn::Modified, t.col_modified, w_modified),
-                    ] {
-                        let arrow = if sess.sort_col == col {
-                            if sess.sort_asc { " ▲" } else { " ▼" }
-                        } else {
-                            ""
-                        };
-                        let btn = ui.add_sized(
-                            [width, 22.0],
-                            egui::Button::new(RichText::new(format!("{label}{arrow}")).strong()),
-                        );
-                        if btn.clicked() {
-                            if sess.sort_col == col {
-                                sess.sort_asc = !sess.sort_asc;
-                            } else {
-                                sess.sort_col = col;
-                                sess.sort_asc = true;
-                            }
-                        }
-                    }
-                });
-                ui.separator();
-
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for (_g_path, entry, bits, level) in rows {
-                            let is_selected = sess.selected_entry == Some(entry.uuid);
-                            let has_2fa = entry.otp.is_some();
-                            let bg = if is_selected {
-                                palette.selection_bg
-                            } else {
-                                Color32::TRANSPARENT
-                            };
-
-                            let frame_resp = egui::Frame::NONE
-                                .fill(bg)
-                                .inner_margin(egui::Margin::symmetric(6, 4))
-                                .corner_radius(4.0)
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let title_badge = if has_2fa {
-                                            format!("{} [2FA]", entry.title)
-                                        } else {
-                                            entry.title.clone()
-                                        };
-                                        ui.add_sized(
-                                            [w_title, 20.0],
-                                            egui::Label::new(RichText::new(title_badge).strong())
-                                                .truncate(),
-                                        );
-                                        ui.add_sized(
-                                            [w_user, 20.0],
-                                            egui::Label::new(
-                                                RichText::new(&entry.username)
-                                                    .monospace()
-                                                    .size(12.5),
-                                            )
-                                            .truncate(),
-                                        );
-                                        ui.add_sized(
-                                            [w_url, 20.0],
-                                            egui::Label::new(
-                                                RichText::new(&entry.url)
-                                                    .size(12.0)
-                                                    .color(palette.text_muted),
-                                            )
-                                            .truncate(),
-                                        );
-                                        ui.add_sized(
-                                            [w_strength, 20.0],
-                                            egui::Label::new(
-                                                RichText::new(format!("{bits:.0} b"))
-                                                    .monospace()
-                                                    .color(strength_color(level, &palette)),
-                                            ),
-                                        );
-                                        ui.add_sized(
-                                            [w_modified, 20.0],
-                                            egui::Label::new(
-                                                RichText::new(
-                                                    entry
-                                                        .times
-                                                        .last_modification_time
-                                                        .format("%Y-%m-%d")
-                                                        .to_string(),
-                                                )
-                                                .size(12.0)
-                                                .weak(),
-                                            ),
-                                        );
-                                    });
-                                });
-
-                            let interact = ui.interact(
-                                frame_resp.response.rect,
-                                ui.scope_id().with(entry.uuid),
-                                egui::Sense::click(),
-                            );
-                            if interact.clicked() && sess.selected_entry != Some(entry.uuid) {
-                                sess.selected_entry = Some(entry.uuid);
-                                sess.reveal_inspector_pw = !self.settings.mask_passwords_by_default;
-                                sess.inspector_qr_cache = None;
-                            }
-                            if interact.double_clicked() {
-                                sess.selected_entry = Some(entry.uuid);
-                                ctx_action = Some(PaletteAction::EditEntry);
-                            }
-                            interact.context_menu(|ui| {
-                                sess.selected_entry = Some(entry.uuid);
-                                if ui.button(t.copy_password).clicked() {
-                                    ui.close();
-                                    ctx_action = Some(PaletteAction::CopyPassword);
-                                }
-                                if ui.button(t.copy_username).clicked() {
-                                    ui.close();
-                                    ctx_action = Some(PaletteAction::CopyUsername);
-                                }
-                                if ui.button(t.copy_totp).clicked() {
-                                    ui.close();
-                                    ctx_action = Some(PaletteAction::CopyTotp);
-                                }
-                                if ui.button(t.perform_autotype).clicked() {
-                                    ui.close();
-                                    ctx_action = Some(PaletteAction::PerformAutoType);
-                                }
-                                ui.separator();
-                                if ui.button(t.edit_entry).clicked() {
-                                    ui.close();
-                                    ctx_action = Some(PaletteAction::EditEntry);
-                                }
-                                if ui.button(t.clone_entry).clicked() {
-                                    ui.close();
-                                    ctx_action = Some(PaletteAction::CloneEntry);
-                                }
-                                if ui.button(t.delete_entry).clicked() {
-                                    ui.close();
-                                    ctx_action = Some(PaletteAction::DeleteEntry);
-                                }
-                            });
-                        }
-                    });
-            });
-
-        if let Some(act) = ctx_action {
-            self.trigger_action(act);
-        }
-    }
 }
 
 fn collect_initial_collapsed(group: &Group, out: &mut HashSet<Uuid>) {
@@ -3373,64 +2010,11 @@ fn collect_initial_collapsed(group: &Group, out: &mut HashSet<Uuid>) {
     }
 }
 
-fn render_group_tree_node(
-    ui: &mut egui::Ui,
-    group: &Group,
-    recycle_bin_uuid: Uuid,
-    depth: usize,
-    filter: &mut SidebarFilter,
-    collapsed_groups: &mut HashSet<Uuid>,
-) {
-    let is_trash = !recycle_bin_uuid.is_nil() && group.uuid == recycle_bin_uuid;
-    let prefix = if is_trash { "[Trash] " } else { "" };
-    let count = group.total_entry_count();
-    let label = format!("{prefix}{} ({count})", group.name);
-    let selected = *filter == SidebarFilter::Group(group.uuid);
-    let has_children = !group.children.is_empty();
-    let is_collapsed = collapsed_groups.contains(&group.uuid);
-
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        ui.add_space((depth as f32) * 14.0);
-        if has_children {
-            let chevron = if is_collapsed { "›" } else { "▼" };
-            if ui
-                .add_sized([16.0, 18.0], egui::Button::new(chevron).frame(false))
-                .clicked()
-            {
-                // Toggle branch expansion without altering the active selection or marking dirty.
-                if is_collapsed {
-                    collapsed_groups.remove(&group.uuid);
-                } else {
-                    collapsed_groups.insert(group.uuid);
-                }
-            }
-        } else {
-            ui.add_space(16.0);
-        }
-        if ui.selectable_label(selected, label).clicked() {
-            *filter = SidebarFilter::Group(group.uuid);
-        }
-    });
-
-    if !is_collapsed {
-        for child in &group.children {
-            render_group_tree_node(
-                ui,
-                child,
-                recycle_bin_uuid,
-                depth + 1,
-                filter,
-                collapsed_groups,
-            );
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::crypto::keyfile::write_new_keyfile;
+    use crate::generator::estimate_password;
     use crate::model::{CipherAlgorithm, CustomAttribute};
 
     fn temp_test_file(name: &str) -> PathBuf {
@@ -4002,8 +2586,8 @@ mod tests {
 
         // The localized bundle must be complete enough for the toolbar keys.
         let t = crate::i18n::texts(crate::i18n::Language::French);
-        assert!(!t.tb_add_entry.is_empty() && t.tb_add_entry.contains('E'));
-        assert!(t.ins_password.contains("PASSE"));
+        assert!(t.tb_add_entry.to_lowercase().contains("entrée"));
+        assert!(t.ins_password.to_lowercase().contains("passe"));
     }
 
     #[test]
@@ -4361,5 +2945,106 @@ mod tests {
             render_pass(&mut app);
         }
         assert_eq!(app.entry_editor.draft.notes, original_notes);
+    }
+
+    #[test]
+    fn test_gui_lock_never_drops_unsaved_edits() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        // A vault without a file has nothing to unlock from: locking is refused.
+        app.trigger_action(PaletteAction::LockVault);
+        assert!(app.active_session().unwrap().db.is_some());
+
+        // A dirty vault with a file is saved in the background, then locked.
+        let db_file = temp_test_file("lock_saves.kdbx");
+        app.active_session_mut().unwrap().path = Some(db_file.clone());
+        app.active_session_mut().unwrap().dirty = true;
+        app.trigger_action(PaletteAction::LockVault);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while app.bg_op.is_some() {
+            assert!(Instant::now() < deadline, "background save timed out");
+            app.poll_background_op(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let sess = app.active_session().unwrap();
+        assert!(sess.db.is_none() && !sess.dirty, "saved then locked");
+        let creds = MasterCredentials::with_password("demo-master-password");
+        let reopened = Database::open(&db_file, &creds).expect("saved vault reopens");
+        assert!(!reopened.all_entries(false).is_empty());
+        let _ = std::fs::remove_file(&db_file);
+    }
+
+    #[test]
+    fn test_gui_changing_entry_remasks_every_secret() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        let sess = app.active_session_mut().unwrap();
+        let ids: Vec<Uuid> = sess
+            .db
+            .as_ref()
+            .unwrap()
+            .all_entries(false)
+            .iter()
+            .map(|(_, e)| e.uuid)
+            .collect();
+        sess.select_entry(Some(ids[0]), false);
+        sess.reveal_inspector_pw = true;
+        sess.show_inspector_qr = true;
+        sess.toggled_attrs.insert("Recovery Token".to_string());
+
+        sess.select_entry(Some(ids[1]), false);
+        assert!(!sess.reveal_inspector_pw && !sess.show_inspector_qr);
+        assert!(sess.toggled_attrs.is_empty());
+    }
+
+    #[test]
+    fn test_gui_delete_key_is_ignored_behind_a_group_dialog() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        let press_delete = |app: &mut RustPassApp| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: Key::Delete,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.handle_shortcuts(ui.ctx());
+                app.render_frame(ui);
+            });
+            output.textures_delta.clear();
+        };
+        let selected = app.active_session().unwrap().selected_entry;
+        assert!(selected.is_some());
+
+        app.pending_empty_trash = true;
+        press_delete(&mut app);
+        assert_eq!(app.active_session().unwrap().selected_entry, selected);
+
+        app.pending_empty_trash = false;
+        press_delete(&mut app);
+        assert_eq!(app.active_session().unwrap().selected_entry, None);
     }
 }

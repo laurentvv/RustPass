@@ -6,8 +6,13 @@
 //! - External links open only on explicit click and only for `http://` / `https://` URLs.
 //! - Stateless rendering directly from `&str`, so locking a vault leaves no rendered cache behind.
 
-use crate::ui::themes::VaultPalette;
-use eframe::egui::{self, RichText};
+use crate::ui::themes::{VaultPalette, mix};
+use crate::ui::vectors::{Icon, paint_icon};
+use crate::ui::widgets::semibold_text;
+use eframe::egui::{
+    self, Color32, CornerRadius, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, UiBuilder,
+    WidgetInfo, vec2,
+};
 
 /// A block-level Markdown element.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,7 +332,7 @@ fn render_inline(ui: &mut egui::Ui, text: &str, palette: &VaultPalette) {
                     ui.label(s);
                 }
                 InlineSpan::Bold(s) => {
-                    ui.label(RichText::new(s).strong());
+                    ui.label(semibold_text(s, 14.0));
                 }
                 InlineSpan::Italic(s) => {
                     ui.label(RichText::new(s).italics());
@@ -336,16 +341,112 @@ fn render_inline(ui: &mut egui::Ui, text: &str, palette: &VaultPalette) {
                     ui.label(
                         RichText::new(format!(" {s} "))
                             .monospace()
-                            .size(12.0)
-                            .background_color(palette.selection_bg),
+                            .size(13.0)
+                            .color(palette.accent)
+                            .background_color(code_fill(palette)),
                     );
                 }
                 InlineSpan::SafeLink { label, url } => {
-                    if ui.link(label).on_hover_text(&url).clicked() {
+                    if ui
+                        .link(RichText::new(label).underline())
+                        .on_hover_text(&url)
+                        .clicked()
+                    {
                         let _ = open::that(&url);
                     }
                 }
             }
+        }
+    });
+}
+
+/// Background of inline code and code blocks.
+fn code_fill(palette: &VaultPalette) -> Color32 {
+    if palette.dark {
+        palette.bg_canvas
+    } else {
+        palette.bg_sidebar
+    }
+}
+
+/// Read-only task marker: drawn rather than a real checkbox, since previews never edit notes.
+fn task_marker(ui: &mut egui::Ui, checked: bool, palette: &VaultPalette) {
+    let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+    let square = rect.shrink(1.5);
+    if checked {
+        ui.painter().rect_filled(square, 4.0, palette.accent);
+        paint_icon(
+            ui.painter(),
+            square.shrink(2.0),
+            Icon::Check,
+            palette.on_accent,
+        );
+    } else {
+        ui.painter().rect_stroke(
+            square,
+            4.0,
+            Stroke::new(1.3, palette.text_muted),
+            StrokeKind::Inside,
+        );
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, false, checked, ""));
+}
+
+fn render_table(
+    ui: &mut egui::Ui,
+    headers: &[String],
+    rows: &[Vec<String>],
+    palette: &VaultPalette,
+) {
+    let width = ui.available_width();
+    let column = width / headers.len().max(1) as f32;
+    let row_ui = |ui: &mut egui::Ui, cells: &[String], header: bool| {
+        // Reserve the background first so it is painted under the measured cell text.
+        let background = ui.painter().add(Shape::Noop);
+        let origin = ui.cursor().min;
+        let mut height: f32 = 0.0;
+        for (i, cell) in cells.iter().take(headers.len()).enumerate() {
+            let rect = Rect::from_min_size(
+                origin + vec2(column * i as f32 + 12.0, 8.0),
+                vec2((column - 18.0).max(20.0), f32::INFINITY),
+            );
+            let mut cell_ui = ui.new_child(UiBuilder::new().id_salt(i).max_rect(rect));
+            if header {
+                cell_ui.label(semibold_text(cell, 13.5).color(palette.accent));
+            } else {
+                render_inline(&mut cell_ui, cell, palette);
+            }
+            height = height.max(cell_ui.min_rect().height());
+        }
+        let rect = Rect::from_min_size(origin, vec2(width, height + 16.0));
+        if header {
+            let radius = CornerRadius {
+                nw: 8,
+                ne: 8,
+                sw: 0,
+                se: 0,
+            };
+            let fill = if palette.dark {
+                palette.bg_surface
+            } else {
+                palette.bg_elevated
+            };
+            ui.painter()
+                .set(background, Shape::rect_filled(rect, radius, fill));
+        } else {
+            ui.painter().hline(
+                rect.x_range(),
+                rect.bottom(),
+                Stroke::new(1.0, palette.hairline()),
+            );
+        }
+        ui.allocate_rect(rect, Sense::hover());
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.push_id("head", |ui| row_ui(ui, headers, true));
+        for (i, row) in rows.iter().enumerate() {
+            ui.push_id(i, |ui| row_ui(ui, row, false));
         }
     });
 }
@@ -363,94 +464,82 @@ pub fn render_markdown_preview(
             match block {
                 Block::Heading { level, text } => {
                     let size = match level {
-                        1 => 17.0,
-                        2 => 15.0,
-                        3 => 13.5,
-                        _ => 12.5,
+                        1 => 20.0,
+                        2 => 17.5,
+                        3 => 15.5,
+                        _ => 14.0,
                     };
                     if idx > 0 {
-                        ui.add_space(4.0);
+                        ui.add_space(8.0);
                     }
-                    ui.label(
-                        RichText::new(text)
-                            .size(size)
-                            .strong()
-                            .color(palette.accent),
-                    );
+                    ui.label(semibold_text(text, size).color(palette.text_primary));
                 }
                 Block::Paragraph(text) => {
                     render_inline(ui, text, palette);
                 }
                 Block::BulletItem(text) => {
-                    ui.horizontal(|ui| {
-                        ui.add_space(6.0);
+                    ui.horizontal_top(|ui| {
+                        ui.add_space(4.0);
                         ui.label(RichText::new("•").color(palette.accent));
                         render_inline(ui, text, palette);
                     });
                 }
                 Block::TaskItem { checked, text } => {
-                    ui.horizontal(|ui| {
-                        ui.add_space(6.0);
-                        let mark = if *checked { "[x]" } else { "[ ]" };
-                        let col = if *checked {
-                            palette.accent
-                        } else {
-                            palette.text_muted
-                        };
-                        ui.label(RichText::new(mark).monospace().strong().color(col));
+                    ui.horizontal_top(|ui| {
+                        task_marker(ui, *checked, palette);
+                        ui.add_space(2.0);
                         render_inline(ui, text, palette);
                     });
                 }
                 Block::BlockQuote(text) => {
-                    egui::Frame::group(ui.style())
-                        .inner_margin(egui::Margin::symmetric(8, 4))
-                        .stroke(egui::Stroke::new(1.0, palette.accent))
+                    let inner = egui::Frame::NONE
+                        .fill(mix(palette.soft_surface(), palette.accent, 0.08))
+                        .corner_radius(4.0)
+                        .inner_margin(egui::Margin {
+                            left: 16,
+                            right: 10,
+                            top: 8,
+                            bottom: 8,
+                        })
                         .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            ui.set_width(ui.available_width());
+                            ui.visuals_mut().override_text_color = Some(palette.text_muted);
                             for line in text.lines() {
                                 render_inline(ui, line, palette);
                             }
                         });
+                    let mut bar = inner.response.rect;
+                    bar.set_width(3.0);
+                    ui.painter().rect_filled(bar, 1.5, palette.accent);
                 }
                 Block::CodeBlock { lang, code } => {
-                    egui::Frame::group(ui.style())
-                        .inner_margin(egui::Margin::same(6))
-                        .corner_radius(4.0)
+                    egui::Frame::NONE
+                        .fill(code_fill(palette))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::symmetric(14, 11))
                         .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            ui.set_width(ui.available_width());
                             if !lang.is_empty() {
-                                ui.label(
-                                    RichText::new(lang)
-                                        .size(10.5)
-                                        .monospace()
-                                        .color(palette.text_muted),
-                                );
+                                ui.label(RichText::new(lang).size(11.5).color(palette.text_muted));
                             }
-                            ui.label(RichText::new(code).monospace().size(12.0));
+                            ui.label(
+                                RichText::new(code)
+                                    .monospace()
+                                    .size(13.0)
+                                    .color(palette.accent),
+                            );
                         });
                 }
                 Block::Table { headers, rows } => {
-                    egui::Grid::new(("md_table", idx))
-                        .striped(true)
-                        .spacing([10.0, 4.0])
-                        .show(ui, |ui| {
-                            for h in headers {
-                                ui.label(RichText::new(h).strong());
-                            }
-                            ui.end_row();
-                            for row in rows {
-                                for cell in row {
-                                    ui.label(cell);
-                                }
-                                ui.end_row();
-                            }
-                        });
+                    ui.push_id(("md_table", idx), |ui| {
+                        render_table(ui, headers, rows, palette);
+                    });
                 }
                 Block::Rule => {
                     ui.separator();
                 }
             }
-            ui.add_space(3.0);
+            ui.add_space(4.0);
         }
     });
 }

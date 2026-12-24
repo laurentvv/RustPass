@@ -2,6 +2,7 @@
 
 use crate::generator::StrengthLevel;
 use crate::settings::{ThemeChoice, UiDensity};
+use crate::ui::fonts::semibold;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
 
 /// Resolved semantic color palette used by custom vault widgets.
@@ -17,6 +18,8 @@ pub struct VaultPalette {
     pub text_primary: Color32,
     pub text_muted: Color32,
     pub accent: Color32,
+    /// Text and icons painted on top of `accent`.
+    pub on_accent: Color32,
     pub success: Color32,
     pub warning: Color32,
     pub danger: Color32,
@@ -24,6 +27,31 @@ pub struct VaultPalette {
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
+}
+
+/// Linear blend from `a` (`t = 0`) to `b` (`t = 1`), used for gradients and hairlines.
+#[must_use]
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let ch = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
+}
+
+impl VaultPalette {
+    /// Subtle separator between related rows inside a card.
+    #[must_use]
+    pub fn hairline(&self) -> Color32 {
+        mix(self.bg_surface, self.border, 0.55)
+    }
+
+    /// Card fill for secondary blocks (notes, linked rows) that should recede behind credentials.
+    #[must_use]
+    pub fn soft_surface(&self) -> Color32 {
+        if self.dark {
+            mix(self.bg_surface, self.bg_canvas, 0.45)
+        } else {
+            self.bg_surface
+        }
+    }
 }
 
 /// Detects whether Windows 11/10 is currently in Light Mode (`AppsUseLightTheme == 1`).
@@ -51,9 +79,9 @@ pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
     let concrete = match choice {
         ThemeChoice::FollowSystem => {
             if os_prefers_light() {
-                ThemeChoice::FluentLight
+                ThemeChoice::WorkspaceLight
             } else {
-                ThemeChoice::EmeraldDark
+                ThemeChoice::RelayDark
             }
         }
         other => other,
@@ -71,39 +99,42 @@ pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
             text_primary: rgb(232, 241, 245),
             text_muted: rgb(140, 163, 176),
             accent: rgb(16, 185, 129),
+            on_accent: rgb(10, 18, 16),
             success: rgb(52, 211, 153),
             warning: rgb(245, 158, 11),
             danger: rgb(239, 68, 68),
         },
         ThemeChoice::RelayDark => VaultPalette {
             dark: true,
-            bg_canvas: rgb(9, 19, 17),
-            bg_sidebar: rgb(13, 27, 24),
-            bg_surface: rgb(18, 37, 33),
-            bg_elevated: rgb(24, 49, 43),
-            selection_bg: rgb(21, 61, 52),
-            border: rgb(31, 61, 54),
-            text_primary: rgb(232, 244, 240),
-            text_muted: rgb(134, 168, 159),
-            accent: rgb(34, 197, 155),
-            success: rgb(52, 211, 153),
-            warning: rgb(245, 158, 11),
-            danger: rgb(248, 113, 113),
+            bg_canvas: rgb(4, 19, 17),
+            bg_sidebar: rgb(13, 34, 30),
+            bg_surface: rgb(22, 58, 49),
+            bg_elevated: rgb(20, 48, 41),
+            selection_bg: rgb(23, 91, 66),
+            border: rgb(64, 104, 94),
+            text_primary: rgb(242, 252, 249),
+            text_muted: rgb(187, 207, 202),
+            accent: rgb(91, 243, 212),
+            on_accent: rgb(4, 19, 17),
+            success: rgb(91, 243, 170),
+            warning: rgb(255, 208, 151),
+            danger: rgb(255, 139, 139),
         },
         ThemeChoice::ObsidianDark => VaultPalette {
             dark: true,
-            bg_canvas: rgb(15, 16, 22),
-            bg_sidebar: rgb(20, 22, 30),
-            bg_surface: rgb(26, 29, 40),
-            bg_elevated: rgb(35, 39, 54),
-            selection_bg: rgb(74, 46, 30),
-            border: rgb(48, 53, 72),
-            text_primary: rgb(238, 240, 246),
-            text_muted: rgb(148, 154, 176),
-            accent: rgb(234, 118, 53),
-            success: rgb(52, 211, 153),
-            warning: rgb(251, 191, 36),
-            danger: rgb(248, 113, 113),
+            bg_canvas: rgb(21, 21, 29),
+            bg_sidebar: rgb(41, 43, 51),
+            bg_surface: rgb(63, 65, 77),
+            bg_elevated: rgb(54, 56, 66),
+            selection_bg: rgb(108, 76, 40),
+            border: rgb(110, 112, 126),
+            text_primary: rgb(245, 245, 248),
+            text_muted: rgb(196, 197, 207),
+            accent: rgb(250, 204, 68),
+            on_accent: rgb(21, 21, 29),
+            success: rgb(120, 224, 160),
+            warning: rgb(255, 190, 120),
+            danger: rgb(255, 160, 160),
         },
         ThemeChoice::FluentDark => VaultPalette {
             dark: true,
@@ -116,39 +147,42 @@ pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
             text_primary: rgb(242, 242, 242),
             text_muted: rgb(162, 162, 162),
             accent: rgb(96, 205, 255),
+            on_accent: rgb(10, 18, 16),
             success: rgb(108, 203, 95),
             warning: rgb(252, 225, 0),
             danger: rgb(255, 153, 164),
         },
         ThemeChoice::SolarizedDark => VaultPalette {
             dark: true,
-            bg_canvas: rgb(0, 43, 54),
-            bg_sidebar: rgb(5, 50, 62),
-            bg_surface: rgb(7, 54, 66),
-            bg_elevated: rgb(14, 66, 80),
-            selection_bg: rgb(14, 84, 98),
-            border: rgb(28, 82, 96),
-            text_primary: rgb(238, 232, 213),
-            text_muted: rgb(147, 161, 161),
-            accent: rgb(42, 161, 152),
-            success: rgb(133, 153, 0),
-            warning: rgb(181, 137, 0),
-            danger: rgb(220, 50, 47),
+            bg_canvas: rgb(0, 38, 49),
+            bg_sidebar: rgb(4, 57, 68),
+            bg_surface: rgb(11, 84, 93),
+            bg_elevated: rgb(8, 70, 80),
+            selection_bg: rgb(5, 84, 94),
+            border: rgb(74, 134, 140),
+            text_primary: rgb(253, 246, 227),
+            text_muted: rgb(178, 197, 196),
+            accent: rgb(46, 227, 232),
+            on_accent: rgb(0, 38, 49),
+            success: rgb(181, 214, 60),
+            warning: rgb(255, 206, 92),
+            danger: rgb(255, 160, 148),
         },
         ThemeChoice::WorkspaceLight => VaultPalette {
             dark: false,
-            bg_canvas: rgb(248, 250, 252),
-            bg_sidebar: rgb(241, 245, 249),
+            bg_canvas: rgb(255, 255, 255),
+            bg_sidebar: rgb(237, 243, 250),
             bg_surface: rgb(255, 255, 255),
-            bg_elevated: rgb(238, 242, 247),
-            selection_bg: rgb(219, 234, 254),
-            border: rgb(203, 213, 225),
-            text_primary: rgb(15, 23, 42),
-            text_muted: rgb(100, 116, 139),
-            accent: rgb(37, 99, 235),
-            success: rgb(22, 163, 74),
-            warning: rgb(217, 119, 6),
-            danger: rgb(220, 38, 38),
+            bg_elevated: rgb(226, 235, 246),
+            selection_bg: rgb(211, 230, 255),
+            border: rgb(181, 203, 224),
+            text_primary: rgb(16, 35, 68),
+            text_muted: rgb(73, 97, 129),
+            accent: rgb(20, 89, 196),
+            on_accent: rgb(255, 255, 255),
+            success: rgb(15, 118, 60),
+            warning: rgb(147, 68, 0),
+            danger: rgb(185, 28, 28),
         },
         ThemeChoice::FluentLight => VaultPalette {
             dark: false,
@@ -161,6 +195,7 @@ pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
             text_primary: rgb(22, 30, 38),
             text_muted: rgb(94, 108, 124),
             accent: rgb(0, 103, 192),
+            on_accent: Color32::WHITE,
             success: rgb(16, 124, 65),
             warning: rgb(180, 95, 6),
             danger: rgb(196, 43, 28),
@@ -176,6 +211,7 @@ pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
             text_primary: rgb(20, 34, 28),
             text_muted: rgb(88, 110, 100),
             accent: rgb(5, 150, 105),
+            on_accent: Color32::WHITE,
             success: rgb(5, 150, 105),
             warning: rgb(180, 83, 9),
             danger: rgb(185, 28, 28),
@@ -188,7 +224,7 @@ pub fn apply_theme(ctx: &egui::Context, choice: ThemeChoice) -> VaultPalette {
     apply_appearance(ctx, choice, UiDensity::Standard, 100)
 }
 
-/// Applies `choice`, `density`, and `font_scale_pct` (`90..=120`) onto an `egui::Context`.
+/// Applies `choice`, `density`, and `font_scale_pct` (`85..=125`) onto an `egui::Context`.
 pub fn apply_appearance(
     ctx: &egui::Context,
     choice: ThemeChoice,
@@ -203,7 +239,7 @@ pub fn apply_appearance(
     };
 
     v.panel_fill = p.bg_sidebar;
-    v.window_fill = p.bg_surface;
+    v.window_fill = p.bg_sidebar;
     v.extreme_bg_color = p.bg_canvas;
     v.faint_bg_color = p.bg_elevated;
     v.selection.bg_fill = p.selection_bg;
@@ -211,33 +247,48 @@ pub fn apply_appearance(
     v.hyperlink_color = p.accent;
     v.override_text_color = Some(p.text_primary);
     v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_corner_radius = CornerRadius::same(8);
+    v.window_corner_radius = CornerRadius::same(12);
 
     v.widgets.noninteractive.bg_fill = p.bg_surface;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
 
-    v.widgets.inactive.bg_fill = p.bg_elevated;
+    // `bg_fill` paints checkboxes, radios and slider rails, which must stand out from menus.
+    v.widgets.inactive.bg_fill = mix(p.bg_elevated, p.border, 0.75);
     v.widgets.inactive.weak_bg_fill = p.bg_elevated;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
-    v.widgets.inactive.corner_radius = CornerRadius::same(6);
+    v.widgets.inactive.corner_radius = CornerRadius::same(8);
 
     v.widgets.hovered.bg_fill = p.selection_bg;
     v.widgets.hovered.weak_bg_fill = p.selection_bg;
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
-    v.widgets.hovered.corner_radius = CornerRadius::same(6);
+    v.widgets.hovered.corner_radius = CornerRadius::same(8);
 
     v.widgets.active.bg_fill = p.selection_bg;
     v.widgets.active.weak_bg_fill = p.selection_bg;
     v.widgets.active.bg_stroke = Stroke::new(1.5, p.accent);
     v.widgets.active.fg_stroke = Stroke::new(1.0, p.text_primary);
-    v.widgets.active.corner_radius = CornerRadius::same(6);
+    v.widgets.active.corner_radius = CornerRadius::same(8);
+
+    // Title bars and open combo boxes.
+    v.widgets.open.bg_fill = p.bg_elevated;
+    v.widgets.open.weak_bg_fill = p.bg_elevated;
+    v.widgets.open.bg_stroke = Stroke::new(1.0, p.border);
+    v.widgets.open.fg_stroke = Stroke::new(1.0, p.text_primary);
+    v.widgets.open.corner_radius = CornerRadius::same(8);
 
     ctx.set_visuals(v);
 
-    let scale = (f32::from(font_scale_pct.clamp(85, 125))) / 100.0;
+    // Interface zoom scales text, icons and spacing together, including explicitly sized text.
+    // Only touch it when the preference changes so Ctrl+Plus / Ctrl+Minus are not overridden.
+    let pct = font_scale_pct.clamp(85, 125);
+    let applied_id = egui::Id::unique("rustpass_applied_font_scale");
+    if ctx.data(|d| d.get_temp::<u16>(applied_id)) != Some(pct) {
+        ctx.data_mut(|d| d.insert_temp(applied_id, pct));
+        ctx.set_zoom_factor(f32::from(pct) / 100.0);
+    }
     ctx.all_styles_mut(|style| {
         match density {
             UiDensity::Compact => {
@@ -255,19 +306,19 @@ pub fn apply_appearance(
         }
         style
             .text_styles
-            .insert(TextStyle::Small, FontId::proportional(11.0 * scale));
+            .insert(TextStyle::Small, FontId::proportional(12.0));
         style
             .text_styles
-            .insert(TextStyle::Body, FontId::proportional(13.5 * scale));
+            .insert(TextStyle::Body, FontId::proportional(14.0));
         style
             .text_styles
-            .insert(TextStyle::Button, FontId::proportional(13.0 * scale));
+            .insert(TextStyle::Button, FontId::proportional(14.0));
         style
             .text_styles
-            .insert(TextStyle::Monospace, FontId::monospace(13.0 * scale));
+            .insert(TextStyle::Monospace, FontId::monospace(13.0));
         style
             .text_styles
-            .insert(TextStyle::Heading, FontId::proportional(18.0 * scale));
+            .insert(TextStyle::Heading, FontId::new(19.0, semibold()));
     });
 
     p

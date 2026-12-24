@@ -39,11 +39,11 @@ pub enum ThemeChoice {
     /// Follow OS light/dark preference dynamically.
     FollowSystem,
     /// KeePassXC-inspired Emerald Dark (deep slate + emerald accent).
-    #[default]
     EmeraldDark,
-    /// Relay Dark (deep forest surfaces + crisp emerald accent).
+    /// Relay Dark (deep forest surfaces + mint accent), the default for new installs.
+    #[default]
     RelayDark,
-    /// High-contrast Obsidian Dark (`#12151C` + warm amber-rust accent).
+    /// Obsidian Dark (graphite surfaces + warm amber accent).
     ObsidianDark,
     /// Windows 11 Fluent Dark.
     FluentDark,
@@ -61,12 +61,12 @@ impl ThemeChoice {
     /// All selectable themes in menu order.
     pub const ALL: [Self; 9] = [
         Self::FollowSystem,
-        Self::EmeraldDark,
         Self::RelayDark,
-        Self::ObsidianDark,
-        Self::FluentDark,
-        Self::SolarizedDark,
         Self::WorkspaceLight,
+        Self::SolarizedDark,
+        Self::ObsidianDark,
+        Self::EmeraldDark,
+        Self::FluentDark,
         Self::FluentLight,
         Self::ClassicLight,
     ];
@@ -76,9 +76,9 @@ impl ThemeChoice {
     pub const fn label(self) -> &'static str {
         match self {
             Self::FollowSystem => "Follow Windows Theme",
-            Self::EmeraldDark => "Emerald Vault Dark (Default)",
+            Self::EmeraldDark => "Emerald Vault Dark",
             Self::RelayDark => "Relay Dark",
-            Self::ObsidianDark => "Obsidian Rust Dark",
+            Self::ObsidianDark => "Obsidian Dark",
             Self::FluentDark => "Fluent Dark",
             Self::SolarizedDark => "Solarized Dark",
             Self::WorkspaceLight => "Workspace Light",
@@ -137,7 +137,7 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            theme: ThemeChoice::EmeraldDark,
+            theme: ThemeChoice::RelayDark,
             density: UiDensity::Standard,
             font_scale_pct: 100,
             language: Language::English,
