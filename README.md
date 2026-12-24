@@ -64,10 +64,17 @@
 
 <br/>
 
+| **Entry Templates** |
+|:---:|
+| <img src="assets/screenshots/relay_templates.png" alt="New entry dialog with ten templates and a preview of the included fields" width="92%" /> |
+| *Ten built-in starting points. Fields are stored as ordinary KeePass attributes; extra fields left empty are not saved.* |
+
+<br/>
+
 | **Comprehensive Entry Editor** | **CSPRNG & Diceware Generator** |
 |:---:|:---:|
 | <img src="assets/screenshots/entry_editor.png" alt="Entry Editor Modal" width="100%" /> | <img src="assets/screenshots/password_generator.png" alt="Password Generator Modal" width="100%" /> |
-| *6 tabs: Entry, Advanced, TOTP, History, Auto-Type, Properties.* | *Configurable character sets, EFF Diceware passphrases, entropy meter.* |
+| *Template sections, one-time codes, custom fields, attachments, Auto-Type and history.* | *Configurable character sets, EFF Diceware passphrases, entropy meter.* |
 
 <br/>
 
@@ -271,6 +278,7 @@ RustPass/
 │   ├── kdbx/                # KDBX 3.1 & 4.1 parsers, serializers, and block streams
 │   ├── proxy.rs             # Browser Native Messaging host
 │   ├── search.rs            # Structured search query parser
+│   ├── template.rs          # Built-in templates for new entries
 │   ├── totp/                # RFC 6238 TOTP, Steam Guard & QR code encoder
 │   └── ui/                  # 3-pane layout, modals, command palette, themes
 └── tests/

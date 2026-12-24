@@ -104,6 +104,8 @@ cargo build --release
 - **[2026-10-31] `egui` / `eframe` 0.37 panel & App API** — Implement `eframe::App::logic(&mut self, ctx, frame)` + `eframe::App::ui(&mut self, ui, frame)` and render layout panels through `egui::Panel::{top,bottom,left,right}(...).show(ui, ...)` and `egui::CentralPanel::default().show(ui, ...)` (not legacy `TopBottomPanel`/`SidePanel` on `&Context`); use `ctx.egui_wants_keyboard_input()` and `ui.scope_id()`.
 - **[2026-10-31] Real `keepassxc-cli.exe` interoperability tests** — When spawning `C:\Program Files\KeePassXC\keepassxc-cli.exe` on Windows, always set `.current_dir(r"C:\Program Files\KeePassXC")` so `botan-3.dll` and `Qt6Core.dll` resolve cleanly without loader stalls.
 - **[2026-10-31] Instant keyboard UI (`emil-design-eng`)** — Never animate keyboard-triggered surfaces (`Ctrl+Shift+P` Command Palette, list navigation, shortcuts); reserve tabular/monospace alignment and ellipsis truncation (`break-ui`) for entry columns while showing full secrets/URIs in the right-hand Inspector.
+- **[2026-12-24] Screenshots while the display sleeps** — A real `eframe` window is captured white when the monitor is asleep, and synthetic clicks on file buttons open a real system dialog that blocks the process. Render UI states offscreen with `Context::run_ui` on `new_for_test`, always under a timeout, and never through `RustPassApp::new` (it loads the user's recent files).
+- **[2026-12-24] Relay dialogs** — Build dialogs with `widgets::modal_dialog` / `dialog_buttons` / `form_row`; editors holding typed data ignore the dismiss flag so `Escape` cannot discard it. Multi-line secrets (SSH keys) need a multi-line field: a single-line one replaces pasted newlines.
 
 ### References
 - REAP Inventory & Coverage Matrix: `docs/inventory.md`

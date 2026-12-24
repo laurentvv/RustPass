@@ -5,6 +5,7 @@ pub mod icon;
 pub mod markdown;
 pub mod modals;
 pub mod palette;
+pub mod template_picker;
 pub mod themes;
 pub mod vectors;
 pub mod widgets;

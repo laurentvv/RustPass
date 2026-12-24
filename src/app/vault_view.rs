@@ -6,16 +6,17 @@ use crate::i18n::{Language, Texts, fill, texts};
 use crate::model::{Attachment, Database, Entry, Group};
 use crate::search::{SearchContext, SearchQuery};
 use crate::settings::UiDensity;
+use crate::template::attribute_label;
 use crate::totp::TotpConfig;
 use crate::ui::markdown::{is_safe_http_url, render_markdown_preview};
 use crate::ui::modals::build_qr_texture;
 use crate::ui::palette::PaletteAction;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
-use crate::ui::vectors::{Icon, draw_icon};
+use crate::ui::vectors::{Icon, draw_icon, keepass_icon};
 use crate::ui::widgets::{
-    EntryRow, TreeRow, accent_button, card, card_divider, countdown_ring, entry_row, field_label,
-    field_row, icon_button, icon_button_colored, nav_row, paint_gradient, primary_button,
-    secondary_button, section_header, semibold_text, tree_row,
+    EntryRow, TreeRow, accent_button, card, card_divider, countdown_ring, dialog_buttons,
+    entry_row, field_label, field_row, icon_button, icon_button_colored, modal_dialog, nav_row,
+    paint_gradient, primary_button, secondary_button, section_header, semibold_text, tree_row,
 };
 use eframe::egui::{self, Align, Layout, RichText, Sense, UiBuilder, vec2};
 use std::collections::HashSet;
@@ -49,17 +50,9 @@ fn has_totp(entry: &Entry) -> bool {
 
 /// Maps the standard `KeePass` icon number of an entry to the closest vector icon.
 fn entry_icon(entry: &Entry) -> Icon {
-    match entry.icon_id {
-        1 | 16 | 35 => Icon::Network,
-        3 | 8 => Icon::Server,
-        6 | 27 | 38 => Icon::Database,
-        7 | 10 | 22 | 28 | 41 | 44 => Icon::Note,
-        18 | 23 => Icon::Monitor,
-        20 | 34 => Icon::Settings,
-        29 | 30 => Icon::Terminal,
-        33 => Icon::Code,
-        _ if entry.password.is_empty() && !entry.notes.trim().is_empty() => Icon::Note,
-        _ => Icon::Key,
+    match keepass_icon(entry.icon_id) {
+        Icon::Key if entry.password.is_empty() && !entry.notes.trim().is_empty() => Icon::Note,
+        icon => icon,
     }
 }
 
@@ -940,6 +933,7 @@ impl DetailView<'_> {
 
     fn attributes(&mut self, ui: &mut egui::Ui) {
         let (t, palette, entry) = (self.t, self.palette, self.entry);
+        let lang = t.lang;
         if entry.custom_attributes.is_empty() {
             return;
         }
@@ -959,7 +953,7 @@ impl DetailView<'_> {
                     field_row(
                         ui,
                         1 + usize::from(attr.protected),
-                        |ui| field_label(ui, &attr.key, &palette),
+                        |ui| field_label(ui, attribute_label(&attr.key, lang), &palette),
                         |ui| {
                             if attr.protected {
                                 secret_label(ui, attr.value.as_str(), revealed);
@@ -968,7 +962,7 @@ impl DetailView<'_> {
                             }
                         },
                         |ui| {
-                            let tip = fill(t.copy_named, &[&attr.key]);
+                            let tip = fill(t.copy_named, &[&attribute_label(&attr.key, lang)]);
                             if icon_button(ui, Icon::Copy, &palette, &tip).clicked() {
                                 self.deferred.copy =
                                     Some(("attribute", attr.value.as_str().to_string()));
@@ -1328,10 +1322,7 @@ fn reveal_button(ui: &mut egui::Ui, revealed: bool, t: &Texts, palette: &VaultPa
 
 fn strength_label(ui: &mut egui::Ui, entry: &Entry, lang: Language, palette: &VaultPalette) {
     let estimate = estimate_password(entry.password.as_str());
-    let name = match lang {
-        Language::English => estimate.level.label_en(),
-        Language::French => estimate.level.label_fr(),
-    };
+    let name = estimate.level.label(lang);
     let color = match estimate.level {
         StrengthLevel::Strong | StrengthLevel::Excellent => palette.text_muted,
         level => strength_color(level, palette),
@@ -1365,28 +1356,6 @@ fn save_attachment(attachment: &Attachment) -> std::io::Result<()> {
     }
 }
 
-fn dialog<R>(
-    ctx: &egui::Context,
-    title: &str,
-    palette: &VaultPalette,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> (R, bool) {
-    let frame = egui::Frame::popup(&ctx.global_style())
-        .fill(palette.bg_sidebar)
-        .corner_radius(14.0)
-        .inner_margin(20.0);
-    let modal = egui::Modal::new(egui::Id::unique("rustpass_group_dialog"))
-        .frame(frame)
-        .show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.label(semibold_text(title, 19.0).color(palette.text_primary));
-            ui.add_space(8.0);
-            add(ui)
-        });
-    let close = modal.should_close();
-    (modal.inner, close)
-}
-
 fn name_dialog(
     ctx: &egui::Context,
     title: &str,
@@ -1395,7 +1364,7 @@ fn name_dialog(
     palette: &VaultPalette,
     t: &Texts,
 ) -> DialogResult {
-    let (result, dismissed) = dialog(ctx, title, palette, |ui| {
+    let (result, dismissed) = modal_dialog(ctx, "group_dialog", title, 340.0, palette, |ui| {
         let field = ui.add(
             egui::TextEdit::singleline(name)
                 .hint_text(t.sidebar_group_hint)
@@ -1431,7 +1400,7 @@ fn confirm_dialog(
     palette: &VaultPalette,
     t: &Texts,
 ) -> DialogResult {
-    let (result, dismissed) = dialog(ctx, title, palette, |ui| {
+    let (result, dismissed) = modal_dialog(ctx, "group_dialog", title, 340.0, palette, |ui| {
         ui.label(RichText::new(body).color(palette.text_muted));
         ui.add_space(14.0);
         let button =
@@ -1449,23 +1418,4 @@ fn confirm_dialog(
         DialogResult::Open if dismissed => DialogResult::Cancelled,
         other => other,
     }
-}
-
-/// Right-aligned `[cancel] [confirm]`; returns which one was clicked.
-fn dialog_buttons(
-    ui: &mut egui::Ui,
-    confirm: egui::Button<'_>,
-    enabled: bool,
-    palette: &VaultPalette,
-    t: &Texts,
-) -> (bool, bool) {
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let ok = ui.add_enabled(enabled, confirm).clicked();
-            let cancel = ui.add(secondary_button(t.cancel, palette)).clicked();
-            (ok, cancel)
-        })
-        .inner
-    })
-    .inner
 }

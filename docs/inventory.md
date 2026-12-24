@@ -98,6 +98,6 @@ All Rust code and assets in `RustPass` (`d:\git\RustPass`) are **100% clean-room
 - **Core Cryptography & Storage (`KDBX 4.0 / 4.1` & `KDBX 3.1`)**: ✅ Complete bidirectional binary interoperability with KeePassXC 2.8.0 (Argon2id, Argon2d, AES-KDF; ChaCha20, AES-256-CBC; HMAC-SHA-256 block stream; Salsa20/ChaCha20 inner protected stream; GZip; `.keyx` v2.0 & v1.0 key files; attachments; history; merge).
 - **2FA / Password Generation / Security Audit**: ✅ RFC 6238 TOTP (SHA-1/256/512 + Steam + QR), CSPRNG & Diceware generators, entropy estimator, Vault Health Check + HIBP offline check.
 - **CLI (`rustpass-cli`)**: ✅ All 25 `keepassxc-cli` commands implemented with matching flags.
-- **Desktop GUI (`rustpass`)**: ✅ Full 3-pane vault manager (`egui`/`eframe` 0.37), multi-vault tabs, timed clipboard auto-clear, Auto-Type, Command Palette, 6 themes + Follow Windows Theme, bilingual EN/FR.
+- **Desktop GUI (`rustpass`)**: ✅ Full 3-pane vault manager (`egui`/`eframe` 0.37), multi-vault tabs, timed clipboard auto-clear, Auto-Type, Command Palette, 6 themes + Follow Windows Theme, bilingual EN/FR, entry templates.
 - **Browser Proxy (`rustpass-proxy`)**: 🟡 Native Messaging binary framing & JSON protocol core implemented; full browser extension pairing UX partial.
 - **Hardware YubiKey / SSH Agent / Passkeys / KeeShare**: ❌ Out of scope for clean-room v0.1 (explicitly reported).

@@ -489,6 +489,141 @@ pub fn input_field(
     (response, clicked)
 }
 
+/// Centered modal with a title and a close button, shared by every dialog.
+///
+/// Returns the content result and whether the user dismissed the dialog (close button, `Escape`
+/// or a click outside).
+pub fn modal_dialog<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    palette: &VaultPalette,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    let (result, closed, dismissed) = dialog(ctx, id, title, width, palette, add);
+    (result, closed || dismissed)
+}
+
+/// [`modal_dialog`] for a form: only its close button leaves it, so `Escape` or a click outside
+/// cannot throw away what was typed.
+pub fn form_dialog<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    palette: &VaultPalette,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    let (result, closed, _) = dialog(ctx, id, title, width, palette, add);
+    (result, closed)
+}
+
+/// Returns the content result, whether the close button was clicked, and whether `Escape` or a
+/// click outside asked to leave.
+fn dialog<R>(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    width: f32,
+    palette: &VaultPalette,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool, bool) {
+    let frame = egui::Frame::popup(&ctx.global_style())
+        .fill(palette.bg_sidebar)
+        .corner_radius(14.0)
+        .inner_margin(20.0);
+    let modal = egui::Modal::new(egui::Id::unique(("rustpass_dialog", id)))
+        .frame(frame)
+        .show(ctx, |ui| {
+            ui.set_width(width.min(ctx.content_rect().width() - 72.0));
+            let closed = ui
+                .horizontal(|ui| {
+                    ui.label(semibold_text(title, 19.0).color(palette.text_primary));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        icon_button(ui, Icon::Close, palette, "Esc").clicked()
+                    })
+                    .inner
+                })
+                .inner;
+            ui.add_space(8.0);
+            (add(ui), closed)
+        });
+    let dismissed = modal.should_close();
+    let (result, closed) = modal.inner;
+    (result, closed, dismissed)
+}
+
+/// Right-aligned `[cancel] [confirm]`; returns which one was clicked.
+pub fn dialog_buttons(
+    ui: &mut egui::Ui,
+    confirm: egui::Button<'_>,
+    enabled: bool,
+    palette: &VaultPalette,
+    t: &crate::i18n::Texts,
+) -> (bool, bool) {
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let ok = ui.add_enabled(enabled, confirm).clicked();
+            let cancel = ui.add(secondary_button(t.cancel, palette)).clicked();
+            (ok, cancel)
+        })
+        .inner
+    })
+    .inner
+}
+
+/// One form line: a fixed-width label, then the control filling the rest of the line.
+pub fn form_row<R>(
+    ui: &mut Ui,
+    label: &str,
+    palette: &VaultPalette,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(150.0, 40.0), Sense::hover());
+        let text = elided(
+            ui,
+            label,
+            FontId::proportional(14.0),
+            palette.text_primary,
+            rect.width() - 8.0,
+        );
+        let pos = pos2(rect.left(), rect.center().y - text.size().y / 2.0);
+        ui.painter().galley(pos, text, palette.text_primary);
+        add(ui)
+    })
+    .inner
+}
+
+/// Row of mutually exclusive choices; returns the newly clicked one.
+pub fn segmented<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    current: T,
+    choices: &[(T, &str)],
+    palette: &VaultPalette,
+) -> Option<T> {
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for &(value, label) in choices {
+            let selected = value == current;
+            let text = RichText::new(label).size(13.5).color(if selected {
+                palette.text_primary
+            } else {
+                palette.text_muted
+            });
+            let button = egui::Button::selectable(selected, text)
+                .corner_radius(8.0)
+                .min_size(vec2(0.0, 30.0));
+            if ui.add(button).clicked() && !selected {
+                clicked = Some(value);
+            }
+        }
+    });
+    clicked
+}
+
 /// Collapsible section title with a chevron; returns whether the section is open.
 pub fn section_header(
     ui: &mut Ui,

@@ -5,18 +5,25 @@
 use crate::crypto::kdf::calibrate_argon2id;
 use crate::generator::{DicewareOptions, PasswordGeneratorOptions, estimate_password};
 use crate::health::{AuditReport, FindingKind};
-use crate::i18n::Language;
-use crate::i18n::Texts;
+use crate::i18n::{Language, Texts};
 use crate::model::{
     Argon2Variant, Attachment, CipherAlgorithm, CustomAttribute, Database, Entry, KdbxVersion,
     KdfConfig, ProtectedString,
 };
+use crate::template::{EntryTemplate, FieldKind, TemplateField};
 use crate::totp::TotpConfig;
 use crate::totp::qr::QrMatrix;
 use crate::ui::markdown::render_markdown_preview;
-use crate::ui::themes::{VaultPalette, strength_color};
+use crate::ui::themes::{VaultPalette, mix, strength_color};
+use crate::ui::vectors::Icon;
+use crate::ui::widgets::{
+    dialog_buttons, form_dialog, form_row, icon_button, input_field, modal_dialog, primary_button,
+    segmented, semibold_text,
+};
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
+use std::collections::BTreeSet;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 /// Active tab inside the Entry Editor modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -56,6 +63,37 @@ pub struct EntryEditorModal {
     pub new_attr_protected: bool,
     pub qr_cache: Option<(String, TextureHandle)>,
     pub error_msg: Option<String>,
+    /// Fields of the template a new entry was started from.
+    template: Option<ActiveTemplate>,
+    /// Protected template fields currently shown in clear.
+    revealed: BTreeSet<&'static str>,
+    /// Whether the title takes the keyboard on the next frame.
+    focus_title: bool,
+}
+
+/// Fields of the chosen template in the language used when the entry was started.
+struct ActiveTemplate {
+    username: Option<&'static str>,
+    password: Option<&'static str>,
+    url: Option<&'static str>,
+    /// Title of the section made of the standard credential fields, if the template has one.
+    credentials: Option<&'static str>,
+    /// Custom attributes by section title.
+    sections: Vec<(&'static str, Vec<TemplateField>)>,
+    lang: Language,
+}
+
+/// Heading above the fields of one template section.
+fn section_title(ui: &mut egui::Ui, title: &str, palette: &VaultPalette) {
+    ui.add_space(6.0);
+    ui.label(semibold_text(title, 14.5).color(palette.text_primary));
+}
+
+impl ActiveTemplate {
+    fn contains_key(&self, key: &str) -> bool {
+        let mut fields = self.sections.iter().flat_map(|(_, fields)| fields);
+        fields.any(|f| f.key() == key)
+    }
 }
 
 impl Default for EntryEditorModal {
@@ -76,6 +114,9 @@ impl Default for EntryEditorModal {
             new_attr_protected: true,
             qr_cache: None,
             error_msg: None,
+            template: None,
+            revealed: BTreeSet::new(),
+            focus_title: false,
         }
     }
 }
@@ -111,6 +152,47 @@ impl EntryEditorModal {
         self.active_tab = EditorTab::General;
         self.qr_cache = None;
         self.error_msg = None;
+        self.template = None;
+        self.revealed.clear();
+        self.notes_mode = NotesEditorMode::Source;
+        self.focus_title = self.is_new;
+    }
+
+    /// Prepares the new entry opened by [`Self::open_new`] with the fields of `template`.
+    pub fn apply_template(&mut self, template: &EntryTemplate, lang: Language) {
+        self.draft.icon_id = template.icon_id;
+        if !template.suggest_credentials {
+            self.draft.username.clear();
+            zeroize::Zeroize::zeroize(&mut self.password_plain);
+        }
+        let name = |kind| template.standard_label(kind).map(|l| l.get(lang));
+        let mut active = ActiveTemplate {
+            username: name(FieldKind::Username),
+            password: name(FieldKind::Password),
+            url: name(FieldKind::Url),
+            credentials: template.credentials_title().map(|l| l.get(lang)),
+            sections: Vec::new(),
+            lang,
+        };
+        for section in template.sections {
+            let fields: Vec<_> = section
+                .fields
+                .iter()
+                .filter(|f| f.kind.is_custom())
+                .copied()
+                .collect();
+            for field in &fields {
+                self.draft.custom_attributes.push(CustomAttribute {
+                    key: field.key().to_string(),
+                    value: ProtectedString::new(""),
+                    protected: field.kind.is_secret(),
+                });
+            }
+            if !fields.is_empty() {
+                active.sections.push((section.title.get(lang), fields));
+            }
+        }
+        self.template = Some(active);
     }
 
     /// Opens the modal to edit an existing `entry`.
@@ -129,6 +211,10 @@ impl EntryEditorModal {
         self.active_tab = EditorTab::General;
         self.qr_cache = None;
         self.error_msg = None;
+        self.template = None;
+        self.revealed.clear();
+        self.notes_mode = NotesEditorMode::Source;
+        self.focus_title = self.is_new;
     }
 
     /// Renders the Entry Editor window and returns `Some(SavedEntryPayload)` when saved.
@@ -143,137 +229,135 @@ impl EntryEditorModal {
             return None;
         }
 
-        let win_title = if self.is_new {
+        let title = if self.is_new {
             t.ed_new_title
         } else {
             t.ed_edit_title
         };
-        let mut committed = None;
-        let mut cancel_clicked = false;
-
-        egui::Window::new(win_title)
-            .collapsible(false)
-            .resizable(true)
-            .default_size([590.0, 480.0])
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.active_tab, EditorTab::General, t.ed_tab_general);
-                    ui.selectable_value(&mut self.active_tab, EditorTab::Totp, t.ed_tab_totp);
-                    ui.selectable_value(
-                        &mut self.active_tab,
-                        EditorTab::Attributes,
-                        format!(
-                            "{} ({})",
-                            t.ed_tab_attributes,
-                            self.draft.custom_attributes.len()
-                        ),
-                    );
-                    ui.selectable_value(
-                        &mut self.active_tab,
-                        EditorTab::Attachments,
-                        format!(
-                            "{} ({})",
-                            t.ed_tab_attachments,
-                            self.draft.attachments.len()
-                        ),
-                    );
-                    ui.selectable_value(
-                        &mut self.active_tab,
-                        EditorTab::AutoType,
-                        t.ed_tab_autotype,
-                    );
-                    ui.selectable_value(
-                        &mut self.active_tab,
-                        EditorTab::History,
-                        format!("{} ({})", t.ed_tab_history, self.draft.history.len()),
-                    );
-                });
-                ui.separator();
+        let body_height = (ctx.content_rect().height() - 236.0).max(160.0);
+        // A click outside or Escape must not throw away what was typed: only the close and
+        // cancel buttons leave the editor.
+        let ((committed, cancelled), closed) =
+            form_dialog(ctx, "entry_editor", title, 660.0, palette, |ui| {
+                let attributes = format!(
+                    "{} ({})",
+                    t.ed_tab_attributes,
+                    self.draft.custom_attributes.len()
+                );
+                let attachments = format!(
+                    "{} ({})",
+                    t.ed_tab_attachments,
+                    self.draft.attachments.len()
+                );
+                let history = format!("{} ({})", t.ed_tab_history, self.draft.history.len());
+                let tabs = [
+                    (EditorTab::General, t.ed_tab_general),
+                    (EditorTab::Totp, t.ed_tab_totp),
+                    (EditorTab::Attributes, attributes.as_str()),
+                    (EditorTab::Attachments, attachments.as_str()),
+                    (EditorTab::AutoType, t.ed_tab_autotype),
+                    (EditorTab::History, history.as_str()),
+                ];
+                let shown = if self.is_new { &tabs[..5] } else { &tabs[..] };
+                if let Some(tab) = segmented(ui, self.active_tab, shown, palette) {
+                    self.active_tab = tab;
+                }
+                ui.add_space(8.0);
 
                 egui::ScrollArea::vertical()
-                    .max_height(360.0)
-                    .show(ui, |ui| match self.active_tab {
-                        EditorTab::General => self.ui_general(ui, palette, t, gen_opts),
-                        EditorTab::Totp => self.ui_totp(ctx, ui, palette, t),
-                        EditorTab::Attributes => self.ui_attributes(ui, t),
-                        EditorTab::Attachments => self.ui_attachments(ui, t),
-                        EditorTab::AutoType => self.ui_autotype(ui, t),
-                        EditorTab::History => self.ui_history(ui, t),
+                    .id_salt(("entry_editor_tab", self.active_tab as u8))
+                    .max_height(body_height)
+                    .min_scrolled_height(body_height.min(420.0))
+                    .show(ui, |ui| {
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin {
+                                right: 12,
+                                ..egui::Margin::ZERO
+                            })
+                            .show(ui, |ui| match self.active_tab {
+                                EditorTab::General => self.ui_general(ui, palette, t, gen_opts),
+                                EditorTab::Totp => self.ui_totp(ctx, ui, palette, t),
+                                EditorTab::Attributes => self.ui_attributes(ui, palette, t),
+                                EditorTab::Attachments => self.ui_attachments(ui, palette, t),
+                                EditorTab::AutoType => self.ui_autotype(ui, t),
+                                EditorTab::History => self.ui_history(ui, t),
+                            });
                     });
 
                 if let Some(ref err) = self.error_msg {
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                     ui.colored_label(palette.danger, err);
                 }
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui
-                        .button(
-                            RichText::new(t.ed_save_entry)
-                                .strong()
-                                .color(palette.accent),
-                        )
-                        .clicked()
-                    {
-                        if self.draft.title.trim().is_empty() {
-                            self.error_msg = Some(t.ed_title_required.to_string());
-                        } else {
-                            let mut saved = self.draft.clone();
-                            saved.title = saved.title.trim().to_string();
-                            saved.password = ProtectedString::new(self.password_plain.clone());
-                            saved.tags = self
-                                .tags_csv
-                                .split(',')
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string)
-                                .collect();
-                            let trimmed_otp = self.otp_raw.trim();
-                            if trimmed_otp.is_empty() {
-                                saved.otp = None;
-                                committed = Some(SavedEntryPayload {
-                                    is_new: self.is_new,
-                                    target_group_uuid: self.target_group_uuid,
-                                    entry: saved,
-                                });
-                            } else {
-                                match TotpConfig::parse(trimmed_otp) {
-                                    Ok(mut cfg) => {
-                                        if cfg.issuer.is_empty() {
-                                            cfg.issuer.clone_from(&saved.title);
-                                        }
-                                        if cfg.account.is_empty() {
-                                            cfg.account.clone_from(&saved.username);
-                                        }
-                                        saved.otp =
-                                            Some(ProtectedString::new(cfg.to_otpauth_uri()));
-                                        committed = Some(SavedEntryPayload {
-                                            is_new: self.is_new,
-                                            target_group_uuid: self.target_group_uuid,
-                                            entry: saved,
-                                        });
-                                    }
-                                    Err(e) => {
-                                        self.error_msg = Some(e.to_string());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if ui.button(t.cancel).clicked() {
-                        cancel_clicked = true;
-                    }
-                });
+                ui.add_space(12.0);
+                let save = primary_button(t.ed_save_entry, palette);
+                let (save, cancel) = dialog_buttons(ui, save, true, palette, t);
+                let committed = if save { self.commit(t) } else { None };
+                (committed, cancel)
             });
 
-        if committed.is_some() || cancel_clicked {
-            zeroize::Zeroize::zeroize(&mut self.password_plain);
-            zeroize::Zeroize::zeroize(&mut self.otp_raw);
-            self.open = false;
+        if committed.is_some() || cancelled || closed {
+            self.close();
         }
         committed
+    }
+
+    /// Closes the editor and wipes every plaintext secret it held.
+    fn close(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.password_plain);
+        zeroize::Zeroize::zeroize(&mut self.otp_raw);
+        zeroize::Zeroize::zeroize(&mut self.new_attr_val);
+        self.draft = Entry::new("");
+        self.template = None;
+        self.revealed.clear();
+        self.open = false;
+    }
+
+    /// Validates the draft and turns it into a saved entry, or explains what is wrong.
+    pub(crate) fn commit(&mut self, t: &'static Texts) -> Option<SavedEntryPayload> {
+        if self.draft.title.trim().is_empty() {
+            self.error_msg = Some(t.ed_title_required.to_string());
+            return None;
+        }
+        let mut entry = self.draft.clone();
+        entry.title = entry.title.trim().to_string();
+        entry.password = ProtectedString::new(self.password_plain.clone());
+        entry.tags = self
+            .tags_csv
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        if let Some(ref template) = self.template {
+            entry
+                .custom_attributes
+                .retain(|a| !a.value.is_empty() || !template.contains_key(&a.key));
+        }
+        let seed = self.otp_raw.trim();
+        entry.otp = if seed.is_empty() {
+            None
+        } else {
+            match TotpConfig::parse(seed) {
+                Ok(mut cfg) => {
+                    if cfg.issuer.is_empty() {
+                        cfg.issuer.clone_from(&entry.title);
+                    }
+                    if cfg.account.is_empty() {
+                        cfg.account.clone_from(&entry.username);
+                    }
+                    Some(ProtectedString::new(cfg.to_otpauth_uri()))
+                }
+                Err(e) => {
+                    self.error_msg = Some(e.to_string());
+                    return None;
+                }
+            }
+        };
+        Some(SavedEntryPayload {
+            is_new: self.is_new,
+            target_group_uuid: self.target_group_uuid,
+            entry,
+        })
     }
 
     fn ui_general(
@@ -283,144 +367,164 @@ impl EntryEditorModal {
         t: &'static Texts,
         gen_opts: &PasswordGeneratorOptions,
     ) {
-        egui::Grid::new("entry_general_grid")
-            .num_columns(2)
-            .spacing([12.0, 8.0])
-            .striped(false)
-            .show(ui, |ui| {
-                ui.label(t.lbl_title_req);
-                ui.add(egui::TextEdit::singleline(&mut self.draft.title).desired_width(410.0));
-                ui.end_row();
+        let names = self.template.as_ref();
+        let username_label = names.and_then(|n| n.username).unwrap_or(t.lbl_username);
+        let password_label = names.and_then(|n| n.password).unwrap_or(t.lbl_password);
+        let url_label = names.and_then(|n| n.url).unwrap_or(t.ins_url);
 
-                ui.label(t.lbl_username);
-                ui.add(egui::TextEdit::singleline(&mut self.draft.username).desired_width(410.0));
-                ui.end_row();
-
-                ui.label(t.lbl_password);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.password_plain)
-                            .password(!self.show_password)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(275.0),
-                    );
-                    let eye = if self.show_password {
-                        t.btn_hide
-                    } else {
-                        t.btn_show
-                    };
-                    if ui.button(eye).clicked() {
-                        self.show_password = !self.show_password;
-                    }
-                    if ui.button(t.btn_generate).clicked()
-                        && let Ok(pw) = gen_opts.generate()
-                    {
-                        self.password_plain = pw.as_str().to_string();
-                    }
-                });
-                ui.end_row();
-
-                ui.label(t.lbl_entropy);
-                let est = estimate_password(&self.password_plain);
-                let col = strength_color(est.level, palette);
-                ui.horizontal(|ui| {
-                    let frac = (est.entropy_bits / 110.0).clamp(0.0, 1.0) as f32;
-                    ui.add(egui::ProgressBar::new(frac).desired_width(210.0).fill(col));
-                    ui.colored_label(
-                        col,
-                        format!("{:.1} bits — {}", est.entropy_bits, est.level.label_en()),
-                    );
-                });
-                ui.end_row();
-
-                ui.label("URL");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.draft.url)
-                        .hint_text("https://example.com")
-                        .desired_width(410.0),
+        form_row(ui, t.lbl_title_req, palette, |ui| {
+            let (field, _) = input_field(ui, &mut self.draft.title, false, "", None, palette);
+            if self.focus_title {
+                field.request_focus();
+                self.focus_title = false;
+            }
+        });
+        if let Some(title) = names.and_then(|n| n.credentials) {
+            section_title(ui, title, palette);
+        }
+        form_row(ui, username_label, palette, |ui| {
+            input_field(ui, &mut self.draft.username, false, "", None, palette);
+        });
+        form_row(ui, password_label, palette, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(ui, Icon::Dice, palette, t.btn_generate).clicked()
+                    && let Ok(pw) = gen_opts.generate()
+                {
+                    zeroize::Zeroize::zeroize(&mut self.password_plain);
+                    self.password_plain = pw.as_str().to_string();
+                }
+                let (icon, tip) = if self.show_password {
+                    (Icon::EyeOff, t.btn_hide)
+                } else {
+                    (Icon::Eye, t.btn_show)
+                };
+                let masked = !self.show_password;
+                let (_, toggled) = input_field(
+                    ui,
+                    &mut self.password_plain,
+                    masked,
+                    "",
+                    Some((icon, tip)),
+                    palette,
                 );
-                ui.end_row();
-
-                ui.label(t.lbl_tags);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.tags_csv)
-                        .hint_text("infra, prod, ssh")
-                        .desired_width(410.0),
-                );
-                ui.end_row();
-
-                ui.label(t.lbl_expires);
-                ui.checkbox(&mut self.draft.times.expires, t.ed_enable_expiry);
-                ui.end_row();
+                self.show_password ^= toggled;
             });
+        });
+        if !self.password_plain.is_empty() {
+            let est = estimate_password(&self.password_plain);
+            let color = strength_color(est.level, palette);
+            form_row(ui, t.lbl_entropy, palette, |ui| {
+                let fraction = (est.entropy_bits / 110.0).clamp(0.0, 1.0) as f32;
+                strength_bar(ui, 220.0, fraction, color, palette);
+                ui.colored_label(
+                    color,
+                    format!("{} · {:.0} bits", est.level.label(t.lang), est.entropy_bits),
+                );
+            });
+        }
+        form_row(ui, url_label, palette, |ui| {
+            let hint = "https://example.com";
+            input_field(ui, &mut self.draft.url, false, hint, None, palette);
+        });
 
-        ui.add_space(8.0);
+        self.ui_template_fields(ui, palette, t);
+
+        form_row(ui, t.lbl_tags, palette, |ui| {
+            let hint = "infra, prod, ssh";
+            input_field(ui, &mut self.tags_csv, false, hint, None, palette);
+        });
+        form_row(ui, t.lbl_expires, palette, |ui| {
+            ui.checkbox(&mut self.draft.times.expires, t.ed_enable_expiry);
+        });
+
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(t.lbl_notes);
-            ui.separator();
-            ui.selectable_value(&mut self.notes_mode, NotesEditorMode::Source, t.md_source);
-            ui.selectable_value(&mut self.notes_mode, NotesEditorMode::Preview, t.md_preview);
-            ui.selectable_value(&mut self.notes_mode, NotesEditorMode::Split, t.md_split);
+            ui.label(RichText::new(t.lbl_notes).size(14.0));
+            ui.add_space(8.0);
+            let modes = [
+                (NotesEditorMode::Source, t.md_source),
+                (NotesEditorMode::Preview, t.md_preview),
+                (NotesEditorMode::Split, t.md_split),
+            ];
+            if let Some(mode) = segmented(ui, self.notes_mode, &modes, palette) {
+                self.notes_mode = mode;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(t.md_html_disabled)
-                        .size(10.5)
+                        .size(11.5)
                         .color(palette.text_muted),
                 );
             });
         });
+        ui.add_space(4.0);
         match self.notes_mode {
-            NotesEditorMode::Source => {
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.draft.notes)
-                        .desired_rows(6)
-                        .desired_width(f32::INFINITY),
-                );
-            }
+            NotesEditorMode::Source => notes_source(ui, &mut self.draft.notes),
             NotesEditorMode::Preview => {
-                egui::Frame::group(ui.style())
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        egui::ScrollArea::vertical()
-                            .id_salt("editor_notes_preview")
-                            .max_height(150.0)
-                            .show(ui, |ui| {
-                                render_markdown_preview(
-                                    ui,
-                                    &self.draft.notes,
-                                    palette,
-                                    "ed_md_preview",
-                                );
-                            });
-                    });
+                notes_preview(ui, &self.draft.notes, palette, "ed_md_preview");
             }
-            NotesEditorMode::Split => {
-                ui.columns(2, |cols| {
-                    cols[0].add(
-                        egui::TextEdit::multiline(&mut self.draft.notes)
-                            .desired_rows(6)
-                            .desired_width(f32::INFINITY),
-                    );
-                    egui::Frame::group(cols[1].style())
-                        .inner_margin(egui::Margin::same(6))
-                        .show(&mut cols[1], |ui| {
-                            ui.set_min_width(ui.available_width());
-                            egui::ScrollArea::vertical()
-                                .id_salt("editor_notes_split_preview")
-                                .max_height(140.0)
-                                .show(ui, |ui| {
-                                    render_markdown_preview(
-                                        ui,
-                                        &self.draft.notes,
-                                        palette,
-                                        "ed_md_split",
-                                    );
-                                });
-                        });
-                });
+            NotesEditorMode::Split => ui.columns(2, |cols| {
+                notes_source(&mut cols[0], &mut self.draft.notes);
+                notes_preview(&mut cols[1], &self.draft.notes, palette, "ed_md_split");
+            }),
+        }
+    }
+
+    /// Extra fields of the chosen template, grouped by section.
+    fn ui_template_fields(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
+        let Some(ref template) = self.template else {
+            return;
+        };
+        for (title, fields) in &template.sections {
+            section_title(ui, title, palette);
+            for field in fields {
+                let (key, kind) = (field.key(), field.kind);
+                let Some(attr) = self
+                    .draft
+                    .custom_attributes
+                    .iter_mut()
+                    .find(|a| a.key == key)
+                else {
+                    continue;
+                };
+                let mut value = Zeroizing::new(attr.value.as_str().to_string());
+                let revealed = self.revealed.contains(key);
+                let masked = kind.is_secret() && !revealed;
+                let mut toggled = false;
+                let changed = form_row(ui, field.label.get(template.lang), palette, |ui| {
+                    if matches!(kind, FieldKind::Multiline | FieldKind::SecretMultiline) {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if kind.is_secret() {
+                                let (icon, tip) = reveal_icon(revealed, t);
+                                toggled = icon_button(ui, icon, palette, tip).clicked();
+                            }
+                            ui.add(
+                                egui::TextEdit::multiline(&mut *value)
+                                    .password(masked)
+                                    .font(egui::TextStyle::Monospace)
+                                    .desired_rows(3)
+                                    .desired_width(f32::INFINITY),
+                            )
+                        })
+                        .inner
+                    } else {
+                        let trailing = kind.is_secret().then(|| reveal_icon(revealed, t));
+                        let (field, clicked) =
+                            input_field(ui, &mut value, masked, "", trailing, palette);
+                        toggled = clicked;
+                        field
+                    }
+                })
+                .changed();
+                if changed {
+                    attr.value = ProtectedString::new(value.as_str());
+                }
+                if toggled && !self.revealed.remove(key) {
+                    self.revealed.insert(key);
+                }
             }
         }
+        ui.add_space(6.0);
     }
 
     fn ui_totp(
@@ -483,24 +587,24 @@ impl EntryEditorModal {
         }
     }
 
-    fn ui_attributes(&mut self, ui: &mut egui::Ui, t: &'static Texts) {
+    fn ui_attributes(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
         let mut remove_idx = None;
         for (i, attr) in self.draft.custom_attributes.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut attr.key).desired_width(150.0));
-                let mut val = attr.value.as_str().to_string();
+                let mut val = Zeroizing::new(attr.value.as_str().to_string());
                 if ui
                     .add(
-                        egui::TextEdit::singleline(&mut val)
+                        egui::TextEdit::singleline(&mut *val)
                             .password(attr.protected)
                             .desired_width(240.0),
                     )
                     .changed()
                 {
-                    attr.value = ProtectedString::new(val);
+                    attr.value = ProtectedString::new(val.as_str());
                 }
                 ui.checkbox(&mut attr.protected, t.ed_protected);
-                if ui.button(t.btn_remove).clicked() {
+                if icon_button(ui, Icon::Trash, palette, t.btn_remove).clicked() {
                     remove_idx = Some(i);
                 }
             });
@@ -534,7 +638,7 @@ impl EntryEditorModal {
         });
     }
 
-    fn ui_attachments(&mut self, ui: &mut egui::Ui, t: &'static Texts) {
+    fn ui_attachments(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
         if ui.button(t.ed_attach_file).clicked()
             && let Some(path) = rfd::FileDialog::new().pick_file()
             && let Ok(data) = std::fs::read(&path)
@@ -556,13 +660,13 @@ impl EntryEditorModal {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&att.name).strong());
                 ui.label(format!("({} bytes)", att.data.len()));
-                if ui.button(t.btn_export).clicked()
+                if icon_button(ui, Icon::Download, palette, t.btn_export).clicked()
                     && let Some(dest) = rfd::FileDialog::new().set_file_name(&att.name).save_file()
                     && let Err(e) = std::fs::write(&dest, &att.data)
                 {
                     self.error_msg = Some(format!("Attachment export failed: {e}"));
                 }
-                if ui.button(t.btn_remove).clicked() {
+                if icon_button(ui, Icon::Trash, palette, t.btn_remove).clicked() {
                     rm = Some(idx);
                 }
             });
@@ -707,122 +811,148 @@ impl GeneratorModal {
             return None;
         }
         let mut copy_requested = None;
-        let mut open = self.open;
+        let ((), dismissed) = modal_dialog(ctx, "generator", t.gen_title, 480.0, palette, |ui| {
+            let modes = [(false, t.gen_mode_chars), (true, t.gen_mode_diceware)];
+            if let Some(mode) = segmented(ui, self.diceware_mode, &modes, palette) {
+                self.diceware_mode = mode;
+                self.regenerate();
+            }
+            ui.add_space(6.0);
+            let refresh = Some((Icon::Refresh, t.gen_regenerate));
+            let (_, again) = input_field(ui, &mut self.current_output, false, "", refresh, palette);
+            if again {
+                self.regenerate();
+            }
 
-        egui::Window::new(t.gen_title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size([480.0, 340.0])
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    if ui
-                        .selectable_value(&mut self.diceware_mode, false, t.gen_mode_chars)
-                        .clicked()
-                    {
-                        self.regenerate();
-                    }
-                    if ui
-                        .selectable_value(&mut self.diceware_mode, true, t.gen_mode_diceware)
-                        .clicked()
-                    {
-                        self.regenerate();
-                    }
-                });
-                ui.separator();
-
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.current_output)
-                        .desired_rows(2)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(f32::INFINITY),
-                );
-
-                let est = estimate_password(&self.current_output);
-                let col = strength_color(est.level, palette);
-                ui.horizontal(|ui| {
-                    let frac = (est.entropy_bits / 120.0).clamp(0.0, 1.0) as f32;
-                    ui.add(egui::ProgressBar::new(frac).desired_width(220.0).fill(col));
-                    ui.colored_label(
-                        col,
-                        format!(
-                            "{:.1} bits · {} ({})",
-                            est.entropy_bits,
-                            est.level.label_en(),
-                            est.crack_time_display
-                        ),
-                    );
-                });
-
-                ui.add_space(6.0);
-                if self.diceware_mode {
-                    let mut changed = false;
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.dw_opts.word_count, 3..=12)
-                                .text(t.gen_words),
-                        )
-                        .changed();
-                    ui.horizontal(|ui| {
-                        ui.label(t.gen_separator);
-                        changed |= ui
-                            .add(
-                                egui::TextEdit::singleline(&mut self.dw_opts.separator)
-                                    .desired_width(50.0),
-                            )
-                            .changed();
-                        changed |= ui
-                            .checkbox(&mut self.dw_opts.capitalize, t.gen_capitalize)
-                            .changed();
-                        changed |= ui
-                            .checkbox(&mut self.dw_opts.include_number, t.gen_include_digits)
-                            .changed();
-                    });
-                    if changed {
-                        self.regenerate();
-                    }
-                } else {
-                    let mut changed = false;
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(&mut self.pw_opts.length, 6..=64)
-                                .text(t.gen_characters),
-                        )
-                        .changed();
-                    ui.horizontal_wrapped(|ui| {
-                        changed |= ui.checkbox(&mut self.pw_opts.lowercase, "a-z").changed();
-                        changed |= ui.checkbox(&mut self.pw_opts.uppercase, "A-Z").changed();
-                        changed |= ui.checkbox(&mut self.pw_opts.numbers, "0-9").changed();
-                        changed |= ui.checkbox(&mut self.pw_opts.special, "!@#$%").changed();
-                        changed |= ui
-                            .checkbox(&mut self.pw_opts.exclude_similar, t.gen_no_lookalikes)
-                            .changed();
-                        changed |= ui
-                            .checkbox(&mut self.pw_opts.ensure_every_group, t.gen_every_class)
-                            .changed();
-                    });
-                    if changed {
-                        self.regenerate();
-                    }
-                }
-
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button(t.gen_regenerate).clicked() {
-                        self.regenerate();
-                    }
-                    if ui
-                        .button(RichText::new(t.gen_copy).strong().color(palette.accent))
-                        .clicked()
-                    {
-                        copy_requested = Some(self.current_output.clone());
-                    }
-                });
+            let est = estimate_password(&self.current_output);
+            let color = strength_color(est.level, palette);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let fraction = (est.entropy_bits / 120.0).clamp(0.0, 1.0) as f32;
+                strength_bar(ui, 180.0, fraction, color, palette);
+                ui.colored_label(
+                    color,
+                    format!("{} · {:.0} bits", est.level.label(t.lang), est.entropy_bits),
+                )
+                .on_hover_text(est.crack_time_display.as_str());
             });
+            ui.add_space(6.0);
 
-        self.open = open;
+            let mut changed = false;
+            if self.diceware_mode {
+                form_row(ui, t.gen_words, palette, |ui| {
+                    changed |= wide_slider(ui, &mut self.dw_opts.word_count, 3..=12);
+                });
+                form_row(ui, t.gen_separator, palette, |ui| {
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.dw_opts.separator)
+                                .desired_width(60.0),
+                        )
+                        .changed();
+                });
+                changed |= ui
+                    .checkbox(&mut self.dw_opts.capitalize, t.gen_capitalize)
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut self.dw_opts.include_number, t.gen_include_digits)
+                    .changed();
+            } else {
+                form_row(ui, t.gen_length, palette, |ui| {
+                    changed |= wide_slider(ui, &mut self.pw_opts.length, 6..=64);
+                });
+                ui.columns(2, |cols| {
+                    let opts = &mut self.pw_opts;
+                    changed |= cols[0].checkbox(&mut opts.uppercase, "A-Z").changed();
+                    changed |= cols[0].checkbox(&mut opts.numbers, "0-9").changed();
+                    changed |= cols[1].checkbox(&mut opts.lowercase, "a-z").changed();
+                    changed |= cols[1].checkbox(&mut opts.special, "!@#$%").changed();
+                });
+                ui.add_space(6.0);
+                changed |= ui
+                    .checkbox(&mut self.pw_opts.exclude_similar, t.gen_no_lookalikes)
+                    .changed();
+                changed |= ui
+                    .checkbox(&mut self.pw_opts.ensure_every_group, t.gen_every_class)
+                    .changed();
+            }
+            if changed {
+                self.regenerate();
+            }
+
+            ui.add_space(12.0);
+            let (copy, cancel) =
+                dialog_buttons(ui, primary_button(t.gen_copy, palette), true, palette, t);
+            if copy {
+                copy_requested = Some(self.current_output.clone());
+            }
+            if cancel {
+                self.open = false;
+            }
+        });
+        if dismissed {
+            self.open = false;
+        }
         copy_requested
     }
+}
+
+/// Slider filling the rest of a form line, with its value on the right.
+fn wide_slider<N: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+) -> bool {
+    ui.spacing_mut().slider_width = (ui.available_width() - 64.0).max(80.0);
+    ui.add(egui::Slider::new(value, range)).changed()
+}
+
+/// Thin horizontal meter used for password strength.
+fn strength_bar(
+    ui: &mut egui::Ui,
+    width: f32,
+    fraction: f32,
+    color: Color32,
+    palette: &VaultPalette,
+) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 6.0), egui::Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        3.0,
+        mix(palette.bg_canvas, palette.text_primary, 0.16),
+    );
+    let filled =
+        egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * fraction, rect.height()));
+    ui.painter().rect_filled(filled, 3.0, color);
+}
+
+fn reveal_icon(revealed: bool, t: &'static Texts) -> (Icon, &'static str) {
+    if revealed {
+        (Icon::EyeOff, t.btn_hide)
+    } else {
+        (Icon::Eye, t.btn_show)
+    }
+}
+
+fn notes_source(ui: &mut egui::Ui, notes: &mut String) {
+    ui.add(
+        egui::TextEdit::multiline(notes)
+            .desired_rows(7)
+            .margin(egui::Margin::symmetric(10, 8))
+            .desired_width(f32::INFINITY),
+    );
+}
+
+fn notes_preview(ui: &mut egui::Ui, notes: &str, palette: &VaultPalette, id: &str) {
+    egui::Frame::group(ui.style())
+        .inner_margin(egui::Margin::same(10))
+        .show(ui, |ui| {
+            ui.set_min_size(egui::vec2(ui.available_width(), 126.0));
+            egui::ScrollArea::vertical()
+                .id_salt(id)
+                .max_height(170.0)
+                .show(ui, |ui| render_markdown_preview(ui, notes, palette, id));
+        });
 }
 
 /// Vault Security Health Audit modal window.
@@ -849,12 +979,8 @@ impl SecurityAuditModal {
         let mut jump_uuid = None;
         let t = crate::i18n::texts(lang);
 
-        egui::Window::new(t.audit_title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_size([620.0, 440.0])
-            .show(ctx, |ui| {
+        let ((), dismissed) =
+            modal_dialog(ctx, "security_audit", t.audit_title, 660.0, palette, |ui| {
                 let Some(ref rep) = self.report else {
                     ui.label(t.audit_none);
                     return;
@@ -927,6 +1053,8 @@ impl SecurityAuditModal {
                     ui.colored_label(palette.success, t.audit_clean);
                 } else {
                     egui::ScrollArea::vertical()
+                        .auto_shrink([false, true])
+                        .min_scrolled_height(260.0)
                         .max_height(320.0)
                         .show(ui, |ui| {
                             for f in &rep.findings {
@@ -954,12 +1082,18 @@ impl SecurityAuditModal {
                                     if ui.link(&f.entry_path).clicked() {
                                         jump_uuid = Some(f.entry_uuid);
                                     }
-                                    ui.label(format!("— {desc} ({})", f.detail));
+                                    ui.add(
+                                        egui::Label::new(format!("{desc} ({})", f.detail))
+                                            .truncate(),
+                                    );
                                 });
                             }
                         });
                 }
             });
+        if dismissed {
+            open = false;
+        }
 
         if jump_uuid.is_some() {
             open = false;
@@ -1025,28 +1159,31 @@ impl DbSettingsModal {
             return false;
         }
         let mut applied = false;
+        let mut cancelled = false;
         let mut open = self.open;
 
-        egui::Window::new(t.dbs_title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .fixed_size([470.0, 350.0])
-            .show(ctx, |ui| {
+        let ((), dismissed) =
+            modal_dialog(ctx, "vault_settings", t.dbs_title, 560.0, palette, |ui| {
                 egui::Grid::new("db_settings_grid")
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
                         ui.label(t.dbs_vault_name);
-                        ui.text_edit_singleline(&mut self.db_name);
+                        ui.add(egui::TextEdit::singleline(&mut self.db_name).desired_width(320.0));
                         ui.end_row();
 
                         ui.label(t.dbs_description);
-                        ui.text_edit_singleline(&mut self.db_description);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.db_description)
+                                .desired_width(320.0),
+                        );
                         ui.end_row();
 
                         ui.label(t.dbs_default_username);
-                        ui.text_edit_singleline(&mut self.default_username);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.default_username)
+                                .desired_width(320.0),
+                        );
                         ui.end_row();
 
                         ui.label(t.dbs_format);
@@ -1073,15 +1210,15 @@ impl DbSettingsModal {
 
                         if self.is_kdbx4 {
                             ui.label(t.dbs_argon2_memory);
-                            ui.add(egui::Slider::new(&mut self.argon2_mib, 16..=512));
+                            wide_slider(ui, &mut self.argon2_mib, 16..=512);
                             ui.end_row();
 
                             ui.label(t.dbs_argon2_iter);
-                            ui.add(egui::Slider::new(&mut self.argon2_iterations, 1..=32));
+                            wide_slider(ui, &mut self.argon2_iterations, 1..=32);
                             ui.end_row();
 
                             ui.label(t.dbs_argon2_lanes);
-                            ui.add(egui::Slider::new(&mut self.argon2_lanes, 1..=16));
+                            wide_slider(ui, &mut self.argon2_lanes, 1..=16);
                             ui.end_row();
                         }
                     });
@@ -1102,11 +1239,11 @@ impl DbSettingsModal {
                     self.argon2_lanes = parallelism;
                 }
 
-                ui.separator();
-                if ui
-                    .button(RichText::new(t.dbs_apply).strong().color(palette.accent))
-                    .clicked()
-                {
+                ui.add_space(12.0);
+                let apply = primary_button(t.dbs_apply, palette);
+                let (apply, cancel) = dialog_buttons(ui, apply, true, palette, t);
+                cancelled = cancel;
+                if apply {
                     db.meta.database_name.clone_from(&self.db_name);
                     db.meta
                         .database_description
@@ -1135,8 +1272,11 @@ impl DbSettingsModal {
                     applied = true;
                 }
             });
+        if dismissed {
+            open = false;
+        }
 
-        if applied {
+        if applied || cancelled {
             open = false;
         }
         self.open = open;
@@ -1145,16 +1285,17 @@ impl DbSettingsModal {
 }
 
 /// Renders the Keyboard Shortcuts (`F1`) reference modal.
-pub fn show_shortcuts_window(ctx: &egui::Context, open: &mut bool) {
+pub fn show_shortcuts_window(ctx: &egui::Context, open: &mut bool, palette: &VaultPalette) {
     if !*open {
         return;
     }
-    egui::Window::new("Keyboard Shortcuts (KeePassXC Compatible)")
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size([460.0, 360.0])
-        .show(ctx, |ui| {
+    let ((), dismissed) = modal_dialog(
+        ctx,
+        "shortcuts",
+        "Keyboard shortcuts",
+        480.0,
+        palette,
+        |ui| {
             let rows = [
                 ("Ctrl + N", "Create New Encrypted KDBX Vault"),
                 ("Ctrl + O", "Open Existing KDBX Vault"),
@@ -1186,7 +1327,11 @@ pub fn show_shortcuts_window(ctx: &egui::Context, open: &mut bool) {
                         ui.end_row();
                     }
                 });
-        });
+        },
+    );
+    if dismissed {
+        *open = false;
+    }
 }
 
 /// Renders the About dialog.
@@ -1194,26 +1339,26 @@ pub fn show_about_window(ctx: &egui::Context, open: &mut bool, palette: &VaultPa
     if !*open {
         return;
     }
-    egui::Window::new("About RustPass")
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .fixed_size([420.0, 220.0])
-        .show(ctx, |ui| {
-            ui.label(
-                RichText::new(format!("RustPass v{}", env!("CARGO_PKG_VERSION")))
-                    .size(20.0)
-                    .strong()
-                    .color(palette.accent),
-            );
-            ui.add_space(4.0);
-            ui.label("Clean-room MIT-licensed KDBX 4.0 & 3.1 password manager in 100% safe-first Rust.");
-            ui.add_space(8.0);
-            ui.label("• KDF: Argon2id / Argon2d / AES-KDF");
-            ui.label("• Encryption: ChaCha20 (256-bit) & AES-256-CBC + HMAC-SHA-256 Block Stream");
-            ui.label("• 2FA: RFC 6238 TOTP (SHA-1/256/512), Steam Guard & ISO/IEC 18004 QR");
-            ui.label("• Memory Hygiene: Zeroize-on-drop secrets & timed clipboard auto-clear");
-            ui.add_space(6.0);
-            ui.weak("Interoperable with KeePassXC 2.8.0 · Companion binaries: rustpass-cli & rustpass-proxy");
-        });
+    let ((), dismissed) = modal_dialog(ctx, "about", "About RustPass", 480.0, palette, |ui| {
+        ui.label(
+            RichText::new(format!("RustPass v{}", env!("CARGO_PKG_VERSION")))
+                .size(20.0)
+                .strong()
+                .color(palette.accent),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            "Clean-room MIT-licensed KDBX 4.0 & 3.1 password manager in 100% safe-first Rust.",
+        );
+        ui.add_space(8.0);
+        ui.label("• KDF: Argon2id / Argon2d / AES-KDF");
+        ui.label("• Encryption: ChaCha20 (256-bit) & AES-256-CBC + HMAC-SHA-256 Block Stream");
+        ui.label("• 2FA: RFC 6238 TOTP (SHA-1/256/512), Steam Guard & ISO/IEC 18004 QR");
+        ui.label("• Memory Hygiene: Zeroize-on-drop secrets & timed clipboard auto-clear");
+        ui.add_space(6.0);
+        ui.weak("Interoperable with KeePassXC 2.8.0 · Companion binaries: rustpass-cli & rustpass-proxy");
+    });
+    if dismissed {
+        *open = false;
+    }
 }
