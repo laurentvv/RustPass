@@ -24,7 +24,6 @@ path = "src/bin/rustpass-proxy.rs"
 
 [dependencies]
 aes = "0.9.3"
-anyhow = "1.0.104"
 arboard = "3.7.0"
 argon2 = "0.6.0"
 base64 = "0.23.1"
