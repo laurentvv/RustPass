@@ -315,6 +315,50 @@ pub enum CliCommand {
         database: Option<PathBuf>,
     },
 
+    /// Print the value of one `rp://` reference on stdout, and nothing else there.
+    ///
+    /// Treat the output as a secret: do not let it reach a log or a shared terminal.
+    #[command(name = "read")]
+    Read {
+        #[command(flatten)]
+        open: VaultOpenArgs,
+        /// Take the database from this profile of the project.
+        #[arg(long = "profile")]
+        profile: Option<String>,
+        /// Env file that locates the project of `--profile`.
+        #[arg(short = 'e', long = "env-file", default_value = crate::reference::DEFAULT_ENV_FILE)]
+        env_file: PathBuf,
+        /// Alternative location of the local profiles.
+        #[arg(long = "profile-store", requires = "profile")]
+        profile_store: Option<PathBuf>,
+        /// Do not end the output with a line break.
+        #[arg(short = 'n', long = "no-newline")]
+        no_newline: bool,
+        /// Reference to read, such as `rp://Monitoring/Grafana/password`.
+        reference: String,
+        /// Path to the `.kdbx` database (default: the one recorded in the profile).
+        #[arg(required_unless_present = "profile")]
+        database: Option<PathBuf>,
+    },
+
+    /// Show the local profiles of a project and what still needs an approval, without opening
+    /// any database.
+    #[command(name = "status")]
+    Status {
+        /// Env file of `NAME=rp://...` assignments; its directory is the project.
+        #[arg(short = 'e', long = "env-file", default_value = crate::reference::DEFAULT_ENV_FILE)]
+        env_file: PathBuf,
+        /// Only show this profile.
+        #[arg(long = "profile")]
+        profile: Option<String>,
+        /// Alternative location of the local profiles.
+        #[arg(long = "profile-store")]
+        profile_store: Option<PathBuf>,
+        /// Emit a versioned JSON report.
+        #[arg(long = "json")]
+        json: bool,
+    },
+
     /// Map the variables of a project to database fields and approve them locally.
     #[command(name = "init")]
     Init {

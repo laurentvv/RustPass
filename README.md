@@ -99,7 +99,8 @@
 | Binary | Role | Description |
 | :--- | :--- | :--- |
 | **`rustpass.exe`** | Desktop GUI | GPU-accelerated desktop password manager with multi-vault tabs, command palette (`Ctrl+Shift+P`), and live TOTP clock. |
-| **`rustpass-cli.exe`** | Automation CLI | Full-featured 29-subcommand CLI for scripting, headless servers, and terminal workflows. |
+| **`rustpass-cli.exe`** | Automation CLI | Full-featured 31-subcommand CLI for scripting, headless servers, and terminal workflows. |
+| **`rp.exe`** | Short name | Same program as `rustpass-cli.exe` under a shorter name: same arguments, output and exit codes. |
 | **`rustpass-proxy.exe`** | Browser Proxy | High-throughput `u32 LE` JSON stdio Native Messaging host for browser auto-fill integration. |
 
 ---
@@ -216,6 +217,7 @@ cargo build --release
 Release binaries will be generated in `target/release/`:
 - `rustpass.exe`
 - `rustpass-cli.exe`
+- `rp.exe`
 - `rustpass-proxy.exe`
 
 On Linux the names have no `.exe`.
@@ -224,7 +226,7 @@ On Linux the names have no `.exe`.
 
 ## CLI Cheatsheet (`rustpass-cli`)
 
-`rustpass-cli` provides 29 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check` and `docs`) for automated vault operations:
+`rustpass-cli` provides 31 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check`, `status`, `read` and `docs`) for automated vault operations. `rp` is the same program under a shorter name.
 
 ```powershell
 # 1. Create a new KDBX v4.1 vault with Argon2id and a generated XML v2.0 keyfile
@@ -256,6 +258,16 @@ rustpass-cli merge --same-credentials -k vault.keyx target.kdbx source.kdbx
 rustpass-cli export -k vault.keyx -f csv vault.kdbx backup.csv
 rustpass-cli import -f csv backup.csv imported.kdbx
 ```
+
+**The root group in paths.** A path starts below the root group. Naming the root first is allowed too, in any case, unless one of its groups has the same name. A new vault names its root after the file, which can surprise:
+
+```console
+$ rustpass-cli add -g lab.kdbx Lab/Database       # the root is already "lab": the entry goes directly in it
+$ rustpass-cli check lab.kdbx                     # so rp://Lab/Database/password is MISSING_ENTRY
+$ rustpass-cli read rp://Database/password lab.kdbx   # an rp:// reference never names the root
+```
+
+To get a real `Lab` group, give the file another name, such as `fixture.kdbx`.
 
 ### Project variables: `rp://` references and `check`
 
@@ -330,6 +342,23 @@ reveal entry names. RustPass does not start programs with these values: there is
 
 The check makes no network requests: `OK` means the field exists and is non-empty, not that the
 remote service still accepts it.
+
+#### Look at a project, read one value: `status` and `read`
+
+```console
+$ rp status                                        # opens no database, asks for no password
+Project   D:\work\shop
+Env file  .env.rp (variables: 3)
+
+Profile dev
+  Database  D:\vaults\team.kdbx
+  2 approved, 1 unapproved, 0 unbound
+  UNAPPROVED  GRAFANA_TOKEN
+$ rp read --profile dev rp://Monitoring/Grafana/API_TOKEN
+```
+
+- `status` compares the `.env.rp` file with your approvals. `UNBOUND` is a name of `.env.example`, or an approved one, that the file does not assign. It does not say whether the entries still exist: `check` does. `--json` gives a versioned report.
+- `read` prints the value, and only that, on standard output (`-n` drops the final line break). Treat this output as a secret. Errors give a status code and never repeat what was typed. The reference is not compared with the approvals: typing it is the request.
 
 ---
 

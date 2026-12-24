@@ -878,3 +878,125 @@ fn init_records_approvals_outside_the_project() {
     assert_eq!(before, std::fs::read(&vault).expect("reread vault"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn read_status_and_rp_reveal_only_what_was_asked() {
+    use rustpass::crypto::kdf::MasterCredentials;
+    use rustpass::model::{Database, Entry, ProtectedString};
+
+    const SECRET: &str = "Unique-Dummy-Secret-5d20ab";
+    const MASTER: &str = "ReadMaster#2026";
+
+    let dir = temp_test_dir("read");
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let vault = dir.join("team.kdbx");
+    let store = dir.join("profiles.json");
+    let env_file = project.join(".env.rp");
+    let (vault_str, store_str, env_str) = (
+        vault.to_str().unwrap(),
+        store.to_str().unwrap(),
+        env_file.to_str().unwrap(),
+    );
+    let mut db = Database::new("Team");
+    let mut grafana = Entry::new("Grafana");
+    grafana.password = ProtectedString::new(SECRET);
+    db.add_entry_at_path("Monitoring/Grafana", grafana)
+        .expect("add entry");
+    let creds = MasterCredentials::new(Some(MASTER.to_string()), None).expect("creds");
+    db.save_atomic(&vault, &creds).expect("save vault");
+    let before = std::fs::read(&vault).expect("read vault");
+
+    // `rp` and `rustpass-cli` must not differ in anything.
+    let rp = PathBuf::from(env!("CARGO_BIN_EXE_rp"));
+    let both = |args: &[&str], stdin: &str| {
+        let long = run_bin(&rustpass_cli_bin(), None, args, stdin.as_bytes());
+        assert_eq!(long, run_bin(&rp, None, args, stdin.as_bytes()));
+        long
+    };
+    let unlock = format!("{MASTER}\n");
+    const REFERENCE: &str = "rp://Monitoring/Grafana/password";
+
+    // The value alone on stdout, nothing else anywhere.
+    let out = both(&["read", "-q", REFERENCE, vault_str], &unlock);
+    assert_eq!(out, (true, format!("{SECRET}\n"), String::new()));
+    let out = both(&["read", "-q", "-n", REFERENCE, vault_str], &unlock);
+    assert_eq!(out.1, SECRET);
+
+    // A failure prints a code, never what was typed or read. The first two need no password.
+    for (typed, code, stdin) in [
+        (SECRET, "INVALID_REFERENCE", ""),
+        ("rp://Monitoring/Grafana/notes", "UNSUPPORTED_FIELD", ""),
+        ("rp://Monitoring/Grafana/url", "EMPTY", unlock.as_str()),
+        ("rp://Monitoring/Other/password", "MISSING_ENTRY", &unlock),
+    ] {
+        let (ok, stdout, stderr) = both(&["read", "-q", typed, vault_str], stdin);
+        assert!(!ok && stdout.is_empty(), "{typed}: {stdout}");
+        assert!(
+            stderr.contains(code) && !stderr.contains(SECRET),
+            "{stderr}"
+        );
+    }
+
+    // Without a profile or an env file, `status` still answers, and it never reads stdin.
+    let status = |extra: &[&str]| {
+        let mut args = vec!["status", "-e", env_str, "--profile-store", store_str];
+        args.extend(extra);
+        both(&args, "")
+    };
+    let (ok, stdout, stderr) = status(&[]);
+    assert!(ok && stdout.contains("(not found)"), "{stdout} {stderr}");
+    assert!(stdout.contains("No profile yet"), "{stdout}");
+    assert!(!status(&["--profile", "dev"]).0);
+
+    std::fs::write(project.join(".env.example"), "TOKEN=\nSMTP_HOST=\n").expect("example");
+    let init = [
+        "init",
+        "-q",
+        "-e",
+        env_str,
+        "--profile-store",
+        store_str,
+        vault_str,
+    ];
+    let answers = format!("{MASTER}\n{REFERENCE}\n\ny\n");
+    let (ok, stdout, stderr) = run_bin(&rp, None, &init, answers.as_bytes());
+    assert!(ok, "{stdout} {stderr}");
+    let (ok, stdout, _) = status(&[]);
+    assert!(ok, "{stdout}");
+    assert!(
+        stdout.contains("1 approved, 0 unapproved, 1 unbound"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("UNBOUND  SMTP_HOST"), "{stdout}");
+
+    // The profile knows the database.
+    let read = [
+        "read",
+        "-q",
+        "-e",
+        env_str,
+        "--profile",
+        "dev",
+        "--profile-store",
+        store_str,
+        REFERENCE,
+    ];
+    assert_eq!(both(&read, &unlock).1, format!("{SECRET}\n"));
+
+    // An edited reference and a database that is gone are both reported.
+    std::fs::write(&env_file, "TOKEN=rp://Monitoring/Grafana/username\n").expect("edit env");
+    assert_eq!(std::fs::read(&vault).expect("read vault"), before);
+    std::fs::remove_file(&vault).expect("remove vault");
+    let (ok, stdout, _) = status(&["--json"]);
+    let report: serde_json::Value = serde_json::from_str(&stdout).expect("json");
+    assert!(ok);
+    assert_eq!(report["version"], 1);
+    assert_eq!(report["variables"], 1);
+    let profile = &report["profiles"][0];
+    assert_eq!(profile["database_found"], false);
+    assert_eq!(profile["unapproved"], serde_json::json!(["TOKEN"]));
+    assert_eq!(profile["unbound"], serde_json::json!(["SMTP_HOST"]));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
