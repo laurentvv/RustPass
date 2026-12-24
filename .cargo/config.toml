@@ -1,0 +1,4 @@
+# Link the Visual C++ runtime statically: a fresh Windows does not ship VCRUNTIME140.dll, and the
+# programs would not start there.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
