@@ -2,11 +2,11 @@
 
 mod header;
 mod vault_view;
+mod welcome;
 
 use crate::autotype::{compile_autotype_sequence, execute_autotype};
 use crate::cli::GuiCliArgs;
 use crate::crypto::kdf::MasterCredentials;
-use crate::crypto::keyfile::write_new_keyfile;
 use crate::health::analyze_database;
 use crate::i18n::{Language, texts};
 use crate::io::{ExportFormat, export_database};
@@ -20,7 +20,7 @@ use crate::ui::modals::{
 };
 use crate::ui::palette::{CommandPaletteState, PaletteAction};
 use crate::ui::themes::{VaultPalette, apply_appearance};
-use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, TextureHandle};
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, TextureHandle};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -1446,7 +1446,7 @@ impl RustPassApp {
         self.render_status_bar(ui);
 
         if self.sessions.is_empty() {
-            self.render_welcome_screen(ui, &ctx);
+            self.render_welcome_screen(ui);
         } else if self.sessions.get(self.active_tab).is_some_and(|s| s.saving) {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.centered_and_justified(|ui| {
@@ -1463,7 +1463,7 @@ impl RustPassApp {
             .get(self.active_tab)
             .is_some_and(|s| s.db.is_none())
         {
-            self.render_locked_tab_screen(ui, &ctx);
+            self.render_locked_tab_screen(ui);
         } else {
             self.render_unlocked_vault(ui, &ctx);
         }
@@ -1593,209 +1593,9 @@ fn apply_saved_entry(
 }
 
 impl RustPassApp {
-    fn render_welcome_screen(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
-        let t = texts(self.settings.language);
-        let palette = self.palette;
-
-        egui::CentralPanel::default().show(root_ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(28.0);
-                ui.label(
-                    RichText::new("RustPass")
-                        .size(34.0)
-                        .strong()
-                        .color(palette.accent),
-                );
-                ui.label(RichText::new(t.welcome_subtitle).size(13.5).weak());
-                ui.add_space(18.0);
-            });
-
-            ui.columns(2, |cols| {
-                // Left Card: Unlock or Create Vault
-                egui::Frame::group(cols[0].style())
-                    .fill(palette.bg_surface)
-                    .inner_margin(20.0)
-                    .show(&mut cols[0], |ui| {
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(
-                                &mut self.welcome_mode,
-                                WelcomeMode::UnlockExisting,
-                                "Unlock Existing .kdbx",
-                            );
-                            ui.selectable_value(
-                                &mut self.welcome_mode,
-                                WelcomeMode::CreateNew,
-                                "Create New .kdbx Vault",
-                            );
-                        });
-                        ui.separator();
-                        ui.add_space(6.0);
-
-                        if self.welcome_mode == WelcomeMode::CreateNew {
-                            ui.label("Vault Display Name");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.welcome_vault_name)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            ui.add_space(6.0);
-                        }
-
-                        ui.label(t.wl_db_file);
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.welcome_db_path)
-                                    .hint_text(r"D:\Vaults\passwords.kdbx")
-                                    .desired_width(300.0),
-                            );
-                            if ui.button(t.btn_browse).clicked() {
-                                let picked = match self.welcome_mode {
-                                    WelcomeMode::UnlockExisting => rfd::FileDialog::new()
-                                        .add_filter("KeePass Vault", &["kdbx"])
-                                        .pick_file(),
-                                    WelcomeMode::CreateNew => rfd::FileDialog::new()
-                                        .add_filter("KeePass Vault", &["kdbx"])
-                                        .set_file_name("passwords.kdbx")
-                                        .save_file(),
-                                };
-                                if let Some(p) = picked {
-                                    self.welcome_db_path = p.display().to_string();
-                                }
-                            }
-                        });
-
-                        ui.add_space(6.0);
-                        ui.label(t.master_password);
-                        ui.horizontal(|ui| {
-                            let resp = ui.add(
-                                egui::TextEdit::singleline(&mut self.welcome_pw)
-                                    .password(!self.welcome_show_pw)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(300.0),
-                            );
-                            if ui
-                                .button(if self.welcome_show_pw {
-                                    t.btn_hide
-                                } else {
-                                    t.btn_show
-                                })
-                                .clicked()
-                            {
-                                self.welcome_show_pw = !self.welcome_show_pw;
-                            }
-                            if resp.lost_focus()
-                                && ctx.input(|i| i.key_pressed(Key::Enter))
-                                && self.welcome_mode == WelcomeMode::UnlockExisting
-                            {
-                                self.submit_welcome_form();
-                            }
-                        });
-
-                        if self.welcome_mode == WelcomeMode::CreateNew {
-                            ui.add_space(6.0);
-                            ui.label(t.confirm_password);
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.welcome_pw_confirm)
-                                    .password(!self.welcome_show_pw)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(300.0),
-                            );
-                        }
-
-                        ui.add_space(6.0);
-                        ui.label(t.key_file_optional);
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.welcome_keyfile_path)
-                                    .hint_text(t.wl_keyfile_hint)
-                                    .desired_width(240.0),
-                            );
-                            if ui.button(t.btn_select).clicked()
-                                && let Some(kf) = rfd::FileDialog::new().pick_file()
-                            {
-                                self.welcome_keyfile_path = kf.display().to_string();
-                            }
-                            if self.welcome_mode == WelcomeMode::CreateNew
-                                && ui.button(t.wl_new_keyx).clicked()
-                                && let Some(kf) = rfd::FileDialog::new()
-                                    .set_file_name("vault.keyx")
-                                    .save_file()
-                                && write_new_keyfile(&kf, true).is_ok()
-                            {
-                                self.welcome_keyfile_path = kf.display().to_string();
-                            }
-                        });
-
-                        if let Some(ref err) = self.welcome_error {
-                            ui.add_space(6.0);
-                            ui.colored_label(palette.danger, err);
-                        }
-
-                        ui.add_space(12.0);
-                        let btn_label = match self.welcome_mode {
-                            WelcomeMode::UnlockExisting => t.unlock_button,
-                            WelcomeMode::CreateNew => t.create_button,
-                        };
-                        let busy = self.bg_op.is_some();
-                        if ui
-                            .add_enabled(
-                                !busy,
-                                egui::Button::new(
-                                    RichText::new(btn_label)
-                                        .size(15.0)
-                                        .strong()
-                                        .color(palette.accent),
-                                ),
-                            )
-                            .clicked()
-                        {
-                            self.start_welcome_op();
-                        }
-                    });
-
-                // Right Card: Recent Databases & Showcase Demo Vault
-                egui::Frame::group(cols[1].style())
-                    .fill(palette.bg_surface)
-                    .inner_margin(20.0)
-                    .show(&mut cols[1], |ui| {
-                        ui.label(RichText::new(t.recent_databases).size(15.5).strong());
-                        ui.separator();
-
-                        let recents = self.settings.recent_databases.clone();
-                        if recents.is_empty() {
-                            ui.weak(t.wl_no_recents);
-                        } else {
-                            for p in recents {
-                                let label = p.display().to_string();
-                                if ui.link(&label).clicked() {
-                                    self.welcome_db_path = label;
-                                    self.welcome_mode = WelcomeMode::UnlockExisting;
-                                }
-                            }
-                        }
-
-                        ui.add_space(20.0);
-                        ui.separator();
-                        ui.label(RichText::new(t.wl_showcase_title).size(15.0).strong());
-                        ui.weak(t.wl_showcase_blurb);
-                        ui.add_space(8.0);
-                        if ui
-                            .button(
-                                RichText::new(t.wl_showcase_open)
-                                    .strong()
-                                    .color(palette.accent),
-                            )
-                            .clicked()
-                        {
-                            self.open_showcase_demo_vault();
-                        }
-                    });
-            });
-        });
-    }
-
     /// Async UI path: validates the welcome form and spawns the Argon2/open work on
     /// a worker thread; the result lands as a session once [`Self::poll_background_op`]
-    /// sees the handle finish. [`Self::submit_welcome_form`] stays synchronous for tests.
+    /// sees the handle finish.
     fn start_welcome_op(&mut self) {
         if self.bg_op.is_some() {
             return;
@@ -1863,141 +1663,15 @@ impl RustPassApp {
         }
     }
 
+    /// Test helper: runs the real asynchronous path and waits for its result.
+    #[cfg(test)]
     fn submit_welcome_form(&mut self) {
-        let t = texts(self.settings.language);
-        self.welcome_error = None;
-        let db_path_str = self.welcome_db_path.trim();
-        if db_path_str.is_empty() {
-            self.welcome_error = Some("Please select or enter a .kdbx file path.".to_string());
-            return;
+        let ctx = egui::Context::default();
+        self.start_welcome_op();
+        while self.bg_op.is_some() {
+            self.poll_background_op(&ctx);
+            std::thread::sleep(Duration::from_millis(2));
         }
-        let db_path = PathBuf::from(db_path_str);
-        let kf_opt = if self.welcome_keyfile_path.trim().is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(self.welcome_keyfile_path.trim()))
-        };
-        let pw_opt = if self.welcome_pw.is_empty() && kf_opt.is_some() {
-            None
-        } else {
-            Some(self.welcome_pw.clone())
-        };
-
-        match self.welcome_mode {
-            WelcomeMode::UnlockExisting => {
-                match MasterCredentials::new(pw_opt, kf_opt.as_deref())
-                    .and_then(|creds| Database::open(&db_path, &creds).map(|db| (db, creds)))
-                {
-                    Ok((db, creds)) => {
-                        self.welcome_pw.zeroize();
-                        self.settings.record_recent(db_path.clone());
-                        self.sessions
-                            .push(VaultSession::from_unlocked(Some(db_path), creds, db));
-                        self.active_tab = self.sessions.len() - 1;
-                    }
-                    Err(e) => {
-                        self.welcome_error = Some(e.to_string());
-                    }
-                }
-            }
-            WelcomeMode::CreateNew => {
-                if self.welcome_pw != self.welcome_pw_confirm {
-                    self.welcome_error = Some(t.wl_pw_mismatch.to_string());
-                    return;
-                }
-                let mut db = Database::new(self.welcome_vault_name.trim());
-                for folder in ["General", "Internet", "Infrastructure", "Finance"] {
-                    let _ = db.mkdir_p(folder);
-                }
-                match MasterCredentials::new(pw_opt, kf_opt.as_deref()).and_then(|creds| {
-                    db.save_atomic(&db_path, &creds)?;
-                    Ok(creds)
-                }) {
-                    Ok(creds) => {
-                        self.welcome_pw.zeroize();
-                        self.welcome_pw_confirm.zeroize();
-                        self.settings.record_recent(db_path.clone());
-                        self.sessions
-                            .push(VaultSession::from_unlocked(Some(db_path), creds, db));
-                        self.active_tab = self.sessions.len() - 1;
-                    }
-                    Err(e) => {
-                        self.welcome_error = Some(e.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    fn render_locked_tab_screen(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
-        let t = texts(self.settings.language);
-        let palette = self.palette;
-        egui::CentralPanel::default().show(root_ui, |ui| {
-            let Some(sess) = self.sessions.get_mut(self.active_tab) else {
-                return;
-            };
-            let path_display = sess
-                .path
-                .as_ref()
-                .map_or_else(|| "Vault".to_string(), |p| p.display().to_string());
-
-            ui.vertical_centered(|ui| {
-                ui.add_space(80.0);
-                ui.label(
-                    RichText::new(t.locked_title)
-                        .size(26.0)
-                        .strong()
-                        .color(palette.accent),
-                );
-                ui.label(&path_display);
-                ui.add_space(16.0);
-
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut sess.unlock_pw_buf)
-                        .password(true)
-                        .hint_text(t.locked_hint)
-                        .desired_width(300.0),
-                );
-                let enter = resp.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter));
-                ui.add_space(8.0);
-                if (ui
-                    .button(
-                        RichText::new(t.unlock_button)
-                            .strong()
-                            .color(palette.accent),
-                    )
-                    .clicked()
-                    || enter)
-                    && let Some(ref p) = sess.path
-                {
-                    let pw_opt = if sess.unlock_pw_buf.is_empty()
-                        && sess.credentials.keyfile_path.is_some()
-                    {
-                        None
-                    } else {
-                        Some(sess.unlock_pw_buf.clone())
-                    };
-                    sess.unlock_pw_buf.zeroize();
-                    sess.unlock_error = None;
-                    let tab = self.active_tab;
-                    let path = p.clone();
-                    let keyfile = sess.credentials.keyfile_path.clone();
-                    let t = texts(self.settings.language);
-                    let handle = std::thread::spawn(move || {
-                        MasterCredentials::new(pw_opt, keyfile.as_deref())
-                            .and_then(|c| Database::open(&path, &c).map(|db| (db, c)))
-                            .map_err(|e| e.to_string())
-                    });
-                    self.bg_op = Some(BackgroundVaultOp::UnlockTab { tab, handle });
-                    self.status_message = t.busy_opening.to_string();
-                }
-
-                if let Some(ref err) = sess.unlock_error {
-                    ui.add_space(6.0);
-                    ui.colored_label(palette.danger, err);
-                }
-            });
-        });
     }
 }
 
@@ -3046,5 +2720,29 @@ mod tests {
         app.pending_empty_trash = false;
         press_delete(&mut app);
         assert_eq!(app.active_session().unwrap().selected_entry, None);
+    }
+
+    #[test]
+    fn test_gui_start_screens_render_every_state() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
+        app.settings.recent_databases = vec![PathBuf::from("Vaults").join("Homelab.kdbx")];
+        let render = |app: &mut RustPassApp| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
+            output.textures_delta.clear();
+        };
+        for mode in [WelcomeMode::UnlockExisting, WelcomeMode::CreateNew] {
+            app.welcome_mode = mode;
+            app.welcome_db_path = "Homelab.kdbx".to_string();
+            app.welcome_keyfile_path = "Homelab.keyx".to_string();
+            app.welcome_error = Some("Wrong password".to_string());
+            render(&mut app);
+        }
+        // A mismatch is reported without starting any work or dropping what was typed.
+        app.welcome_pw = "one".to_string();
+        app.welcome_pw_confirm = "two".to_string();
+        app.start_welcome_op();
+        assert!(app.bg_op.is_none() && app.welcome_error.is_some());
+        assert_eq!(app.welcome_pw, "one");
     }
 }
