@@ -673,12 +673,7 @@ impl DetailView<'_> {
         self.notes(ui);
 
         ui.add_space(18.0);
-        let modified = self
-            .entry
-            .times
-            .last_modification_time
-            .format("%Y-%m-%d %H:%M")
-            .to_string();
+        let modified = self.entry.times.last_modification_time.date_and_minutes();
         ui.label(
             RichText::new(fill(
                 self.t.ins_modified_history,

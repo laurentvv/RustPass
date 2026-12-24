@@ -708,12 +708,8 @@ impl EntryEditorModal {
         let mut restore_idx = None;
         for (i, snap) in self.draft.history.iter().enumerate().rev() {
             ui.horizontal(|ui| {
-                ui.label(
-                    snap.times
-                        .last_modification_time
-                        .format("%Y-%m-%d %H:%M:%S UTC")
-                        .to_string(),
-                );
+                let modified = snap.times.last_modification_time.date_and_seconds();
+                ui.label(format!("{modified} UTC"));
                 ui.label(crate::i18n::fill(
                     t.ed_history_line,
                     &[&snap.title, &snap.username],

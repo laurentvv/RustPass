@@ -5,6 +5,7 @@ pub mod qr;
 
 use crate::error::{Result, RustPassError};
 use crate::model::{Entry, ProtectedString};
+use crate::timestamp::Timestamp;
 use data_encoding::BASE32_NOPAD;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
@@ -303,13 +304,13 @@ impl TotpConfig {
         decode_base32_secret(self.secret_base32.as_str())
     }
 
-    /// Generates the current TOTP token and remaining validity seconds at `Utc::now()`.
+    /// Generates the TOTP token for the current time and its remaining validity seconds.
     /// For HOTP configs the current stored counter is used (no time component).
     pub fn generate_now(&self) -> Result<(String, u64)> {
         if let Some(ctr) = self.counter {
             return Ok((self.generate_hotp(ctr)?, 0));
         }
-        let now_secs = u64::try_from(chrono::Utc::now().timestamp().max(0)).unwrap_or(0);
+        let now_secs = u64::try_from(Timestamp::now().unix_seconds().max(0)).unwrap_or(0);
         self.generate_at(now_secs)
     }
 

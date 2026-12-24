@@ -256,7 +256,7 @@ pub fn analyze_database(db: &Database, hibp_file: Option<&Path>) -> Result<Audit
                 title: entry.title.clone(),
                 kind: FindingKind::Expired,
                 entropy_bits: est.entropy_bits,
-                detail: format!("Expired on {}", entry.times.expiry_time.format("%Y-%m-%d")),
+                detail: format!("Expired on {}", entry.times.expiry_time.date()),
             });
         }
 
