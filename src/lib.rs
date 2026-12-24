@@ -23,5 +23,6 @@ pub mod reference;
 pub mod search;
 pub mod settings;
 pub mod template;
+pub mod timestamp;
 pub mod totp;
 pub mod ui;

@@ -673,12 +673,7 @@ impl DetailView<'_> {
         self.notes(ui);
 
         ui.add_space(18.0);
-        let modified = self
-            .entry
-            .times
-            .last_modification_time
-            .format("%Y-%m-%d %H:%M")
-            .to_string();
+        let modified = self.entry.times.last_modification_time.date_and_minutes();
         ui.label(
             RichText::new(fill(
                 self.t.ins_modified_history,
@@ -1638,6 +1633,65 @@ mod tests {
     fn render(ctx: &egui::Context, app: &mut RustPassApp) {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn inspector_and_history_show_dates_in_utc() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        let xml = "<KeePassFile><Root><Group><Name>G</Name><Entry><UUID>AAAAAAAAAAAAAAAAAAAAAg==</UUID>\
+             <Times><LastModificationTime>2026-12-24T10:20:30Z</LastModificationTime></Times>\
+             <String><Key>Title</Key><Value>Dated</Value></String><History><Entry>\
+             <Times><LastModificationTime>2025-01-02T03:04:05Z</LastModificationTime></Times>\
+             </Entry></History></Entry></Group></Root></KeePassFile>";
+        let entry = crate::io::import_keepass_xml(xml)
+            .expect("xml")
+            .root
+            .entries
+            .remove(0);
+        let sess = app.active_session_mut().expect("session");
+        sess.selected_entry = Some(entry.uuid);
+        let db = sess.db.as_mut().expect("unlocked");
+        db.root.entries.push(entry.clone());
+
+        let painted = |app: &mut RustPassApp| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1200.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.render_frame(ui));
+            output.textures_delta.clear();
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_text(&clipped.shape, &mut texts);
+            }
+            texts
+        };
+        let texts = painted(&mut app);
+        assert!(
+            texts.iter().any(|s| s.contains(" 2026-12-24 10:20 ")),
+            "{texts:?}"
+        );
+
+        app.entry_editor.open_edit(&entry);
+        app.entry_editor.active_tab = crate::ui::modals::EditorTab::History;
+        painted(&mut app);
+        let texts = painted(&mut app);
+        assert!(
+            texts.iter().any(|s| s == "2025-01-02 03:04:05 UTC"),
+            "{texts:?}"
+        );
+    }
+
+    fn collect_text(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => out.push(text.galley.job.text.to_string()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_text(s, out)),
+            _ => {}
+        }
     }
 
     #[test]

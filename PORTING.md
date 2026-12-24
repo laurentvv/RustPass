@@ -55,6 +55,10 @@ each with a security or data-integrity rationale:
   behavior (random UUID / `Utc::now()` on every open) churned entry identity and could flip
   expiry semantics. An *empty* UUID is still the KeePass "none" (nil) UUID; an *empty*
   timestamp is the deterministic epoch, never `now()`.
+- **Dates go through `src/timestamp.rs`**, a UTC-only wrapper over the `time` crate. Its
+  `large-dates` feature is required: KDBX 4 stores 64-bit seconds, KeePass can store
+  `9999-12-31T23:59:59Z`, and a crate that stops earlier (such as `jiff`) could not open those
+  vaults. `tests/timestamps.rs` pins the formats and the range.
 - **KDBX 3.1 files missing `ProtectedStreamKey` are rejected**: "decrypting" with an empty
   key silently produced mojibake protected values.
 - **`save_atomic` fsyncs the `.kdbx.tmp` before renaming** (power-loss durability) and removes

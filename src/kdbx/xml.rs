@@ -9,8 +9,8 @@ use crate::model::{
     Attachment, AutoType, AutoTypeAssociation, CustomAttribute, CustomIcon, Database,
     DeletedObject, Entry, Group, Meta, ProtectedString, Times,
 };
+use crate::timestamp::Timestamp;
 use base64::Engine as _;
-use chrono::{DateTime, TimeZone, Utc};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -1131,24 +1131,24 @@ fn encode_uuid(uuid: Uuid) -> String {
     base64::engine::general_purpose::STANDARD.encode(uuid.as_bytes())
 }
 
-fn parse_timestamp(s: &str) -> Result<DateTime<Utc>> {
+fn parse_timestamp(s: &str) -> Result<Timestamp> {
     if s.is_empty() {
-        // An omitted time is "unknown": deterministic epoch, never `Utc::now()`
+        // An omitted time is "unknown": deterministic epoch, never the current time
         // (which would churn the data on every open and could flip expiry).
-        return Ok(DateTime::from_timestamp(0, 0).unwrap_or_default());
+        return Ok(Timestamp::UNIX_EPOCH);
     }
     if (s.contains('-') || s.contains(':'))
-        && let Ok(dt) = DateTime::parse_from_rfc3339(s)
+        && let Some(time) = Timestamp::parse_rfc3339(s)
     {
-        return Ok(dt.with_timezone(&Utc));
+        return Ok(time);
     }
     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(s.as_bytes())
         && let Ok(arr) = <[u8; 8]>::try_from(bytes.as_slice())
     {
         let kdbx_secs = i64::from_le_bytes(arr);
         let unix_secs = kdbx_secs.saturating_sub(KDBX4_EPOCH_OFFSET_SECS);
-        if let Some(dt) = Utc.timestamp_opt(unix_secs, 0).single() {
-            return Ok(dt);
+        if let Some(time) = Timestamp::from_unix_seconds(unix_secs) {
+            return Ok(time);
         }
     }
     Err(RustPassError::Xml(format!(
@@ -1156,12 +1156,12 @@ fn parse_timestamp(s: &str) -> Result<DateTime<Utc>> {
     )))
 }
 
-fn format_timestamp(dt: DateTime<Utc>, binary_kdbx4: bool) -> String {
+fn format_timestamp(time: Timestamp, binary_kdbx4: bool) -> String {
     if binary_kdbx4 {
-        let secs = dt.timestamp().saturating_add(KDBX4_EPOCH_OFFSET_SECS);
+        let secs = time.unix_seconds().saturating_add(KDBX4_EPOCH_OFFSET_SECS);
         base64::engine::general_purpose::STANDARD.encode(secs.to_le_bytes())
     } else {
-        dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+        time.iso8601()
     }
 }
 
@@ -1202,7 +1202,6 @@ pub fn gzip_bytes(raw: &[u8]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::DateTime;
     use uuid::Uuid;
 
     fn none_stream() -> InnerStream {
@@ -1338,9 +1337,6 @@ mod tests {
         let xml = "<KeePassFile><Root><Group><UUID/><Name>g</Name><Times><CreationTime/></Times></Group></Root></KeePassFile>";
         let (_, root, _) = parse_keepass_xml(xml, &mut none_stream(), &[]).expect("parse");
         assert_eq!(root.uuid, Uuid::nil());
-        assert_eq!(
-            root.times.creation_time,
-            DateTime::from_timestamp(0, 0).expect("epoch")
-        );
+        assert_eq!(root.times.creation_time, Timestamp::UNIX_EPOCH);
     }
 }

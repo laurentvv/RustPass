@@ -1,7 +1,7 @@
 //! Domain model for KDBX 3.1 & 4.0 password vaults (`Database`, `Group`, `Entry`, `Meta`).
 
 use crate::error::{Result, RustPassError};
-use chrono::{DateTime, Utc};
+use crate::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -308,24 +308,24 @@ impl KdfConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Times {
     /// Creation timestamp (UTC).
-    pub creation_time: DateTime<Utc>,
+    pub creation_time: Timestamp,
     /// Last modification timestamp (UTC).
-    pub last_modification_time: DateTime<Utc>,
+    pub last_modification_time: Timestamp,
     /// Last access timestamp (UTC).
-    pub last_access_time: DateTime<Utc>,
+    pub last_access_time: Timestamp,
     /// Optional expiration deadline (UTC).
-    pub expiry_time: DateTime<Utc>,
+    pub expiry_time: Timestamp,
     /// Whether `expiry_time` is active.
     pub expires: bool,
     /// Number of times this item was accessed.
     pub usage_count: u64,
     /// Last time the parent group changed.
-    pub location_changed: DateTime<Utc>,
+    pub location_changed: Timestamp,
 }
 
 impl Default for Times {
     fn default() -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Self {
             creation_time: now,
             last_modification_time: now,
@@ -342,12 +342,12 @@ impl Times {
     /// Returns `true` if `expires` is enabled and `expiry_time` is in the past.
     #[must_use]
     pub fn is_expired(&self) -> bool {
-        self.expires && self.expiry_time <= Utc::now()
+        self.expires && self.expiry_time <= Timestamp::now()
     }
 
-    /// Updates `last_modification_time` and `last_access_time` to `Utc::now()`.
+    /// Updates `last_modification_time` and `last_access_time` to `Timestamp::now()`.
     pub fn touch_modified(&mut self) {
-        let now = Utc::now();
+        let now = Timestamp::now();
         self.last_modification_time = now;
         self.last_access_time = now;
     }
@@ -740,7 +740,7 @@ pub struct DeletedObject {
     /// Deleted group or entry UUID.
     pub uuid: Uuid,
     /// UTC timestamp of deletion.
-    pub deletion_time: DateTime<Utc>,
+    pub deletion_time: Timestamp,
 }
 
 /// Vault-level metadata (`<Meta>`).
@@ -751,21 +751,21 @@ pub struct Meta {
     /// Human-readable vault name.
     pub database_name: String,
     /// Timestamp when `database_name` last changed.
-    pub database_name_changed: DateTime<Utc>,
+    pub database_name_changed: Timestamp,
     /// Multi-line vault description.
     pub database_description: String,
     /// Timestamp when `database_description` last changed.
-    pub database_description_changed: DateTime<Utc>,
+    pub database_description_changed: Timestamp,
     /// Default username pre-filled on new entries.
     pub default_username: String,
     /// Timestamp when `default_username` last changed.
-    pub default_username_changed: DateTime<Utc>,
+    pub default_username_changed: Timestamp,
     /// Days to retain history items during maintenance.
     pub maintenance_history_days: u32,
     /// Optional vault accent color (`"#RRGGBB"`).
     pub color: String,
     /// Timestamp when master credentials last changed.
-    pub master_key_changed: DateTime<Utc>,
+    pub master_key_changed: Timestamp,
     /// Whether `ProtectPassword` is enabled in `<MemoryProtection>`.
     pub protect_password: bool,
     /// Whether `ProtectTitle` is enabled.
@@ -781,7 +781,7 @@ pub struct Meta {
     /// UUID of the Recycle Bin group (`Uuid::nil()` if not yet created).
     pub recycle_bin_uuid: Uuid,
     /// Timestamp when `recycle_bin_uuid` changed.
-    pub recycle_bin_changed: DateTime<Utc>,
+    pub recycle_bin_changed: Timestamp,
     /// Maximum history snapshots retained per entry.
     pub history_max_items: usize,
     /// Maximum history byte budget per entry (`6_291_456` = 6 MiB default).
@@ -809,7 +809,7 @@ pub struct CustomIcon {
 
 impl Default for Meta {
     fn default() -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         Self {
             generator: "RustPass".to_string(),
             database_name: String::new(),
@@ -1088,7 +1088,7 @@ impl Database {
         let id = bin.uuid;
         self.root.children.push(bin);
         self.meta.recycle_bin_uuid = id;
-        self.meta.recycle_bin_changed = Utc::now();
+        self.meta.recycle_bin_changed = Timestamp::now();
         id
     }
 
@@ -1103,7 +1103,7 @@ impl Database {
             let bin_id = self.ensure_recycle_bin();
             if let Some(bin) = self.root.find_group_by_uuid_mut(bin_id) {
                 let mut moved = removed;
-                moved.times.location_changed = Utc::now();
+                moved.times.location_changed = Timestamp::now();
                 bin.entries.push(moved);
                 return Ok(());
             }
@@ -1111,7 +1111,7 @@ impl Database {
 
         self.deleted_objects.push(DeletedObject {
             uuid,
-            deletion_time: Utc::now(),
+            deletion_time: Timestamp::now(),
         });
         Ok(())
     }
@@ -1156,7 +1156,7 @@ impl Database {
             .ok_or_else(|| RustPassError::GroupNotFound(uuid.to_string()))?;
         let removed = parent.children.remove(pos);
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut entries = Vec::new();
         removed.collect_entries("", &mut entries);
         for (_, e) in entries {
@@ -1186,7 +1186,7 @@ impl Database {
         let Some(mut entry) = Self::take_entry_from_group(&mut self.root, entry_uuid) else {
             return Err(RustPassError::EntryNotFound(entry_uuid.to_string()));
         };
-        entry.times.location_changed = Utc::now();
+        entry.times.location_changed = Timestamp::now();
         // The original parent may have been deleted meanwhile: root is the safe target.
         self.root.entries.push(entry);
         self.deleted_objects.retain(|d| d.uuid != entry_uuid);
@@ -1207,7 +1207,7 @@ impl Database {
         bin.entries.clear();
         // Clear sub-groups of the bin as well (nested deletes), keeping the bin itself.
         bin.children.clear();
-        let now = Utc::now();
+        let now = Timestamp::now();
         for uuid in removed_uuids {
             self.deleted_objects.push(DeletedObject {
                 uuid,
@@ -1244,7 +1244,7 @@ impl Database {
         let dest_uuid = self.resolve_group(dest_group_path)?.uuid;
         let mut entry = Self::take_entry_from_group(&mut self.root, uuid)
             .ok_or_else(|| RustPassError::EntryNotFound(entry_path.to_string()))?;
-        entry.times.location_changed = Utc::now();
+        entry.times.location_changed = Timestamp::now();
         let dest = self
             .root
             .find_group_by_uuid_mut(dest_uuid)
@@ -1272,7 +1272,7 @@ impl Database {
             .ok_or_else(|| RustPassError::GroupNotFound(group_path.to_string()))?;
         let removed_group = parent.children.remove(pos);
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let mut all = Vec::new();
         removed_group.collect_entries("", &mut all);
         for (_, e) in all {
@@ -1340,7 +1340,7 @@ impl Database {
 
         // 2. Recursively merge groups and entries from `other.root`
         let history_max = self.meta.history_max_items;
-        let deleted_map: HashMap<Uuid, DateTime<Utc>> = self
+        let deleted_map: HashMap<Uuid, Timestamp> = self
             .deleted_objects
             .iter()
             .map(|d| (d.uuid, d.deletion_time))
@@ -1400,7 +1400,7 @@ impl Database {
         dst: &mut Group,
         src: &Group,
         prefix: &str,
-        deleted: &HashMap<Uuid, DateTime<Utc>>,
+        deleted: &HashMap<Uuid, Timestamp>,
         report: &mut MergeReport,
     ) {
         for src_child in &src.children {
@@ -1463,7 +1463,7 @@ mod tests {
         // A tombstone alone changes the vault too.
         other.deleted_objects.push(DeletedObject {
             uuid: Uuid::new_v4(),
-            deletion_time: Utc::now(),
+            deletion_time: Timestamp::now(),
         });
         assert!(!vault.merge_from(&other, false).is_empty());
         assert!(vault.merge_from(&other, false).is_empty());

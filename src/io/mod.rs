@@ -5,7 +5,7 @@ use crate::crypto::cipher::InnerStream;
 use crate::error::{Result, RustPassError};
 use crate::kdbx::xml::{XmlSerializeMode, parse_keepass_xml, serialize_keepass_xml};
 use crate::model::{Database, Entry, InnerStreamAlgorithm, ProtectedString};
-use chrono::{DateTime, Utc};
+use crate::timestamp::Timestamp;
 
 /// Export format supported by `rustpass-cli export` and the GUI Export dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,16 +67,8 @@ pub fn export_csv(db: &Database) -> String {
             format!("{root_name}/{group_path}")
         };
         let totp = entry.otp.as_ref().map_or("", ProtectedString::as_str);
-        let modified = entry
-            .times
-            .last_modification_time
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string();
-        let created = entry
-            .times
-            .creation_time
-            .format("%Y-%m-%dT%H:%M:%SZ")
-            .to_string();
+        let modified = entry.times.last_modification_time.iso8601();
+        let created = entry.times.creation_time.iso8601();
         let icon_str = entry.icon_id.to_string();
 
         let cols = [
@@ -167,7 +159,7 @@ pub fn export_html(db: &Database) -> String {
         html_escape(title),
         html_escape(title),
         entries.len(),
-        Utc::now().format("%Y-%m-%d %H:%M"),
+        Timestamp::now().date_and_minutes(),
         rows
     )
 }
@@ -258,11 +250,11 @@ pub fn import_csv_into(db: &mut Database, csv_text: &str) -> Result<usize> {
         if let Ok(icon) = get_field(row, idx_icon).trim().parse::<u32>() {
             entry.icon_id = icon;
         }
-        if let Ok(dt) = DateTime::parse_from_rfc3339(get_field(row, idx_modified).trim()) {
-            entry.times.last_modification_time = dt.with_timezone(&Utc);
+        if let Some(time) = Timestamp::parse_rfc3339(get_field(row, idx_modified).trim()) {
+            entry.times.last_modification_time = time;
         }
-        if let Ok(dt) = DateTime::parse_from_rfc3339(get_field(row, idx_created).trim()) {
-            entry.times.creation_time = dt.with_timezone(&Utc);
+        if let Some(time) = Timestamp::parse_rfc3339(get_field(row, idx_created).trim()) {
+            entry.times.creation_time = time;
         }
 
         let mut group_raw = get_field(row, idx_group).trim().to_string();

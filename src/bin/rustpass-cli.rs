@@ -14,6 +14,7 @@ use rustpass::model::{
 use rustpass::reference::profile::{self, ApprovedBinding, Profile, ProfileStore};
 use rustpass::reference::{self, CheckStatus};
 use rustpass::search::search_database;
+use rustpass::timestamp::Timestamp;
 use rustpass::totp::TotpConfig;
 use rustpass::totp::migration as otp_migration;
 use std::collections::BTreeMap;
@@ -723,7 +724,7 @@ fn run(command: CliCommand) -> Result<()> {
             }
 
             let _ = creds.composite_key()?;
-            db.meta.master_key_changed = chrono::Utc::now();
+            db.meta.master_key_changed = Timestamp::now();
             db.save_atomic(&database, &creds)?;
             Ok(())
         }
