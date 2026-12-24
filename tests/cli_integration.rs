@@ -535,6 +535,14 @@ fn check_validates_rp_references_without_leaking_values() {
     assert!(stderr.contains("duplicate variable A"), "{stderr}");
     assert!(!stdout.contains(SECRET) && !stderr.contains(SECRET));
 
+    // An empty file checks nothing: it must not look like success.
+    let env_empty = dir.join("empty.env");
+    std::fs::write(&env_empty, "# nothing yet\n").expect("write env");
+    let args = ["check", "-q", "-e", env_empty.to_str().unwrap(), vault_str];
+    let (ok, _, stderr) = run_bin(&bin, None, &args, b"");
+    assert!(!ok);
+    assert!(stderr.contains("no variables defined"), "{stderr}");
+
     // The vault bytes are untouched by every run.
     assert_eq!(before, std::fs::read(&vault).expect("reread vault"));
     let _ = std::fs::remove_dir_all(&dir);
