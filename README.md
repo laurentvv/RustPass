@@ -50,6 +50,13 @@
 
 <div align="center">
 
+### Quick Tour
+*Browse, search, reveal a one-time code, start from a template, generate a password, audit the vault, switch theme.*
+
+<img src="assets/screenshots/rustpass_demo.gif" alt="Animated tour of the RustPass interface on the demo vault" width="92%" />
+
+<br/><br/>
+
 ### Main Vault Workspace (3-Pane Layout)
 *Group tree, two-line entry list and a full entry detail pane with credentials, live codes and Markdown notes.*
 
@@ -341,7 +348,7 @@ RustPass/
 │   ├── icon.ico             # Multi-resolution procedural icon (16-256px)
 │   ├── fonts/               # Bundled Inter subset (interface typeface)
 │   ├── licenses/            # Licenses of bundled third-party assets
-│   └── screenshots/         # Verified GUI interface captures
+│   └── screenshots/         # GUI captures and the animated tour
 ├── src/
 │   ├── app.rs               # egui/eframe 0.37 desktop application loop
 │   ├── app/                 # Header and vault views (sidebar, list, detail) and start screens
