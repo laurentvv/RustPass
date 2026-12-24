@@ -107,6 +107,8 @@ pub struct VaultSession {
     pub selected_entry: Option<Uuid>,
     /// Filter and search text the selection was last checked against.
     synced_view: Option<(SidebarFilter, String)>,
+    /// The selection was dropped by a search without any match: the next match takes it.
+    selection_lost: bool,
     pub search_query: String,
     pub sort_col: SortColumn,
     pub sort_asc: bool,
@@ -143,6 +145,7 @@ impl VaultSession {
             id: Uuid::new_v4(),
             selected_entry: first_entry,
             synced_view: None,
+            selection_lost: false,
             search_query: String::new(),
             sort_col: SortColumn::Title,
             sort_asc: true,
@@ -1292,6 +1295,7 @@ impl RustPassApp {
                     id: Uuid::new_v4(),
                     selected_entry: None,
                     synced_view: None,
+                    selection_lost: false,
                     search_query: String::new(),
                     sort_col: SortColumn::Title,
                     sort_asc: true,
@@ -3591,12 +3595,8 @@ mod tests {
         let sess = app.active_session_mut().unwrap();
         sess.db.as_mut().unwrap().meta.recycle_bin_enabled = false;
         sess.sidebar_filter = SidebarFilter::AllEntries;
-        frame_with_labels(&ctx, &mut app, Vec::new());
-        let next = app
-            .active_session()
-            .unwrap()
-            .selected_entry
-            .expect("first row");
+        let next = sess.db.as_ref().unwrap().all_entries(false)[0].1.uuid;
+        sess.selected_entry = Some(next);
         press_key(&ctx, &mut app, Key::Delete);
         assert_eq!(app.pending_entry_delete, Some(next));
         assert!(exists(&app, next));

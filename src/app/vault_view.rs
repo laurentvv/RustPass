@@ -1404,11 +1404,18 @@ fn sync_selection(sess: &mut VaultSession, rows: &[(String, &Entry)], reveal: bo
     sess.synced_view = view;
     let selected = sess.selected_entry;
     if selected.is_some_and(|id| rows.iter().any(|(_, e)| e.uuid == id)) {
+        sess.selection_lost = false;
         return false;
     }
-    // Without a new filter the entry was deleted, moved or edited out of the list: selecting a
-    // neighbour would put the next `Delete` on an entry nobody chose.
-    let first = rows.first().filter(|_| new_view).map(|(_, e)| e.uuid);
+    if selected.is_none() && !new_view {
+        return false;
+    }
+    // Without a new filter the entry was deleted, moved or edited out of the list, and without a
+    // selection there is nothing to follow: selecting a row would put the next `Delete` on an
+    // entry nobody chose. A search without any match only suspends the selection.
+    let follow = new_view && (selected.is_some() || sess.selection_lost);
+    let first = rows.first().filter(|_| follow).map(|(_, e)| e.uuid);
+    sess.selection_lost = follow && first.is_none();
     sess.select_entry(first, reveal);
     first.is_some()
 }
@@ -1799,7 +1806,10 @@ mod tests {
         };
         let search = |app: &mut RustPassApp, text: &str| {
             app.active_session_mut().unwrap().search_query = text.to_string();
-            render(&ctx, app);
+            // The window draws many frames between two keystrokes.
+            for _ in 0..3 {
+                render(&ctx, app);
+            }
             app.active_session().unwrap().selected_entry
         };
         let (one, two) = (id_of(&app, "One"), id_of(&app, "Two"));
@@ -1822,7 +1832,11 @@ mod tests {
         app.trigger_action(PaletteAction::EditEntry);
         app.trigger_action(PaletteAction::DeleteEntry);
         assert!(!app.entry_editor.open && app.pending_entry_delete.is_none());
-        assert!(search(&mut app, "").is_some());
+        assert!(search(&mut app, "still no such entry").is_none());
+        assert!(
+            search(&mut app, "").is_some(),
+            "back after a typing mistake"
+        );
 
         // The same holds for the sidebar.
         let sess = app.active_session_mut().unwrap();
@@ -1846,6 +1860,17 @@ mod tests {
         app.apply_db_action(VaultDbAction::RestoreEntry(trashed.expect("in the trash")));
         render(&ctx, &mut app);
         assert_eq!(app.active_session().unwrap().selected_entry, None);
+
+        // Nor does browsing afterwards, even through a search without any match.
+        for query in ["", "no such entry", "two"] {
+            let sess = app.active_session_mut().unwrap();
+            sess.sidebar_filter = SidebarFilter::AllEntries;
+            sess.search_query = query.to_string();
+            for _ in 0..3 {
+                render(&ctx, &mut app);
+            }
+            assert_eq!(app.active_session().unwrap().selected_entry, None);
+        }
     }
 
     #[test]
