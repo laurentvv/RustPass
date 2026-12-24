@@ -1409,6 +1409,8 @@ impl RustPassApp {
                     .map(|e| compile_autotype_sequence(e, None));
                 if let Some(Ok(actions)) = compiled {
                     let outcome = execute_autotype(&actions, true);
+                    // Also after a failure: the interface was blocked meanwhile, so repeats and the
+                    // release of the shortcut are still queued and would start it again at once.
                     self.last_autotype = Some(Instant::now());
                     match outcome {
                         Ok(()) => {
@@ -3128,9 +3130,14 @@ mod tests {
 
         assert!(asked(&app, release_v(Modifiers::NONE), Modifiers::NONE).is_none());
         assert!(asked(&app, paste(), Modifiers::SHIFT).is_none());
+        // Events queued while Auto-Type ran, whether it succeeded or not, do not start it again.
         app.last_autotype = Some(Instant::now());
         assert!(asked(&app, release_v(ctrl), ctrl).is_none());
         assert!(asked(&app, paste(), ctrl).is_none());
+        // A new press a moment later does.
+        app.last_autotype = Instant::now().checked_sub(Duration::from_secs(2));
+        let typed = asked(&app, paste(), ctrl);
+        assert!(matches!(typed, Some(PaletteAction::PerformAutoType)));
     }
 
     #[test]
