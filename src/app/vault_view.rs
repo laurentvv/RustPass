@@ -398,8 +398,8 @@ impl RustPassApp {
                     let name = name.trim().to_string();
                     sess.new_group_prompt = None;
                     if let Some(ref mut db) = sess.db {
-                        let parent_id = match sess.sidebar_filter {
-                            SidebarFilter::Group(id) if id != db.meta.recycle_bin_uuid => id,
+                        let parent_id = match &sess.sidebar_filter {
+                            SidebarFilter::Group(id) if *id != db.meta.recycle_bin_uuid => *id,
                             _ => db.root.uuid,
                         };
                         if let Some(parent) = db.root.find_group_by_uuid_mut(parent_id) {
@@ -1320,10 +1320,10 @@ fn visible_rows<'a>(
     search_ctx: &SearchContext,
 ) -> Vec<(String, &'a Entry)> {
     let query = SearchQuery::parse(&sess.search_query);
-    let mut rows = match sess.sidebar_filter {
+    let mut rows = match &sess.sidebar_filter {
         SidebarFilter::Group(id) => {
             let mut out = Vec::new();
-            if let Some(group) = db.root.find_group_by_uuid(id) {
+            if let Some(group) = db.root.find_group_by_uuid(*id) {
                 group.collect_entries(&group.name, &mut out);
             }
             out
