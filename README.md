@@ -57,6 +57,13 @@
 
 <br/><br/>
 
+| **Unlock a Database (Relay Dark)** | **Create a Database (Workspace Light)** |
+|:---:|:---:|
+| <img src="assets/screenshots/relay_unlock.png" alt="Unlock database screen" width="100%" /> | <img src="assets/screenshots/relay_create.png" alt="Create database screen" width="100%" /> |
+| *Recent databases beside a focused unlock form.* | *Name, location, confirmed master password, optional key file.* |
+
+<br/>
+
 | **Comprehensive Entry Editor** | **CSPRNG & Diceware Generator** |
 |:---:|:---:|
 | <img src="assets/screenshots/entry_editor.png" alt="Entry Editor Modal" width="100%" /> | <img src="assets/screenshots/password_generator.png" alt="Password Generator Modal" width="100%" /> |
@@ -254,7 +261,7 @@ RustPass/
 │   └── screenshots/         # Verified GUI interface captures
 ├── src/
 │   ├── app.rs               # egui/eframe 0.37 desktop application loop
-│   ├── app/                 # Header and vault views (sidebar, entry list, entry detail)
+│   ├── app/                 # Header and vault views (sidebar, list, detail) and start screens
 │   ├── audit.rs             # Security health audit scanner
 │   ├── autotype.rs          # Unicode Auto-Type sequence parser
 │   ├── cli.rs               # 25-subcommand CLI router & argument parsing

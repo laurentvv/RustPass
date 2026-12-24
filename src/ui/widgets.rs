@@ -439,6 +439,56 @@ pub fn field_label(ui: &mut Ui, text: &str, palette: &VaultPalette) {
     )));
 }
 
+/// Full-width framed text input with an optional trailing icon button.
+///
+/// Returns the text response and whether the trailing button was clicked.
+pub fn input_field(
+    ui: &mut Ui,
+    value: &mut String,
+    masked: bool,
+    hint: &str,
+    trailing: Option<(Icon, &str)>,
+    palette: &VaultPalette,
+) -> (Response, bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    let background = ui.painter().add(Shape::Noop);
+    let mut inner = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_max(
+                pos2(rect.left() + 13.0, rect.top()),
+                pos2(rect.right() - 6.0, rect.bottom()),
+            ))
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    inner.spacing_mut().item_spacing.x = 4.0;
+    let clicked =
+        trailing.is_some_and(|(icon, tip)| icon_button(&mut inner, icon, palette, tip).clicked());
+    let response = inner.add(
+        egui::TextEdit::singleline(value)
+            .password(masked)
+            .frame(egui::Frame::NONE)
+            .desired_width(f32::INFINITY)
+            .align(Align2::LEFT_CENTER)
+            .hint_text(RichText::new(hint).color(palette.text_muted)),
+    );
+    let stroke = if response.has_focus() {
+        Stroke::new(1.5, palette.accent)
+    } else {
+        Stroke::new(1.0, palette.border)
+    };
+    ui.painter().set(
+        background,
+        egui::epaint::RectShape::new(
+            rect,
+            CornerRadius::same(8),
+            mix(palette.bg_canvas, palette.text_primary, 0.04),
+            stroke,
+            StrokeKind::Inside,
+        ),
+    );
+    (response, clicked)
+}
+
 /// Collapsible section title with a chevron; returns whether the section is open.
 pub fn section_header(
     ui: &mut Ui,
