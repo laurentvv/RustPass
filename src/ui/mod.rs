@@ -2,6 +2,7 @@
 
 pub mod fonts;
 pub mod icon;
+pub mod markdown;
 pub mod modals;
 pub mod palette;
 pub mod themes;

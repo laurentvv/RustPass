@@ -64,6 +64,7 @@ impl egui::Plugin for ClipboardOutput {
 pub enum SidebarFilter {
     AllEntries,
     Group(Uuid),
+    NotesOnly,
     TotpOnly,
     WeakOrReused,
     ExpiredOnly,
@@ -98,6 +99,8 @@ pub struct VaultSession {
     pub sort_asc: bool,
     pub reveal_inspector_pw: bool,
     pub show_inspector_qr: bool,
+    /// When `true`, renders entry `Notes` as safe read-only Markdown in the inspector.
+    pub notes_markdown_preview: bool,
     pub inspector_qr_cache: Option<(String, TextureHandle)>,
     pub new_group_prompt: Option<String>,
     /// `true` while the database is owned by a background save thread (db taken out).
@@ -125,6 +128,7 @@ impl VaultSession {
             sort_asc: true,
             reveal_inspector_pw: false,
             show_inspector_qr: false,
+            notes_markdown_preview: true,
             inspector_qr_cache: None,
             new_group_prompt: None,
             saving: false,
@@ -1028,6 +1032,7 @@ impl RustPassApp {
                     sort_asc: true,
                     reveal_inspector_pw: false,
                     show_inspector_qr: false,
+                    notes_markdown_preview: true,
                     inspector_qr_cache: None,
                     new_group_prompt: None,
                 });
@@ -2377,6 +2382,11 @@ impl RustPassApp {
                     ui.add_space(4.0);
 
                     let total_active = db.all_entries(false).len();
+                    let notes_count = db
+                        .all_entries(false)
+                        .iter()
+                        .filter(|(_, e)| !e.notes.trim().is_empty())
+                        .count();
                     if ui
                         .selectable_label(
                             sess.sidebar_filter == SidebarFilter::AllEntries,
@@ -2385,6 +2395,15 @@ impl RustPassApp {
                         .clicked()
                     {
                         sess.sidebar_filter = SidebarFilter::AllEntries;
+                    }
+                    if ui
+                        .selectable_label(
+                            sess.sidebar_filter == SidebarFilter::NotesOnly,
+                            format!("{} ({notes_count})", t.notes_entries),
+                        )
+                        .clicked()
+                    {
+                        sess.sidebar_filter = SidebarFilter::NotesOnly;
                     }
                     if ui
                         .selectable_label(
@@ -2869,7 +2888,7 @@ impl RustPassApp {
                         });
                     }
 
-                    // Notes (collapsible, hidden when empty)
+                    // Notes (collapsible, hidden when empty; safe read-only Markdown preview or raw source)
                     if !entry.notes.is_empty() {
                         ui.add_space(8.0);
                         egui::CollapsingHeader::new(
@@ -2881,7 +2900,29 @@ impl RustPassApp {
                         .id_salt((entry.uuid, "ins_notes"))
                         .default_open(true)
                         .show(ui, |ui| {
-                            ui.label(&entry.notes);
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(
+                                    &mut sess.notes_markdown_preview,
+                                    true,
+                                    t.md_preview,
+                                );
+                                ui.selectable_value(
+                                    &mut sess.notes_markdown_preview,
+                                    false,
+                                    t.md_source,
+                                );
+                            });
+                            ui.add_space(4.0);
+                            if sess.notes_markdown_preview {
+                                crate::ui::markdown::render_markdown_preview(
+                                    ui,
+                                    &entry.notes,
+                                    &palette,
+                                    (entry.uuid, "ins_notes_md"),
+                                );
+                            } else {
+                                ui.label(RichText::new(&entry.notes).monospace().size(12.0));
+                            }
                         });
                     }
 
@@ -2986,6 +3027,7 @@ impl RustPassApp {
                     out
                 }
                 SidebarFilter::AllEntries
+                | SidebarFilter::NotesOnly
                 | SidebarFilter::TotpOnly
                 | SidebarFilter::WeakOrReused
                 | SidebarFilter::ExpiredOnly => db.all_entries(false),
@@ -2998,6 +3040,7 @@ impl RustPassApp {
                 .into_iter()
                 .filter(|(g_path, entry)| {
                     let sidebar_ok = match sess.sidebar_filter {
+                        SidebarFilter::NotesOnly => !entry.notes.trim().is_empty(),
                         SidebarFilter::TotpOnly => {
                             entry.otp.as_ref().is_some_and(|o| !o.is_empty())
                                 || entry.get_attribute("TOTP Seed").is_some()
@@ -3059,6 +3102,7 @@ impl RustPassApp {
                                 db.root.name.clone()
                             }
                         }
+                        SidebarFilter::NotesOnly => t.notes_entries.to_string(),
                         SidebarFilter::TotpOnly => t.totp_entries.to_string(),
                         SidebarFilter::WeakOrReused => t.weak_entries.to_string(),
                         SidebarFilter::ExpiredOnly => t.expired_entries.to_string(),
@@ -4187,5 +4231,56 @@ mod tests {
         assert!(app.sessions[1].collapsed_groups.is_empty());
         assert!(!app.sessions[1].sidebar_collapsed);
         assert_eq!(app.sessions[1].search_query, "Mail");
+    }
+
+    #[test]
+    fn test_gui_markdown_notes_view_and_split_editor() {
+        use crate::ui::modals::NotesEditorMode;
+
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        let original_notes =
+            "## Runbook\n- [x] Backup\n- [ ] Reboot\n> Safe note\n<script>x</script>";
+        {
+            let sess = app.active_session_mut().unwrap();
+            let db = sess.db.as_mut().unwrap();
+            let mut e = Entry::new("Maintenance");
+            e.notes = original_notes.to_string();
+            let id = db.add_entry_at_path("Ops/Maintenance", e).expect("add");
+            sess.sidebar_filter = SidebarFilter::NotesOnly;
+            sess.selected_entry = Some(id);
+            sess.dirty = false;
+        }
+
+        let render_pass = |app: &mut RustPassApp| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.render_frame(ui);
+            });
+            output.textures_delta.clear();
+        };
+
+        // Preview mode & Source mode in inspector
+        render_pass(&mut app);
+        app.active_session_mut().unwrap().notes_markdown_preview = false;
+        render_pass(&mut app);
+        assert!(!app.active_session().unwrap().dirty);
+
+        // Split / Preview / Source modes in Entry Editor
+        app.trigger_action(PaletteAction::EditEntry);
+        for mode in [
+            NotesEditorMode::Source,
+            NotesEditorMode::Preview,
+            NotesEditorMode::Split,
+        ] {
+            app.entry_editor.notes_mode = mode;
+            render_pass(&mut app);
+        }
+        assert_eq!(app.entry_editor.draft.notes, original_notes);
     }
 }

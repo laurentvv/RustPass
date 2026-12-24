@@ -13,6 +13,7 @@ use crate::model::{
 };
 use crate::totp::TotpConfig;
 use crate::totp::qr::QrMatrix;
+use crate::ui::markdown::render_markdown_preview;
 use crate::ui::themes::{VaultPalette, strength_color};
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 use uuid::Uuid;
@@ -29,6 +30,15 @@ pub enum EditorTab {
     History,
 }
 
+/// View mode for the `Notes` field in the Entry Editor modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NotesEditorMode {
+    #[default]
+    Source,
+    Preview,
+    Split,
+}
+
 /// Editable draft state for creating or modifying a vault `Entry`.
 pub struct EntryEditorModal {
     pub open: bool,
@@ -40,6 +50,7 @@ pub struct EntryEditorModal {
     pub otp_raw: String,
     pub tags_csv: String,
     pub active_tab: EditorTab,
+    pub notes_mode: NotesEditorMode,
     pub new_attr_key: String,
     pub new_attr_val: String,
     pub new_attr_protected: bool,
@@ -59,6 +70,7 @@ impl Default for EntryEditorModal {
             otp_raw: String::new(),
             tags_csv: String::new(),
             active_tab: EditorTab::General,
+            notes_mode: NotesEditorMode::Source,
             new_attr_key: String::new(),
             new_attr_val: String::new(),
             new_attr_protected: true,
@@ -343,12 +355,72 @@ impl EntryEditorModal {
             });
 
         ui.add_space(8.0);
-        ui.label(t.lbl_notes);
-        ui.add(
-            egui::TextEdit::multiline(&mut self.draft.notes)
-                .desired_rows(5)
-                .desired_width(f32::INFINITY),
-        );
+        ui.horizontal(|ui| {
+            ui.label(t.lbl_notes);
+            ui.separator();
+            ui.selectable_value(&mut self.notes_mode, NotesEditorMode::Source, t.md_source);
+            ui.selectable_value(&mut self.notes_mode, NotesEditorMode::Preview, t.md_preview);
+            ui.selectable_value(&mut self.notes_mode, NotesEditorMode::Split, t.md_split);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(t.md_html_disabled)
+                        .size(10.5)
+                        .color(palette.text_muted),
+                );
+            });
+        });
+        match self.notes_mode {
+            NotesEditorMode::Source => {
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.draft.notes)
+                        .desired_rows(6)
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            NotesEditorMode::Preview => {
+                egui::Frame::group(ui.style())
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        egui::ScrollArea::vertical()
+                            .id_salt("editor_notes_preview")
+                            .max_height(150.0)
+                            .show(ui, |ui| {
+                                render_markdown_preview(
+                                    ui,
+                                    &self.draft.notes,
+                                    palette,
+                                    "ed_md_preview",
+                                );
+                            });
+                    });
+            }
+            NotesEditorMode::Split => {
+                ui.columns(2, |cols| {
+                    cols[0].add(
+                        egui::TextEdit::multiline(&mut self.draft.notes)
+                            .desired_rows(6)
+                            .desired_width(f32::INFINITY),
+                    );
+                    egui::Frame::group(cols[1].style())
+                        .inner_margin(egui::Margin::same(6))
+                        .show(&mut cols[1], |ui| {
+                            ui.set_min_width(ui.available_width());
+                            egui::ScrollArea::vertical()
+                                .id_salt("editor_notes_split_preview")
+                                .max_height(140.0)
+                                .show(ui, |ui| {
+                                    render_markdown_preview(
+                                        ui,
+                                        &self.draft.notes,
+                                        palette,
+                                        "ed_md_split",
+                                    );
+                                });
+                        });
+                });
+            }
+        }
     }
 
     fn ui_totp(
