@@ -685,6 +685,39 @@ impl Group {
         }
         None
     }
+
+    /// Returns the chain of `(group_uuid, group_name)` from this group's children down to
+    /// the group directly containing `entry_uuid`. Returns an empty `Vec` if the entry lives
+    /// directly in `self`, or `None` if not found in this subtree.
+    #[must_use]
+    pub fn entry_group_path(&self, entry_uuid: Uuid) -> Option<Vec<(Uuid, String)>> {
+        if self.entries.iter().any(|e| e.uuid == entry_uuid) {
+            return Some(Vec::new());
+        }
+        for child in &self.children {
+            if let Some(mut sub) = child.entry_group_path(entry_uuid) {
+                sub.insert(0, (child.uuid, child.name.clone()));
+                return Some(sub);
+            }
+        }
+        None
+    }
+
+    /// Returns the chain of `(group_uuid, group_name)` from this group's children down to
+    /// `group_uuid`. Returns an empty `Vec` if `group_uuid == self.uuid`, or `None` if not found.
+    #[must_use]
+    pub fn group_path(&self, group_uuid: Uuid) -> Option<Vec<(Uuid, String)>> {
+        if self.uuid == group_uuid {
+            return Some(Vec::new());
+        }
+        for child in &self.children {
+            if let Some(mut sub) = child.group_path(group_uuid) {
+                sub.insert(0, (child.uuid, child.name.clone()));
+                return Some(sub);
+            }
+        }
+        None
+    }
 }
 
 /// Tombstone recorded in `<DeletedObjects>` for synchronization / `merge`.

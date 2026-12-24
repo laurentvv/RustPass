@@ -20,6 +20,7 @@ use crate::ui::modals::{
 use crate::ui::palette::{CommandPaletteState, PaletteAction};
 use crate::ui::themes::{VaultPalette, apply_theme, strength_color};
 use eframe::egui::{self, Color32, Key, KeyboardShortcut, Modifiers, RichText, TextureHandle};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -87,6 +88,10 @@ pub struct VaultSession {
     pub unlock_pw_buf: String,
     pub unlock_error: Option<String>,
     pub sidebar_filter: SidebarFilter,
+    /// UI-only set of collapsed group UUIDs (never mutates the KDBX model or marks dirty).
+    pub collapsed_groups: HashSet<Uuid>,
+    /// UI-only toggle to collapse the left group tree sidebar for wider entry/inspector view.
+    pub sidebar_collapsed: bool,
     pub selected_entry: Option<Uuid>,
     pub search_query: String,
     pub sort_col: SortColumn,
@@ -102,6 +107,8 @@ pub struct VaultSession {
 impl VaultSession {
     fn from_unlocked(path: Option<PathBuf>, credentials: MasterCredentials, db: Database) -> Self {
         let first_entry = db.all_entries(false).first().map(|(_, e)| e.uuid);
+        let mut collapsed_groups = HashSet::new();
+        collect_initial_collapsed(&db.root, &mut collapsed_groups);
         Self {
             path,
             credentials,
@@ -110,6 +117,8 @@ impl VaultSession {
             unlock_pw_buf: String::new(),
             unlock_error: None,
             sidebar_filter: SidebarFilter::AllEntries,
+            collapsed_groups,
+            sidebar_collapsed: false,
             selected_entry: first_entry,
             search_query: String::new(),
             sort_col: SortColumn::Title,
@@ -536,6 +545,9 @@ impl RustPassApp {
                         sess.unlock_pw_buf.zeroize();
                         sess.unlock_error = None;
                         sess.credentials = creds;
+                        if sess.selected_entry.is_none() {
+                            collect_initial_collapsed(&db.root, &mut sess.collapsed_groups);
+                        }
                         sess.db = Some(db);
                         self.status_message = "Vault unlocked".to_string();
                     }
@@ -994,6 +1006,8 @@ impl RustPassApp {
                     unlock_pw_buf: String::new(),
                     unlock_error: None,
                     sidebar_filter: SidebarFilter::AllEntries,
+                    collapsed_groups: HashSet::new(),
+                    sidebar_collapsed: false,
                     selected_entry: None,
                     search_query: String::new(),
                     sort_col: SortColumn::Title,
@@ -1749,6 +1763,17 @@ impl RustPassApp {
                 {
                     ui.separator();
                     ui.horizontal(|ui| {
+                        if let Some(sess) = self.sessions.get_mut(self.active_tab) {
+                            let label = if sess.sidebar_collapsed {
+                                format!("▸ {}", t.tb_show_tree)
+                            } else {
+                                format!("◂ {}", t.tb_hide_tree)
+                            };
+                            if ui.button(label).clicked() {
+                                sess.sidebar_collapsed = !sess.sidebar_collapsed;
+                            }
+                        }
+                        ui.separator();
                         if ui
                             .button(
                                 RichText::new(t.tb_add_entry)
@@ -2296,168 +2321,179 @@ impl RustPassApp {
         // Vault mutations requested from panel closures, applied once borrows release.
         let mut db_action: Option<VaultDbAction> = None;
 
-        // 1. Left Sidebar: Smart Filters + Group Hierarchy
-        egui::Panel::left("rustpass_groups_sidebar")
-            .resizable(true)
-            .default_size(235.0)
-            .min_size(180.0)
-            .show(root_ui, |ui| {
-                let Some(sess) = self.sessions.get_mut(self.active_tab) else {
-                    return;
-                };
-                let Some(ref mut db) = sess.db else {
-                    return;
-                };
+        // 1. Left Sidebar: Smart Filters + Collapsible Group Hierarchy
+        let sidebar_collapsed = self
+            .sessions
+            .get(self.active_tab)
+            .is_some_and(|s| s.sidebar_collapsed);
+        if !sidebar_collapsed {
+            egui::Panel::left("rustpass_groups_sidebar")
+                .resizable(true)
+                .default_size(235.0)
+                .min_size(180.0)
+                .show(root_ui, |ui| {
+                    let Some(sess) = self.sessions.get_mut(self.active_tab) else {
+                        return;
+                    };
+                    let Some(ref mut db) = sess.db else {
+                        return;
+                    };
 
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(t.groups_header)
-                        .size(11.0)
-                        .strong()
-                        .color(palette.text_muted),
-                );
-                ui.add_space(4.0);
-
-                let total_active = db.all_entries(false).len();
-                if ui
-                    .selectable_label(
-                        sess.sidebar_filter == SidebarFilter::AllEntries,
-                        format!("{} ({total_active})", t.all_entries),
-                    )
-                    .clicked()
-                {
-                    sess.sidebar_filter = SidebarFilter::AllEntries;
-                }
-                if ui
-                    .selectable_label(
-                        sess.sidebar_filter == SidebarFilter::TotpOnly,
-                        t.totp_entries,
-                    )
-                    .clicked()
-                {
-                    sess.sidebar_filter = SidebarFilter::TotpOnly;
-                }
-                if ui
-                    .selectable_label(
-                        sess.sidebar_filter == SidebarFilter::WeakOrReused,
-                        t.weak_entries,
-                    )
-                    .clicked()
-                {
-                    sess.sidebar_filter = SidebarFilter::WeakOrReused;
-                }
-                if ui
-                    .selectable_label(
-                        sess.sidebar_filter == SidebarFilter::ExpiredOnly,
-                        t.expired_entries,
-                    )
-                    .clicked()
-                {
-                    sess.sidebar_filter = SidebarFilter::ExpiredOnly;
-                }
-
-                ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    render_group_tree_node(
-                        ui,
-                        &db.root,
-                        db.meta.recycle_bin_uuid,
-                        0,
-                        &mut sess.sidebar_filter,
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(t.groups_header)
+                            .size(11.0)
+                            .strong()
+                            .color(palette.text_muted),
                     );
-                });
+                    ui.add_space(4.0);
 
-                // Trash / group management row for the selected group.
-                if let SidebarFilter::Group(gid) = sess.sidebar_filter {
-                    ui.separator();
-                    if !db.meta.recycle_bin_uuid.is_nil() && gid == db.meta.recycle_bin_uuid {
-                        ui.horizontal(|ui| {
-                            if ui.small_button(t.trash_restore_all).clicked() {
-                                db_action = Some(VaultDbAction::RestoreAllTrash);
-                            }
-                            if self.pending_empty_trash {
-                                if ui
-                                    .small_button(
-                                        RichText::new(t.trash_empty_confirm).color(palette.danger),
-                                    )
-                                    .clicked()
-                                {
-                                    db_action = Some(VaultDbAction::EmptyTrash);
-                                    self.pending_empty_trash = false;
-                                }
-                            } else if ui.small_button(t.trash_empty).clicked() {
-                                self.pending_empty_trash = true;
-                            }
-                        });
-                    } else {
-                        ui.horizontal(|ui| {
-                            let hint = db
-                                .root
-                                .find_group_by_uuid(gid)
-                                .map_or_else(String::new, |g| g.name.clone());
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.group_rename_buf)
-                                    .hint_text(hint)
-                                    .desired_width(110.0),
-                            );
-                            if ui.small_button(t.grp_rename).clicked()
-                                && !self.group_rename_buf.trim().is_empty()
-                            {
-                                db_action = Some(VaultDbAction::RenameGroup(
-                                    gid,
-                                    self.group_rename_buf.trim().to_string(),
-                                ));
-                                self.group_rename_buf.clear();
-                            }
-                            if self.pending_group_delete == Some(gid) {
-                                if ui
-                                    .small_button(
-                                        RichText::new(t.grp_delete_confirm).color(palette.danger),
-                                    )
-                                    .clicked()
-                                {
-                                    db_action = Some(VaultDbAction::DeleteGroup(gid));
-                                    self.pending_group_delete = None;
-                                    sess.sidebar_filter = SidebarFilter::AllEntries;
-                                }
-                            } else if ui.small_button(t.grp_delete).clicked() {
-                                self.pending_group_delete = Some(gid);
-                            }
-                        });
+                    let total_active = db.all_entries(false).len();
+                    if ui
+                        .selectable_label(
+                            sess.sidebar_filter == SidebarFilter::AllEntries,
+                            format!("{} ({total_active})", t.all_entries),
+                        )
+                        .clicked()
+                    {
+                        sess.sidebar_filter = SidebarFilter::AllEntries;
                     }
-                }
+                    if ui
+                        .selectable_label(
+                            sess.sidebar_filter == SidebarFilter::TotpOnly,
+                            t.totp_entries,
+                        )
+                        .clicked()
+                    {
+                        sess.sidebar_filter = SidebarFilter::TotpOnly;
+                    }
+                    if ui
+                        .selectable_label(
+                            sess.sidebar_filter == SidebarFilter::WeakOrReused,
+                            t.weak_entries,
+                        )
+                        .clicked()
+                    {
+                        sess.sidebar_filter = SidebarFilter::WeakOrReused;
+                    }
+                    if ui
+                        .selectable_label(
+                            sess.sidebar_filter == SidebarFilter::ExpiredOnly,
+                            t.expired_entries,
+                        )
+                        .clicked()
+                    {
+                        sess.sidebar_filter = SidebarFilter::ExpiredOnly;
+                    }
 
-                ui.separator();
-                let mut clear_prompt = false;
-                if let Some(ref mut folder_name) = sess.new_group_prompt {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(folder_name)
-                                .hint_text(t.sidebar_group_hint)
-                                .desired_width(120.0),
+                    ui.separator();
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        render_group_tree_node(
+                            ui,
+                            &db.root,
+                            db.meta.recycle_bin_uuid,
+                            0,
+                            &mut sess.sidebar_filter,
+                            &mut sess.collapsed_groups,
                         );
-                        if ui.small_button(t.btn_add).clicked() && !folder_name.trim().is_empty() {
-                            let name = folder_name.trim().to_string();
-                            let parent_id = match sess.sidebar_filter {
-                                SidebarFilter::Group(id) => id,
-                                _ => db.root.uuid,
-                            };
-                            if let Some(parent) = db.root.find_group_by_uuid_mut(parent_id) {
-                                parent.children.push(Group::new(name));
-                                sess.dirty = true;
-                            }
-                            clear_prompt = true;
-                        } else if ui.small_button("×").clicked() {
-                            clear_prompt = true;
-                        }
                     });
-                } else if ui.small_button(t.add_group).clicked() {
-                    sess.new_group_prompt = Some(String::new());
-                }
-                if clear_prompt {
-                    sess.new_group_prompt = None;
-                }
-            });
+
+                    // Trash / group management row for the selected group.
+                    if let SidebarFilter::Group(gid) = sess.sidebar_filter {
+                        ui.separator();
+                        if !db.meta.recycle_bin_uuid.is_nil() && gid == db.meta.recycle_bin_uuid {
+                            ui.horizontal(|ui| {
+                                if ui.small_button(t.trash_restore_all).clicked() {
+                                    db_action = Some(VaultDbAction::RestoreAllTrash);
+                                }
+                                if self.pending_empty_trash {
+                                    if ui
+                                        .small_button(
+                                            RichText::new(t.trash_empty_confirm)
+                                                .color(palette.danger),
+                                        )
+                                        .clicked()
+                                    {
+                                        db_action = Some(VaultDbAction::EmptyTrash);
+                                        self.pending_empty_trash = false;
+                                    }
+                                } else if ui.small_button(t.trash_empty).clicked() {
+                                    self.pending_empty_trash = true;
+                                }
+                            });
+                        } else {
+                            ui.horizontal(|ui| {
+                                let hint = db
+                                    .root
+                                    .find_group_by_uuid(gid)
+                                    .map_or_else(String::new, |g| g.name.clone());
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.group_rename_buf)
+                                        .hint_text(hint)
+                                        .desired_width(110.0),
+                                );
+                                if ui.small_button(t.grp_rename).clicked()
+                                    && !self.group_rename_buf.trim().is_empty()
+                                {
+                                    db_action = Some(VaultDbAction::RenameGroup(
+                                        gid,
+                                        self.group_rename_buf.trim().to_string(),
+                                    ));
+                                    self.group_rename_buf.clear();
+                                }
+                                if self.pending_group_delete == Some(gid) {
+                                    if ui
+                                        .small_button(
+                                            RichText::new(t.grp_delete_confirm)
+                                                .color(palette.danger),
+                                        )
+                                        .clicked()
+                                    {
+                                        db_action = Some(VaultDbAction::DeleteGroup(gid));
+                                        self.pending_group_delete = None;
+                                        sess.sidebar_filter = SidebarFilter::AllEntries;
+                                    }
+                                } else if ui.small_button(t.grp_delete).clicked() {
+                                    self.pending_group_delete = Some(gid);
+                                }
+                            });
+                        }
+                    }
+
+                    ui.separator();
+                    let mut clear_prompt = false;
+                    if let Some(ref mut folder_name) = sess.new_group_prompt {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(folder_name)
+                                    .hint_text(t.sidebar_group_hint)
+                                    .desired_width(120.0),
+                            );
+                            if ui.small_button(t.btn_add).clicked()
+                                && !folder_name.trim().is_empty()
+                            {
+                                let name = folder_name.trim().to_string();
+                                let parent_id = match sess.sidebar_filter {
+                                    SidebarFilter::Group(id) => id,
+                                    _ => db.root.uuid,
+                                };
+                                if let Some(parent) = db.root.find_group_by_uuid_mut(parent_id) {
+                                    parent.children.push(Group::new(name));
+                                    sess.dirty = true;
+                                }
+                                clear_prompt = true;
+                            } else if ui.small_button("×").clicked() {
+                                clear_prompt = true;
+                            }
+                        });
+                    } else if ui.small_button(t.add_group).clicked() {
+                        sess.new_group_prompt = Some(String::new());
+                    }
+                    if clear_prompt {
+                        sess.new_group_prompt = None;
+                    }
+                });
+        }
 
         // 2. Right Inspector Panel
         let mut copy_action: Option<(&'static str, String)> = None;
@@ -2489,6 +2525,42 @@ impl RustPassApp {
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.add_space(6.0);
+
+                    // Full group path breadcrumb above the entry title (keeps group context
+                    // visible even when the left KDBX group tree is collapsed).
+                    if let Some(path) = db.root.entry_group_path(entry.uuid) {
+                        let mut jump_group: Option<SidebarFilter> = None;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    RichText::new(&db.root.name)
+                                        .size(11.5)
+                                        .color(palette.text_muted),
+                                )
+                                .clicked()
+                            {
+                                jump_group = Some(SidebarFilter::AllEntries);
+                            }
+                            for (gid, gname) in &path {
+                                ui.label(RichText::new("›").size(11.5).color(palette.text_muted));
+                                if ui
+                                    .selectable_label(
+                                        false,
+                                        RichText::new(gname).size(11.5).color(palette.text_muted),
+                                    )
+                                    .clicked()
+                                {
+                                    jump_group = Some(SidebarFilter::Group(*gid));
+                                }
+                            }
+                        });
+                        if let Some(next_filter) = jump_group {
+                            sess.sidebar_filter = next_filter;
+                        }
+                    }
+
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(&entry.title)
@@ -2538,194 +2610,253 @@ impl RustPassApp {
                     }
                     ui.separator();
 
-                    // Username
-                    ui.weak(t.ins_username);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&entry.username).monospace().size(13.5));
-                        if !entry.username.is_empty() && ui.small_button("Copy").clicked() {
-                            copy_action = Some(("username", entry.username.clone()));
-                        }
-                    });
-                    ui.add_space(6.0);
+                    // Grouped Credentials Card
+                    egui::Frame::group(ui.style())
+                        .inner_margin(egui::Margin::same(8))
+                        .corner_radius(6.0)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.label(
+                                RichText::new(t.ins_credentials)
+                                    .size(10.5)
+                                    .strong()
+                                    .color(palette.text_muted),
+                            );
+                            ui.add_space(4.0);
 
-                    // Password + Entropy
-                    ui.weak(t.ins_password);
-                    ui.horizontal(|ui| {
-                        let shown = if sess.reveal_inspector_pw {
-                            entry.password.as_str().to_string()
-                        } else {
-                            "••••••••••••••".to_string()
-                        };
-                        ui.label(RichText::new(shown).monospace().size(13.5));
-                        if ui
-                            .small_button(if sess.reveal_inspector_pw {
-                                "Hide"
-                            } else {
-                                "Show"
-                            })
-                            .clicked()
-                        {
-                            sess.reveal_inspector_pw = !sess.reveal_inspector_pw;
-                        }
-                        if !entry.password.is_empty() && ui.small_button("Copy").clicked() {
-                            copy_action = Some(("password", entry.password.as_str().to_string()));
-                        }
-                    });
+                            // Username
+                            ui.weak(t.ins_username);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&entry.username).monospace().size(13.5));
+                                if !entry.username.is_empty() && ui.small_button("Copy").clicked() {
+                                    copy_action = Some(("username", entry.username.clone()));
+                                }
+                            });
+                            ui.add_space(6.0);
 
-                    let est = estimate_password(entry.password.as_str());
-                    let s_col = strength_color(est.level, &palette);
-                    ui.horizontal(|ui| {
-                        let frac = (est.entropy_bits / 110.0).clamp(0.0, 1.0) as f32;
-                        ui.add(
-                            egui::ProgressBar::new(frac)
-                                .desired_width(150.0)
-                                .fill(s_col),
-                        );
-                        ui.colored_label(
-                            s_col,
-                            RichText::new(format!(
-                                "{:.0} bits ({})",
-                                est.entropy_bits,
-                                est.level.label_en()
-                            ))
-                            .size(11.5),
-                        );
-                    });
+                            // Password + Entropy
+                            ui.weak(t.ins_password);
+                            ui.horizontal(|ui| {
+                                let shown = if sess.reveal_inspector_pw {
+                                    entry.password.as_str().to_string()
+                                } else {
+                                    "••••••••••••••".to_string()
+                                };
+                                ui.label(RichText::new(shown).monospace().size(13.5));
+                                if ui
+                                    .small_button(if sess.reveal_inspector_pw {
+                                        "Hide"
+                                    } else {
+                                        "Show"
+                                    })
+                                    .clicked()
+                                {
+                                    sess.reveal_inspector_pw = !sess.reveal_inspector_pw;
+                                }
+                                if !entry.password.is_empty() && ui.small_button("Copy").clicked() {
+                                    copy_action =
+                                        Some(("password", entry.password.as_str().to_string()));
+                                }
+                            });
 
-                    // URL
-                    if !entry.url.is_empty() {
-                        ui.add_space(6.0);
-                        ui.weak(t.ins_url);
-                        ui.horizontal(|ui| {
-                            if ui.link(&entry.url).clicked()
-                                && (entry.url.starts_with("https://")
-                                    || entry.url.starts_with("http://"))
-                            {
-                                let _ = open::that(&entry.url);
+                            let est = estimate_password(entry.password.as_str());
+                            let s_col = strength_color(est.level, &palette);
+                            ui.horizontal(|ui| {
+                                let frac = (est.entropy_bits / 110.0).clamp(0.0, 1.0) as f32;
+                                ui.add(
+                                    egui::ProgressBar::new(frac)
+                                        .desired_width(150.0)
+                                        .fill(s_col),
+                                );
+                                ui.colored_label(
+                                    s_col,
+                                    RichText::new(format!(
+                                        "{:.0} bits ({})",
+                                        est.entropy_bits,
+                                        est.level.label_en()
+                                    ))
+                                    .size(11.5),
+                                );
+                            });
+
+                            // URL (hidden when empty)
+                            if !entry.url.is_empty() {
+                                ui.add_space(6.0);
+                                ui.weak(t.ins_url);
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.link(&entry.url).clicked()
+                                        && (entry.url.starts_with("https://")
+                                            || entry.url.starts_with("http://"))
+                                    {
+                                        let _ = open::that(&entry.url);
+                                    }
+                                    if ui.small_button("Copy").clicked() {
+                                        copy_action = Some(("URL", entry.url.clone()));
+                                    }
+                                });
                             }
                         });
-                    }
 
-                    // Live TOTP + QR
+                    // Live TOTP + QR (hidden when empty)
                     if let Ok(cfg) = TotpConfig::from_entry(entry)
                         && let Ok((code, rem)) = cfg.generate_now()
                     {
                         ctx.request_repaint_after(Duration::from_secs(1));
                         ui.add_space(8.0);
-                        ui.separator();
-                        ui.weak(t.ins_2fa);
-                        ui.horizontal(|ui| {
-                            let formatted = if code.len() == 6 {
-                                format!("{} {}", &code[0..3], &code[3..6])
-                            } else {
-                                code.clone()
-                            };
-                            ui.label(
-                                RichText::new(formatted)
-                                    .monospace()
-                                    .size(22.0)
-                                    .strong()
-                                    .color(palette.accent),
-                            );
-                            if ui.small_button("Copy 2FA").clicked() {
-                                copy_action = Some(("TOTP code", code));
-                            }
-                            if ui
-                                .small_button(if sess.show_inspector_qr {
-                                    "Hide QR"
-                                } else {
-                                    "QR Code"
-                                })
-                                .clicked()
-                            {
-                                sess.show_inspector_qr = !sess.show_inspector_qr;
-                            }
-                        });
-                        let progress = (rem as f32) / (cfg.period.max(1) as f32);
-                        ui.add(
-                            egui::ProgressBar::new(progress)
-                                .desired_width(220.0)
-                                .fill(if rem <= 5 {
-                                    palette.danger
-                                } else {
-                                    palette.accent
-                                })
-                                .text(format!("{rem}s")),
-                        );
-
-                        if sess.show_inspector_qr {
-                            let uri = cfg.to_otpauth_uri();
-                            let rebuild = sess
-                                .inspector_qr_cache
-                                .as_ref()
-                                .is_none_or(|(u, _)| u != &uri);
-                            // Texture names are global in egui: keying by entry UUID
-                            // prevents one tab's QR from overwriting another's.
-                            let tex_name = format!("inspector_qr_{}", entry.uuid.simple());
-                            if rebuild && let Ok(tex) = build_qr_texture(ctx, &tex_name, &uri) {
-                                sess.inspector_qr_cache = Some((uri, tex));
-                            }
-                            if let Some((_, ref tex)) = sess.inspector_qr_cache {
-                                ui.add_space(6.0);
-                                ui.image((tex.id(), egui::vec2(164.0, 164.0)));
-                            }
-                        }
-                    }
-
-                    // Custom Attributes
-                    if !entry.custom_attributes.is_empty() {
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.weak(t.ins_attrs);
-                        for attr in &entry.custom_attributes {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("{}:", attr.key)).strong());
-                                let val_disp = if attr.protected && !sess.reveal_inspector_pw {
-                                    "••••••••"
-                                } else {
-                                    attr.value.as_str()
-                                };
-                                ui.label(RichText::new(val_disp).monospace());
-                                if ui.small_button("Copy").clicked() {
-                                    copy_action =
-                                        Some(("attribute", attr.value.as_str().to_string()));
-                                }
-                            });
-                        }
-                    }
-
-                    // Attachments
-                    if !entry.attachments.is_empty() {
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.weak(t.ins_attachments);
-                        for att in &entry.attachments {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&att.name).monospace());
-                                ui.weak(format!("({} B)", att.data.len()));
-                                if ui.small_button("Save…").clicked() {
-                                    let safe_name = std::path::Path::new(&att.name)
-                                        .file_name()
-                                        .and_then(|s| s.to_str())
-                                        .unwrap_or("attachment.bin");
-                                    if let Some(dest) =
-                                        rfd::FileDialog::new().set_file_name(safe_name).save_file()
-                                        && let Err(e) = std::fs::write(dest, &att.data)
+                        egui::Frame::group(ui.style())
+                            .inner_margin(egui::Margin::same(8))
+                            .corner_radius(6.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                ui.weak(t.ins_2fa);
+                                ui.horizontal(|ui| {
+                                    let formatted = if code.len() == 6 {
+                                        format!("{} {}", &code[0..3], &code[3..6])
+                                    } else {
+                                        code.clone()
+                                    };
+                                    ui.label(
+                                        RichText::new(formatted)
+                                            .monospace()
+                                            .size(22.0)
+                                            .strong()
+                                            .color(palette.accent),
+                                    );
+                                    if ui.small_button("Copy 2FA").clicked() {
+                                        copy_action = Some(("TOTP code", code));
+                                    }
+                                    if ui
+                                        .small_button(if sess.show_inspector_qr {
+                                            "Hide QR"
+                                        } else {
+                                            "QR Code"
+                                        })
+                                        .clicked()
                                     {
-                                        att_save_error =
-                                            Some(format!("Attachment save failed: {e}"));
+                                        sess.show_inspector_qr = !sess.show_inspector_qr;
+                                    }
+                                });
+                                let progress = (rem as f32) / (cfg.period.max(1) as f32);
+                                ui.add(
+                                    egui::ProgressBar::new(progress)
+                                        .desired_width(220.0)
+                                        .fill(if rem <= 5 {
+                                            palette.danger
+                                        } else {
+                                            palette.accent
+                                        })
+                                        .text(format!("{rem}s")),
+                                );
+
+                                if sess.show_inspector_qr {
+                                    let uri = cfg.to_otpauth_uri();
+                                    let rebuild = sess
+                                        .inspector_qr_cache
+                                        .as_ref()
+                                        .is_none_or(|(u, _)| u != &uri);
+                                    // Texture names are global in egui: keying by entry UUID
+                                    // prevents one tab's QR from overwriting another's.
+                                    let tex_name = format!("inspector_qr_{}", entry.uuid.simple());
+                                    if rebuild
+                                        && let Ok(tex) = build_qr_texture(ctx, &tex_name, &uri)
+                                    {
+                                        sess.inspector_qr_cache = Some((uri, tex));
+                                    }
+                                    if let Some((_, ref tex)) = sess.inspector_qr_cache {
+                                        ui.add_space(6.0);
+                                        ui.image((tex.id(), egui::vec2(164.0, 164.0)));
                                     }
                                 }
                             });
-                        }
                     }
 
-                    // Notes
+                    // Custom Attributes (collapsible, hidden when empty)
+                    if !entry.custom_attributes.is_empty() {
+                        ui.add_space(8.0);
+                        egui::CollapsingHeader::new(
+                            RichText::new(format!(
+                                "{} ({})",
+                                t.ins_attrs,
+                                entry.custom_attributes.len()
+                            ))
+                            .size(11.0)
+                            .strong()
+                            .color(palette.text_muted),
+                        )
+                        .id_salt((entry.uuid, "ins_attrs"))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for attr in &entry.custom_attributes {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(format!("{}:", attr.key)).strong());
+                                    let val_disp = if attr.protected && !sess.reveal_inspector_pw {
+                                        "••••••••"
+                                    } else {
+                                        attr.value.as_str()
+                                    };
+                                    ui.label(RichText::new(val_disp).monospace());
+                                    if ui.small_button("Copy").clicked() {
+                                        copy_action =
+                                            Some(("attribute", attr.value.as_str().to_string()));
+                                    }
+                                });
+                            }
+                        });
+                    }
+
+                    // Attachments (collapsible, hidden when empty)
+                    if !entry.attachments.is_empty() {
+                        ui.add_space(8.0);
+                        egui::CollapsingHeader::new(
+                            RichText::new(format!(
+                                "{} ({})",
+                                t.ins_attachments,
+                                entry.attachments.len()
+                            ))
+                            .size(11.0)
+                            .strong()
+                            .color(palette.text_muted),
+                        )
+                        .id_salt((entry.uuid, "ins_attachments"))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            for att in &entry.attachments {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&att.name).monospace());
+                                    ui.weak(format!("({} B)", att.data.len()));
+                                    if ui.small_button("Save…").clicked() {
+                                        let safe_name = std::path::Path::new(&att.name)
+                                            .file_name()
+                                            .and_then(|s| s.to_str())
+                                            .unwrap_or("attachment.bin");
+                                        if let Some(dest) = rfd::FileDialog::new()
+                                            .set_file_name(safe_name)
+                                            .save_file()
+                                            && let Err(e) = std::fs::write(dest, &att.data)
+                                        {
+                                            att_save_error =
+                                                Some(format!("Attachment save failed: {e}"));
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    }
+
+                    // Notes (collapsible, hidden when empty)
                     if !entry.notes.is_empty() {
                         ui.add_space(8.0);
-                        ui.separator();
-                        ui.weak(t.ins_notes);
-                        ui.label(&entry.notes);
+                        egui::CollapsingHeader::new(
+                            RichText::new(t.ins_notes)
+                                .size(11.0)
+                                .strong()
+                                .color(palette.text_muted),
+                        )
+                        .id_salt((entry.uuid, "ins_notes"))
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            ui.label(&entry.notes);
+                        });
                     }
 
                     ui.add_space(10.0);
@@ -2876,6 +3007,48 @@ impl RustPassApp {
                 };
                 if sess.sort_asc { cmp } else { cmp.reverse() }
             });
+
+            // Active search scope bar (visible when scoped to a folder or smart filter)
+            if sess.sidebar_filter != SidebarFilter::AllEntries {
+                let mut reset_scope = false;
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(t.scope_label)
+                            .size(11.5)
+                            .color(palette.text_muted),
+                    );
+                    let scope_text = match sess.sidebar_filter {
+                        SidebarFilter::Group(gid) => {
+                            if let Some(path) = db.root.group_path(gid) {
+                                if path.is_empty() {
+                                    db.root.name.clone()
+                                } else {
+                                    path.iter()
+                                        .map(|(_, n)| n.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(" › ")
+                                }
+                            } else {
+                                db.root.name.clone()
+                            }
+                        }
+                        SidebarFilter::TotpOnly => t.totp_entries.to_string(),
+                        SidebarFilter::WeakOrReused => t.weak_entries.to_string(),
+                        SidebarFilter::ExpiredOnly => t.expired_entries.to_string(),
+                        SidebarFilter::AllEntries => t.all_entries.to_string(),
+                    };
+                    ui.label(RichText::new(scope_text).size(12.0).strong());
+                    ui.weak(format!("({})", rows.len()));
+                    if ui.small_button(t.all_entries).clicked() {
+                        reset_scope = true;
+                    }
+                });
+                ui.separator();
+                if reset_scope {
+                    sess.sidebar_filter = SidebarFilter::AllEntries;
+                }
+            }
 
             // Responsive Sortable Column Widths (`break-ui`: zero horizontal clipping across viewport sizes)
             let avail = (ui.available_width() - 48.0).max(360.0);
@@ -3042,28 +3215,66 @@ impl RustPassApp {
     }
 }
 
+fn collect_initial_collapsed(group: &Group, out: &mut HashSet<Uuid>) {
+    if !group.is_expanded {
+        out.insert(group.uuid);
+    }
+    for child in &group.children {
+        collect_initial_collapsed(child, out);
+    }
+}
+
 fn render_group_tree_node(
     ui: &mut egui::Ui,
     group: &Group,
     recycle_bin_uuid: Uuid,
     depth: usize,
     filter: &mut SidebarFilter,
+    collapsed_groups: &mut HashSet<Uuid>,
 ) {
     let is_trash = !recycle_bin_uuid.is_nil() && group.uuid == recycle_bin_uuid;
     let prefix = if is_trash { "[Trash] " } else { "" };
     let count = group.total_entry_count();
     let label = format!("{prefix}{} ({count})", group.name);
     let selected = *filter == SidebarFilter::Group(group.uuid);
+    let has_children = !group.children.is_empty();
+    let is_collapsed = collapsed_groups.contains(&group.uuid);
 
     ui.horizontal(|ui| {
-        ui.add_space((depth as f32) * 12.0);
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.add_space((depth as f32) * 14.0);
+        if has_children {
+            let chevron = if is_collapsed { "▸" } else { "▾" };
+            if ui
+                .add_sized([16.0, 18.0], egui::Button::new(chevron).frame(false))
+                .clicked()
+            {
+                // Toggle branch expansion without altering the active selection or marking dirty.
+                if is_collapsed {
+                    collapsed_groups.remove(&group.uuid);
+                } else {
+                    collapsed_groups.insert(group.uuid);
+                }
+            }
+        } else {
+            ui.add_space(16.0);
+        }
         if ui.selectable_label(selected, label).clicked() {
             *filter = SidebarFilter::Group(group.uuid);
         }
     });
 
-    for child in &group.children {
-        render_group_tree_node(ui, child, recycle_bin_uuid, depth + 1, filter);
+    if !is_collapsed {
+        for child in &group.children {
+            render_group_tree_node(
+                ui,
+                child,
+                recycle_bin_uuid,
+                depth + 1,
+                filter,
+                collapsed_groups,
+            );
+        }
     }
 }
 
@@ -3848,5 +4059,107 @@ mod tests {
         );
         assert!(handler.lock().pending.is_empty());
         assert_eq!(text, "pasted-ą-secret");
+    }
+
+    #[test]
+    fn test_gui_relay_layout_browsing_not_dirty_and_tabs_isolated() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
+
+        // Build two distinct databases in two tabs.
+        let mut db_a = Database::new("Infra");
+        let mut esxi = Entry::new("ESXi-Node-01");
+        esxi.username = "root".to_string();
+        esxi.password = ProtectedString::new("StrongInfra#2026!");
+        esxi.url = "https://idrac-01.example".to_string();
+        esxi.notes = "Maintenance checklist".to_string();
+        esxi.set_custom_attribute("Rack", "R12-U4", false);
+        let esxi_uuid = db_a
+            .add_entry_at_path("Work/Datacenter/Physical Servers/ESXi-Node-01", esxi)
+            .expect("add esxi");
+        let work_uuid = db_a.resolve_group("Work").expect("work").uuid;
+        let phys_uuid = db_a
+            .resolve_group("Work/Datacenter/Physical Servers")
+            .expect("phys")
+            .uuid;
+
+        // Verify full group path helper.
+        let path = db_a.root.entry_group_path(esxi_uuid).expect("entry path");
+        let names: Vec<&str> = path.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, vec!["Work", "Datacenter", "Physical Servers"]);
+        let gpath = db_a.root.group_path(phys_uuid).expect("group path");
+        assert_eq!(
+            gpath.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(),
+            vec!["Work", "Datacenter", "Physical Servers"]
+        );
+
+        let mut db_b = Database::new("Personal");
+        let mut mail = Entry::new("Mail");
+        mail.username = "me@example.com".to_string();
+        let mail_uuid = db_b
+            .add_entry_at_path("Email/Mail", mail)
+            .expect("add mail");
+        let email_group_uuid = db_b.resolve_group("Email").expect("email group").uuid;
+
+        let creds_a = MasterCredentials::new(Some("PassA#2026".to_string()), None).unwrap();
+        let creds_b = MasterCredentials::new(Some("PassB#2026".to_string()), None).unwrap();
+        app.sessions
+            .push(VaultSession::from_unlocked(None, creds_a, db_a));
+        app.sessions
+            .push(VaultSession::from_unlocked(None, creds_b, db_b));
+        app.active_tab = 0;
+
+        let render_pass = |app: &mut RustPassApp| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.render_frame(ui);
+            });
+            output.textures_delta.clear();
+        };
+
+        // Tab 0: collapse a branch, scope to Physical Servers, search, collapse sidebar, render.
+        {
+            let s0 = &mut app.sessions[0];
+            s0.collapsed_groups.insert(work_uuid);
+            s0.sidebar_filter = SidebarFilter::Group(phys_uuid);
+            s0.selected_entry = Some(esxi_uuid);
+            s0.search_query = "ESXi".to_string();
+            s0.sidebar_collapsed = false;
+        }
+        render_pass(&mut app);
+        app.sessions[0].sidebar_collapsed = true;
+        render_pass(&mut app);
+
+        // Switch to Tab 1: verify independent selection, filter, collapse state, and search.
+        app.active_tab = 1;
+        {
+            let s1 = &mut app.sessions[1];
+            s1.sidebar_filter = SidebarFilter::Group(email_group_uuid);
+            s1.selected_entry = Some(mail_uuid);
+            s1.search_query = "Mail".to_string();
+        }
+        render_pass(&mut app);
+
+        // Neither tab was marked dirty by browsing, collapsing, scoping, or switching tabs.
+        assert!(!app.sessions[0].dirty, "browsing tab 0 must not mark dirty");
+        assert!(!app.sessions[1].dirty, "browsing tab 1 must not mark dirty");
+
+        // Tab states remained completely isolated.
+        assert_eq!(app.sessions[0].selected_entry, Some(esxi_uuid));
+        assert_eq!(
+            app.sessions[0].sidebar_filter,
+            SidebarFilter::Group(phys_uuid)
+        );
+        assert!(app.sessions[0].collapsed_groups.contains(&work_uuid));
+        assert!(app.sessions[0].sidebar_collapsed);
+        assert_eq!(app.sessions[0].search_query, "ESXi");
+
+        assert_eq!(app.sessions[1].selected_entry, Some(mail_uuid));
+        assert_eq!(
+            app.sessions[1].sidebar_filter,
+            SidebarFilter::Group(email_group_uuid)
+        );
+        assert!(app.sessions[1].collapsed_groups.is_empty());
+        assert!(!app.sessions[1].sidebar_collapsed);
+        assert_eq!(app.sessions[1].search_query, "Mail");
     }
 }
