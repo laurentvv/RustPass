@@ -32,7 +32,7 @@ pub struct GuiCliArgs {
     #[arg(long = "showcase")]
     pub showcase: bool,
 
-    /// Optional modal to open immediately on launch (`generator`, `audit`, `editor`, `shortcuts`, `settings`, `palette`).
+    /// Optional modal to open immediately on launch (`generator`, `audit`, `editor`, `shortcuts`, `settings`, `appearance`, `palette`).
     #[arg(long = "open-modal")]
     pub open_modal: Option<String>,
 

@@ -73,10 +73,10 @@ pub fn os_prefers_light() -> bool {
     }
 }
 
-/// Resolves `ThemeChoice` (including `FollowSystem`) into a concrete `VaultPalette`.
+/// Theme actually shown for `choice`: `FollowSystem` becomes the matching light or dark theme.
 #[must_use]
-pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
-    let concrete = match choice {
+pub fn concrete_theme(choice: ThemeChoice) -> ThemeChoice {
+    match choice {
         ThemeChoice::FollowSystem => {
             if os_prefers_light() {
                 ThemeChoice::WorkspaceLight
@@ -85,9 +85,13 @@ pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
             }
         }
         other => other,
-    };
+    }
+}
 
-    match concrete {
+/// Resolves `ThemeChoice` (including `FollowSystem`) into a concrete `VaultPalette`.
+#[must_use]
+pub fn resolve_palette(choice: ThemeChoice) -> VaultPalette {
+    match concrete_theme(choice) {
         ThemeChoice::EmeraldDark | ThemeChoice::FollowSystem => VaultPalette {
             dark: true,
             bg_canvas: rgb(13, 19, 23),

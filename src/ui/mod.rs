@@ -1,5 +1,6 @@
 //! User-interface modules for the `RustPass` native `egui` desktop application.
 
+pub mod appearance;
 pub mod fonts;
 pub mod icon;
 pub mod markdown;

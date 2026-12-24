@@ -14,6 +14,7 @@ use crate::model::{Attachment, Database, Entry, Group, ProtectedString};
 use crate::settings::{AppSettings, ThemeChoice};
 use crate::template::{EntryTemplate, TEMPLATES};
 use crate::totp::TotpConfig;
+use crate::ui::appearance::show_appearance_dialog;
 use crate::ui::fonts::configure_fonts;
 use crate::ui::modals::{
     DbSettingsModal, EntryEditorModal, GeneratorModal, SavedEntryPayload, SecurityAuditModal,
@@ -301,6 +302,7 @@ pub struct RustPassApp {
     db_settings_modal: DbSettingsModal,
     show_shortcuts: bool,
     show_about: bool,
+    show_appearance: bool,
     pending_close: Option<PendingClose>,
     pending_export: Option<(ExportFormat, &'static str)>,
     close_viewport_requested: bool,
@@ -359,6 +361,7 @@ impl RustPassApp {
             db_settings_modal: DbSettingsModal::default(),
             show_shortcuts: false,
             show_about: false,
+            show_appearance: false,
             pending_close: None,
             pending_export: None,
             close_viewport_requested: false,
@@ -416,6 +419,7 @@ impl RustPassApp {
                 "editor" => app.start_new_entry(&TEMPLATES[0]),
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
+                "appearance" => app.trigger_action(PaletteAction::OpenAppearance),
                 "palette" => app.cmd_palette.show(),
                 _ => {}
             }
@@ -474,6 +478,7 @@ impl RustPassApp {
             db_settings_modal: DbSettingsModal::default(),
             show_shortcuts: false,
             show_about: false,
+            show_appearance: false,
             pending_close: None,
             pending_export: None,
             close_viewport_requested: false,
@@ -510,6 +515,7 @@ impl RustPassApp {
                 "editor" => app.start_new_entry(&TEMPLATES[0]),
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
+                "appearance" => app.trigger_action(PaletteAction::OpenAppearance),
                 "palette" => app.cmd_palette.show(),
                 _ => {}
             }
@@ -1036,6 +1042,7 @@ impl RustPassApp {
             && !self.db_settings_modal.open
             && !self.show_shortcuts
             && !self.show_about
+            && !self.show_appearance
             && ctx.input(|i| i.key_pressed(Key::Escape))
             && let Some(sess) = self.active_session_mut()
             && !sess.search_query.is_empty()
@@ -1063,6 +1070,7 @@ impl RustPassApp {
             || self.generator_modal.open
             || self.audit_modal.open
             || self.db_settings_modal.open
+            || self.show_appearance
             || self.pending_close.is_some()
             || self.pending_export.is_some()
         {
@@ -1311,6 +1319,7 @@ impl RustPassApp {
             PaletteAction::ExportHtml => {
                 self.pending_export = Some((ExportFormat::Html, "html"));
             }
+            PaletteAction::OpenAppearance => self.show_appearance = true,
             PaletteAction::ToggleLanguage => {
                 self.settings.language = match self.settings.language {
                     Language::English => Language::French,
@@ -1580,6 +1589,16 @@ impl RustPassApp {
 
         show_shortcuts_window(&ctx, &mut self.show_shortcuts, &self.palette);
         show_about_window(&ctx, &mut self.show_about, &self.palette);
+        let t = texts(self.settings.language);
+        if show_appearance_dialog(
+            &ctx,
+            &mut self.show_appearance,
+            &mut self.settings,
+            &self.palette,
+            t,
+        ) {
+            self.apply_and_save_appearance(&ctx);
+        }
 
         if self.close_viewport_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

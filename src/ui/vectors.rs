@@ -105,6 +105,7 @@ icons! {
     ExternalLink => [Path("M7 7h10v10M7 17 17 7")],
     ChevronRight => [Path("m9 18 6-6-6-6")],
     ChevronDown => [Path("m6 9 6 6 6-6")],
+    Minus => [Path("M5 12h14")],
     Plus => [Path("M5 12h14M12 5v14")],
     Close => [Path("M18 6 6 18M6 6l12 12")],
     Check => [Path("M20 6 9 17l-5-5")],
