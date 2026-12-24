@@ -9,6 +9,7 @@ use crate::reference::{
 };
 use crate::search::{SearchContext, SearchQuery};
 use crate::settings::UiDensity;
+use crate::template::attribute_label;
 use crate::totp::TotpConfig;
 use crate::ui::markdown::{is_safe_http_url, render_markdown_preview};
 use crate::ui::modals::build_qr_texture;
@@ -990,6 +991,7 @@ impl DetailView<'_> {
 
     fn attributes(&mut self, ui: &mut egui::Ui) {
         let (t, palette, entry) = (self.t, self.palette, self.entry);
+        let lang = t.lang;
         if entry.custom_attributes.is_empty() {
             return;
         }
@@ -1009,7 +1011,7 @@ impl DetailView<'_> {
                     field_row(
                         ui,
                         1 + usize::from(attr.protected),
-                        |ui| field_label(ui, &attr.key, &palette),
+                        |ui| field_label(ui, attribute_label(&attr.key, lang), &palette),
                         |ui| {
                             if attr.protected {
                                 secret_label(ui, attr.value.as_str(), revealed);
@@ -1018,7 +1020,7 @@ impl DetailView<'_> {
                             }
                         },
                         |ui| {
-                            let tip = fill(t.copy_named, &[&attr.key]);
+                            let tip = fill(t.copy_named, &[&attribute_label(&attr.key, lang)]);
                             if icon_button(ui, Icon::Copy, &palette, &tip).clicked() {
                                 self.deferred.copy =
                                     Some(("attribute", attr.value.as_str().to_string()));
