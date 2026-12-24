@@ -685,6 +685,53 @@ impl Group {
         }
         None
     }
+
+    /// Returns the chain of `(group_uuid, group_name)` from this group's children down to
+    /// the group directly containing `entry_uuid`. Returns an empty `Vec` if the entry lives
+    /// directly in `self`, or `None` if not found in this subtree.
+    #[must_use]
+    pub fn entry_group_path(&self, entry_uuid: Uuid) -> Option<Vec<(Uuid, String)>> {
+        let mut trail = Vec::new();
+        self.find_entry_group_path(entry_uuid, &mut trail)
+            .then_some(trail)
+    }
+
+    fn find_entry_group_path(&self, entry_uuid: Uuid, trail: &mut Vec<(Uuid, String)>) -> bool {
+        if self.entries.iter().any(|e| e.uuid == entry_uuid) {
+            return true;
+        }
+        for child in &self.children {
+            trail.push((child.uuid, child.name.clone()));
+            if child.find_entry_group_path(entry_uuid, trail) {
+                return true;
+            }
+            trail.pop();
+        }
+        false
+    }
+
+    /// Returns the chain of `(group_uuid, group_name)` from this group's children down to
+    /// `group_uuid`. Returns an empty `Vec` if `group_uuid == self.uuid`, or `None` if not found.
+    #[must_use]
+    pub fn group_path(&self, group_uuid: Uuid) -> Option<Vec<(Uuid, String)>> {
+        let mut trail = Vec::new();
+        self.find_group_path(group_uuid, &mut trail)
+            .then_some(trail)
+    }
+
+    fn find_group_path(&self, group_uuid: Uuid, trail: &mut Vec<(Uuid, String)>) -> bool {
+        if self.uuid == group_uuid {
+            return true;
+        }
+        for child in &self.children {
+            trail.push((child.uuid, child.name.clone()));
+            if child.find_group_path(group_uuid, trail) {
+                return true;
+            }
+            trail.pop();
+        }
+        false
+    }
 }
 
 /// Tombstone recorded in `<DeletedObjects>` for synchronization / `merge`.
