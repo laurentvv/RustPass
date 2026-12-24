@@ -2,6 +2,7 @@
 
 mod header;
 mod links;
+mod projects;
 mod vault_view;
 mod welcome;
 
@@ -271,6 +272,8 @@ enum BackgroundVaultOp {
 enum VaultDbAction {
     /// Restore one entry from the Recycle Bin to the vault root.
     RestoreEntry(uuid::Uuid),
+    /// Move one entry to the Recycle Bin.
+    TrashEntry(uuid::Uuid),
     /// Permanently destroy one entry.
     DeleteEntryPermanent(uuid::Uuid),
     /// Restore every Recycle Bin entry to the vault root.
@@ -325,6 +328,9 @@ pub struct RustPassApp {
     /// Tab the open entry editor belongs to.
     editor_session: Option<Uuid>,
     template_picker: TemplatePicker,
+    project_view: Option<projects::ProjectView>,
+    /// Local approvals of project variables; `None` in tests, which must not read the real ones.
+    profile_store: Option<PathBuf>,
     generator_modal: GeneratorModal,
     audit_modal: SecurityAuditModal,
     db_settings_modal: DbSettingsModal,
@@ -341,6 +347,8 @@ pub struct RustPassApp {
     pending_empty_trash: bool,
     /// Entry whose permanent deletion waits for a confirmation.
     pending_entry_delete: Option<Uuid>,
+    /// Project variables that rely on what is about to be deleted.
+    delete_usages: Vec<crate::reference::profile::Usage>,
     bg_op: Option<BackgroundVaultOp>,
 }
 
@@ -388,6 +396,8 @@ impl RustPassApp {
             entry_editor: EntryEditorModal::default(),
             editor_session: None,
             template_picker: TemplatePicker::default(),
+            project_view: None,
+            profile_store: crate::reference::profile::ProfileStore::default_path(),
             generator_modal: gen_modal,
             audit_modal: SecurityAuditModal::default(),
             db_settings_modal: DbSettingsModal::default(),
@@ -403,6 +413,7 @@ impl RustPassApp {
             pending_group_delete: None,
             pending_empty_trash: false,
             pending_entry_delete: None,
+            delete_usages: Vec::new(),
             bg_op: None,
         };
 
@@ -508,6 +519,8 @@ impl RustPassApp {
             entry_editor: EntryEditorModal::default(),
             editor_session: None,
             template_picker: TemplatePicker::default(),
+            project_view: None,
+            profile_store: None,
             generator_modal: gen_modal,
             audit_modal: SecurityAuditModal::default(),
             db_settings_modal: DbSettingsModal::default(),
@@ -523,6 +536,7 @@ impl RustPassApp {
             pending_group_delete: None,
             pending_empty_trash: false,
             pending_entry_delete: None,
+            delete_usages: Vec::new(),
             bg_op: None,
         };
 
@@ -1114,7 +1128,8 @@ impl RustPassApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let linking = self.active_session().is_some_and(|s| s.links.picking());
+        let linking =
+            self.project_view.is_some() || self.active_session().is_some_and(|s| s.links.picking());
         if self.cmd_palette.open || self.editor_in_front() || self.template_picker.open || linking {
             return;
         }
@@ -1353,6 +1368,8 @@ impl RustPassApp {
                 {
                     self.editor_session = Some(sess.id);
                     self.entry_editor.open_edit(entry, db.version);
+                    let usages = self.usages_of(&[sel]);
+                    self.entry_editor.warn_about(usages);
                 }
             }
             PaletteAction::CloneEntry => {
@@ -1384,12 +1401,16 @@ impl RustPassApp {
             }
             PaletteAction::LinkEntry => self.apply_link_action(links::LinkAction::Pick),
             PaletteAction::BackFromLink => self.apply_link_action(links::LinkAction::Back),
+            PaletteAction::OpenProjects => self.open_project_view(),
             PaletteAction::DeleteEntry => {
+                let selected = self.active_session().and_then(|s| s.selected_entry);
+                self.delete_usages = self.usages_of(selected.as_slice());
+                let used = !self.delete_usages.is_empty();
                 if let Some(sess) = self.active_session_mut()
                     && let Some(ref mut db) = sess.db
                     && let Some(sel) = sess.selected_entry
                 {
-                    if !db.meta.recycle_bin_enabled || db.is_in_recycle_bin(sel) {
+                    if used || !db.meta.recycle_bin_enabled || db.is_in_recycle_bin(sel) {
                         self.pending_entry_delete = Some(sel);
                     } else if db.delete_entry_by_uuid(sel, false).is_ok() {
                         sess.select_entry(None, false);
@@ -3839,6 +3860,101 @@ mod tests {
         }
         app.apply_link_action(links::LinkAction::Remove(target));
         assert!(links(&app).is_empty());
+    }
+
+    #[test]
+    fn test_gui_projects_are_listed_protected_and_repaired() {
+        use crate::reference::profile::{Profile, ProfileStore, approve};
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        let dir = std::env::temp_dir().join(format!("rustpass_projects_{}", Uuid::new_v4()));
+        let project = dir.join("shop");
+        std::fs::create_dir_all(&project).unwrap();
+        let (store_path, env_file) = (dir.join("profiles.json"), project.join(".env.rp"));
+
+        let id = {
+            let sess = app.active_session_mut().unwrap();
+            let db = sess.db.as_mut().unwrap();
+            let mut entry = Entry::new("Grafana");
+            entry.set_custom_attribute("API_TOKEN", "dummy-token", true);
+            entry.set_custom_attribute("READ_TOKEN", "dummy-read", true);
+            let id = entry.uuid;
+            db.add_entry_at_path("Monitoring/Grafana", entry).unwrap();
+            let raw = "rp://Monitoring/Grafana/API_TOKEN";
+            std::fs::write(&env_file, format!("# mine\nTOKEN={raw}\n")).unwrap();
+            let profile = |name: &str, database_id| Profile {
+                project: project.clone(),
+                name: name.to_string(),
+                database: "vault.kdbx".into(),
+                database_id,
+                bindings: [("TOKEN".to_string(), approve(db, raw).unwrap())].into(),
+            };
+            let mut store = ProfileStore::default();
+            store.insert(profile("dev", db.root.uuid));
+            store.insert(profile("other vault", Uuid::new_v4()));
+            store.save(&store_path).unwrap();
+            sess.select_entry(Some(id), false);
+            id
+        };
+        app.profile_store = Some(store_path.clone());
+        let entry = |app: &RustPassApp| {
+            let db = app.active_session().unwrap().db.as_ref().unwrap();
+            db.root.find_entry_by_uuid(id).unwrap().clone()
+        };
+        let trashed = |app: &RustPassApp| {
+            let db = app.active_session().unwrap().db.as_ref().unwrap();
+            db.is_in_recycle_bin(id)
+        };
+
+        // Deleting or renaming what a project uses asks first; other changes do not.
+        app.trigger_action(PaletteAction::DeleteEntry);
+        press_key(&ctx, &mut app, Key::Enter);
+        assert!(!trashed(&app) && app.pending_entry_delete.is_none());
+        app.trigger_action(PaletteAction::EditEntry);
+        app.entry_editor.draft.notes = "Rotated monthly".to_string();
+        click_label(&ctx, &mut app, "Save");
+        assert!(!app.entry_editor.open && entry(&app).notes == "Rotated monthly");
+        let rename = |app: &mut RustPassApp| {
+            app.trigger_action(PaletteAction::EditEntry);
+            app.entry_editor.draft.custom_attributes[0].key = "WRITE_TOKEN".to_string();
+            click_label(&ctx, app, "Save");
+        };
+        rename(&mut app);
+        press_key(&ctx, &mut app, Key::Enter);
+        assert!(app.entry_editor.open, "the safe answer goes on editing");
+        assert_eq!(entry(&app).custom_attributes[0].key, "API_TOKEN");
+        app.entry_editor = EntryEditorModal::default();
+        rename(&mut app);
+        click_label(&ctx, &mut app, "Save anyway");
+        assert!(!app.entry_editor.open);
+        assert_eq!(entry(&app).custom_attributes[0].key, "WRITE_TOKEN");
+
+        // The view shows the broken variable of this vault only, and repairs it.
+        app.trigger_action(PaletteAction::OpenProjects);
+        click_label(&ctx, &mut app, "Choose the field for TOKEN");
+        click_label(&ctx, &mut app, "rp://Monitoring/Grafana/READ_TOKEN");
+        click_label(&ctx, &mut app, "Use this field");
+        let env = std::fs::read_to_string(&env_file).unwrap();
+        assert_eq!(env, "# mine\nTOKEN=rp://Monitoring/Grafana/READ_TOKEN\n");
+        let store = ProfileStore::load(&store_path).unwrap();
+        let root = app.active_session().unwrap().db.as_ref().unwrap().root.uuid;
+        let profile = store.of_database(root).next().unwrap();
+        assert_eq!(profile.bindings["TOKEN"].entry, id);
+        assert!(profile.bindings["TOKEN"].reference.ends_with("READ_TOKEN"));
+        assert!(
+            !env.contains("dummy")
+                && !std::fs::read_to_string(&store_path)
+                    .unwrap()
+                    .contains("dummy")
+        );
+        click_label(&ctx, &mut app, "Open the entry of TOKEN");
+        assert!(app.project_view.is_none());
+        assert_eq!(app.active_session().unwrap().selected_entry, Some(id));
+
+        app.trigger_action(PaletteAction::DeleteEntry);
+        click_label(&ctx, &mut app, "Move to trash");
+        assert!(trashed(&app));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

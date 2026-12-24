@@ -348,8 +348,12 @@ fn locate_entry<'a>(db: &'a Database, locator: &EntryLocator) -> Result<&'a Entr
 /// # Errors
 /// Returns the failing [`CheckStatus`] (never [`CheckStatus::Ok`] or [`CheckStatus::Empty`]).
 pub fn resolve<'a>(db: &'a Database, reference: &Reference) -> Result<&'a str, CheckStatus> {
-    let entry = locate_entry(db, &reference.entry)?;
-    match &reference.field {
+    field_value(locate_entry(db, &reference.entry)?, &reference.field)
+}
+
+/// Value of one field. Callers must treat it as a secret.
+fn field_value<'a>(entry: &'a Entry, field: &FieldSelector) -> Result<&'a str, CheckStatus> {
+    match field {
         FieldSelector::Standard(f) => {
             if entry
                 .custom_attributes

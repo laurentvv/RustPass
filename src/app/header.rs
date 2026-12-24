@@ -291,6 +291,9 @@ impl RustPassApp {
             if menu_item(ui, unlocked, t.security_audit) {
                 self.trigger_action(PaletteAction::OpenSecurityAudit);
             }
+            if menu_item(ui, unlocked, t.prj_menu) {
+                self.trigger_action(PaletteAction::OpenProjects);
+            }
             if menu_item(ui, true, t.command_palette) {
                 self.cmd_palette.show();
             }

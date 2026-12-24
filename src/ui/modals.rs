@@ -13,6 +13,7 @@ use crate::model::{
     Argon2Variant, Attachment, CipherAlgorithm, CustomAttribute, Database, Entry, KdbxVersion,
     KdfConfig, ProtectedString,
 };
+use crate::reference::profile::Usage;
 use crate::template::{CustomTemplate, standard_field_label};
 use crate::totp::TotpConfig;
 use crate::totp::qr::QrMatrix;
@@ -87,6 +88,10 @@ pub struct EntryEditorModal {
     /// Whether the title takes the keyboard on the next frame.
     focus_title: bool,
     opened: Option<DraftSnapshot>,
+    /// Project variables that rely on this entry and work today.
+    used_by: Vec<Usage>,
+    /// Variables the draft would break, while the editor asks about them.
+    confirm_broken: Option<String>,
     /// Whether the editor is asking what to do with a changed draft.
     confirm_discard: bool,
 }
@@ -138,6 +143,8 @@ impl Default for EntryEditorModal {
             revealed: BTreeSet::new(),
             focus_title: false,
             opened: None,
+            used_by: Vec::new(),
+            confirm_broken: None,
             confirm_discard: false,
         }
     }
@@ -339,6 +346,19 @@ impl EntryEditorModal {
         self.opened = Some(self.snapshot());
     }
 
+    /// Warns before a change to the entry just opened breaks one of `usages`.
+    pub fn warn_about(&mut self, mut usages: Vec<Usage>) {
+        usages.retain(|u| !u.broken_by(&self.draft));
+        self.used_by = usages;
+    }
+
+    /// Variables that `entry` would leave without a value, one per line.
+    fn broken_by(&self, entry: &Entry) -> Option<String> {
+        let broken = self.used_by.iter().filter(|u| u.broken_by(entry));
+        let list = Usage::list(broken);
+        (!list.is_empty()).then_some(list)
+    }
+
     /// Renders the Entry Editor window and returns `Some(SavedEntryPayload)` when saved.
     pub fn ui(
         &mut self,
@@ -433,6 +453,33 @@ impl EntryEditorModal {
             },
         );
 
+        let mut committed = committed;
+        if let Some(ref saved) = committed
+            && let Some(broken) = self.broken_by(&saved.entry)
+        {
+            self.confirm_broken = Some(broken);
+            committed = None;
+        }
+        if let Some(ref broken) = self.confirm_broken {
+            let body = fill(t.prj_breaks_edit, &[broken]);
+            let answers = [t.ed_keep_editing, t.prj_save_anyway];
+            match confirm_dialog(
+                ctx,
+                "breaks_projects",
+                t.prj_breaks_title,
+                &body,
+                answers,
+                palette,
+            ) {
+                DialogResult::Open => return None,
+                DialogResult::Cancelled => {
+                    self.confirm_broken = None;
+                    return None;
+                }
+                DialogResult::Confirmed => committed = self.commit(t),
+            }
+            self.confirm_broken = None;
+        }
         if committed.is_some() || ((cancelled || closed) && !self.keep_unsaved_draft()) {
             self.close();
         }
@@ -454,6 +501,8 @@ impl EntryEditorModal {
         self.new_attr_protected = true;
         self.opened = None;
         self.confirm_discard = false;
+        self.used_by.clear();
+        self.confirm_broken = None;
         self.draft = Entry::new("");
         self.load_layout(KdbxVersion::default());
         self.open = false;

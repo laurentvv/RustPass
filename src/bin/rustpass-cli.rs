@@ -11,7 +11,9 @@ use rustpass::io::{ExportFormat, export_database, import_csv_into, import_keepas
 use rustpass::model::{
     Attachment, Database, Entry, Group, KdbxVersion, KdfConfig, ProtectedString,
 };
-use rustpass::reference::profile::{self, ApprovedBinding, Profile, ProfileStore, ProjectStatus};
+use rustpass::reference::profile::{
+    self, ApprovedBinding, Profile, ProfileStore, ProjectStatus, plain_path,
+};
 use rustpass::reference::{self, CheckStatus};
 use rustpass::search::search_database;
 use rustpass::timestamp::Timestamp;
@@ -242,15 +244,6 @@ fn project_status(
         profiles,
         project,
     })
-}
-
-/// Path without the `\\?\` prefix that Windows adds to absolute drive paths.
-fn plain_path(path: &Path) -> String {
-    let text = path.display().to_string();
-    match text.strip_prefix(r"\\?\") {
-        Some(rest) if !rest.starts_with("UNC") => rest.to_string(),
-        _ => text,
-    }
 }
 
 fn print_status(status: &ProjectStatus, env_file: &Path) {

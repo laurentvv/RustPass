@@ -343,6 +343,14 @@ reveal entry names. RustPass does not start programs with these values: there is
 The check makes no network requests: `OK` means the field exists and is non-empty, not that the
 remote service still accepts it.
 
+#### See the projects in the desktop app
+
+**Tools → Projects using this vault** lists the variables that local projects take from the open
+vault, with the state of each one but never a value. From there, open the entry behind a variable,
+or choose another field for it: that rewrites the reference in `.env.rp` and approves it. RustPass
+also names the projects that would break before it saves a removed or emptied field, and before it
+deletes an entry or a folder. It knows only the projects set up on this computer with `init`.
+
 #### Look at a project, read one value: `status` and `read`
 
 ```console
