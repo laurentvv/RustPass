@@ -1664,3 +1664,81 @@ pub fn show_about_window(
         *open = false;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::template::TEMPLATES;
+
+    fn server() -> Entry {
+        let mut entry = Entry::new("Rack 4");
+        entry.set_custom_attribute("SSH host", "10.0.0.9", false);
+        entry.set_custom_attribute("RAID password", "raid-secret", true);
+        TEMPLATES[1].layout().store(&mut entry);
+        entry
+    }
+
+    fn open(entry: &Entry, version: KdbxVersion) -> EntryEditorModal {
+        let mut editor = EntryEditorModal::default();
+        editor.open_edit(entry, version);
+        editor
+    }
+
+    fn save(editor: &mut EntryEditorModal) -> Entry {
+        let saved = editor.commit(texts(Language::English));
+        saved.expect("valid entry").entry
+    }
+
+    #[test]
+    fn saving_without_a_change_rewrites_nothing() {
+        for version in [KdbxVersion::default(), KdbxVersion::V3_1] {
+            let mut entry = server();
+            assert_eq!(save(&mut open(&entry, version)), entry);
+            for damaged in ["{", r#"{"version":9,"sections":[]}"#] {
+                let stored = entry.custom_data.get_mut("RustPass.Layout");
+                *stored.expect("layout") = damaged.to_string();
+                assert_eq!(save(&mut open(&entry, version)), entry);
+            }
+        }
+        // A plain entry gets no layout, and a field that was already empty stays.
+        let mut plain = Entry::new("Mail");
+        plain.set_custom_attribute("Flag", "", false);
+        assert_eq!(save(&mut open(&plain, KdbxVersion::default())), plain);
+    }
+
+    #[test]
+    fn removing_a_section_keeps_the_values_it_held() {
+        let t = texts(Language::English);
+        let mut editor = open(&server(), KdbxVersion::default());
+        for _ in 0..editor.layout.sections.len() {
+            editor.change_layout(Change::RemoveSection(0), t);
+        }
+        let entry = save(&mut editor);
+        assert_eq!(entry.get_attribute("SSH host"), Some("10.0.0.9"));
+        assert_eq!(entry.get_attribute("RAID password"), Some("raid-secret"));
+        assert_eq!(entry.custom_attributes.len(), 2, "empty fields are gone");
+        assert!(Layout::of(&entry).expect("readable").sections.is_empty());
+    }
+
+    #[test]
+    fn a_field_put_back_in_a_section_keeps_its_secrecy_and_lines() {
+        let t = texts(Language::English);
+        let mut entry = Entry::new("Key");
+        entry.set_custom_attribute("PEM", "line one\nline two", true);
+        let mut editor = open(&entry, KdbxVersion::default());
+        editor.change_layout(Change::AddSection, t);
+        editor.change_layout(Change::FinishRename, t);
+        editor.change_layout(Change::MoveFieldTo("PEM".into(), Some(0)), t);
+        editor.change_layout(Change::AddField(0, LineKind::Secret), t);
+        let entry = save(&mut editor);
+        let layout = Layout::of(&entry).expect("readable");
+        let kinds: Vec<_> = layout.fields().map(|f| f.kind).collect();
+        assert_eq!(kinds, [LineKind::SecretMultiline, LineKind::Secret]);
+        assert_eq!(entry.custom_attributes.len(), 1, "the new field is empty");
+
+        // The empty field is offered again, masked, the next time.
+        let editor = open(&entry, KdbxVersion::default());
+        let mut attributes = editor.draft.custom_attributes.iter();
+        assert!(attributes.any(|a| a.key == "New field" && a.protected));
+    }
+}

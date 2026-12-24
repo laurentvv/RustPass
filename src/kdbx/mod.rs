@@ -400,12 +400,20 @@ mod tests {
         };
         let mut entry = Entry::new("Router");
         entry.password = "admin1234!".into();
+        entry.set_custom_attribute("SSH host", "10.0.0.1", false);
+        crate::template::TEMPLATES[1].layout().store(&mut entry);
+        entry.custom_data.insert("Other".into(), "kept".into());
         db.add_entry_at_path("Network/Router", entry).expect("add");
 
         let creds = MasterCredentials::with_password("v3-pass");
         let raw = db.to_kdbx_bytes(&creds).expect("encode v3.1");
         let reopened = Database::from_kdbx_bytes(&raw, &creds).expect("decode v3.1");
         assert_eq!(reopened.version, KdbxVersion::V3_1);
+        // This format has no place for sections; their fields are ordinary ones and stay.
+        let router = reopened.resolve_entry("Network/Router").expect("entry");
+        assert_eq!(router.get_attribute("SSH host"), Some("10.0.0.1"));
+        let kept: Vec<_> = router.custom_data.keys().collect();
+        assert_eq!(kept, ["Other"]);
         assert_eq!(
             reopened
                 .resolve_entry("Network/Router")

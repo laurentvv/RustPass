@@ -3,13 +3,14 @@
 use super::{RustPassApp, SidebarFilter, SortColumn, VaultDbAction, VaultSession};
 use crate::generator::{StrengthLevel, estimate_password};
 use crate::i18n::{Language, Texts, fill, texts};
-use crate::model::{Attachment, Database, Entry, Group};
+use crate::layout::Layout as EntryLayout;
+use crate::model::{Attachment, CustomAttribute, Database, Entry, Group};
 use crate::reference::{
     FieldSelector, Reference, StandardField, custom_key_is_addressable, suggest_env_name,
 };
 use crate::search::{SearchContext, SearchQuery};
 use crate::settings::UiDensity;
-use crate::template::attribute_label;
+use crate::template::{attribute_label, section_label, standard_field_label};
 use crate::totp::TotpConfig;
 use crate::ui::markdown::{is_safe_http_url, render_markdown_preview};
 use crate::ui::modals::build_qr_texture;
@@ -672,8 +673,10 @@ impl DetailView<'_> {
         self.title(ui);
         self.banners(ui);
         ui.add_space(12.0);
-        self.credentials(ui, ctx);
-        self.attributes(ui);
+        // Sections that cannot be read are left alone: their fields are simply not grouped.
+        let layout = EntryLayout::of(self.entry).unwrap_or_default();
+        self.credentials(ui, ctx, &layout);
+        self.attributes(ui, &layout);
         self.attachments(ui);
         self.notes(ui);
 
@@ -830,7 +833,7 @@ impl DetailView<'_> {
         });
     }
 
-    fn credentials(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn credentials(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, layout: &EntryLayout) {
         let (t, palette, entry) = (self.t, self.palette, self.entry);
         let totp = TotpConfig::from_entry(entry)
             .ok()
@@ -843,6 +846,20 @@ impl DetailView<'_> {
         {
             return;
         }
+        if let Some(ref title) = layout.credentials {
+            let title = section_label(title, t.lang);
+            if !section_header(ui, "credentials", title, true, &palette) {
+                return;
+            }
+            ui.add_space(4.0);
+        }
+        let name = |stored: &'_ Option<String>, usual: &'static str| match stored {
+            Some(name) => standard_field_label(name, t.lang).to_string(),
+            None => usual.to_string(),
+        };
+        let username_label = name(&layout.username, t.ins_username);
+        let password_label = name(&layout.password, t.ins_password);
+        let url_label = name(&layout.url, t.ins_url);
 
         card(ui, &palette, |ui| {
             let mut first = true;
@@ -857,7 +874,7 @@ impl DetailView<'_> {
                 field_row(
                     ui,
                     1,
-                    |ui| field_label(ui, t.ins_username, &palette),
+                    |ui| field_label(ui, &username_label, &palette),
                     |ui| value_label(ui, &entry.username, false),
                     |ui| {
                         if icon_button(ui, Icon::Copy, &palette, t.copy_username).clicked() {
@@ -875,7 +892,7 @@ impl DetailView<'_> {
                     2,
                     |ui| {
                         ui.horizontal(|ui| {
-                            field_label(ui, t.ins_password, &palette);
+                            field_label(ui, &password_label, &palette);
                             strength_label(ui, entry, self.lang, &palette);
                         });
                     },
@@ -950,7 +967,7 @@ impl DetailView<'_> {
             for (i, url) in urls {
                 divide(ui);
                 let label = match i {
-                    0 => t.ins_url.to_string(),
+                    0 => url_label.clone(),
                     _ => fill(t.ins_url_n, &[&(i + 1)]),
                 };
                 ui.push_id(("url", i), |ui| {
@@ -995,48 +1012,62 @@ impl DetailView<'_> {
         }
     }
 
-    fn attributes(&mut self, ui: &mut egui::Ui) {
-        let (t, palette, entry) = (self.t, self.palette, self.entry);
-        let lang = t.lang;
-        // Additional websites are listed with the first one.
-        let shown = || {
-            let attributes = entry.custom_attributes.iter();
-            attributes.filter(|a| !a.is_additional_url())
-        };
-        if shown().next().is_none() {
+    /// Custom fields: one card per section, then those outside of any section.
+    fn attributes(&mut self, ui: &mut egui::Ui, layout: &EntryLayout) {
+        let (t, entry) = (self.t, self.entry);
+        for (index, section) in layout.sections.iter().enumerate() {
+            // A field left empty is not stored, so there is nothing to show for it.
+            let fields: Vec<&CustomAttribute> = section
+                .fields
+                .iter()
+                .filter_map(|f| entry.custom_attributes.iter().find(|a| a.key == f.key))
+                .collect();
+            let title = section_label(&section.title, t.lang);
+            self.attribute_card(ui, ("section", index), title, &fields);
+        }
+        let others: Vec<&CustomAttribute> = layout.outside(entry).collect();
+        self.attribute_card(ui, ("section", usize::MAX), t.ins_attrs, &others);
+    }
+
+    fn attribute_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: (&str, usize),
+        title: &str,
+        fields: &[&CustomAttribute],
+    ) {
+        let (t, palette) = (self.t, self.palette);
+        if fields.is_empty() {
             return;
         }
         ui.add_space(12.0);
-        if !section_header(ui, "attributes", t.ins_attrs, true, &palette) {
+        if !section_header(ui, id, title, true, &palette) {
             return;
         }
         ui.add_space(4.0);
         card(ui, &palette, |ui| {
-            for (i, attr) in shown().enumerate() {
+            for (i, attr) in fields.iter().enumerate() {
                 if i > 0 {
                     card_divider(ui, &palette);
                 }
+                let label = attribute_label(&attr.key, t.lang);
                 let toggled = self.sess.toggled_attrs.contains(&attr.key);
                 let revealed = !attr.protected || (toggled != self.reveal_default);
-                ui.push_id(i, |ui| {
+                ui.push_id(&attr.key, |ui| {
                     field_row(
                         ui,
                         1 + usize::from(attr.protected),
-                        |ui| field_label(ui, attribute_label(&attr.key, lang), &palette),
+                        |ui| field_label(ui, label, &palette),
                         |ui| {
+                            let value = attr.value.as_str();
                             if attr.protected {
-                                secret_label(ui, attr.value.as_str(), revealed);
-                            } else if website_label(
-                                ui,
-                                attr.value.as_str(),
-                                t.open_website,
-                                &palette,
-                            ) {
-                                self.deferred.open_url = Some(attr.value.as_str().to_string());
+                                secret_label(ui, value, revealed);
+                            } else if website_label(ui, value, t.open_website, &palette) {
+                                self.deferred.open_url = Some(value.to_string());
                             }
                         },
                         |ui| {
-                            let tip = fill(t.copy_named, &[&attribute_label(&attr.key, lang)]);
+                            let tip = fill(t.copy_named, &[&label]);
                             if icon_button(ui, Icon::Copy, &palette, &tip).clicked() {
                                 self.deferred.copy =
                                     Some(("attribute", attr.value.as_str().to_string()));
@@ -1722,6 +1753,63 @@ mod tests {
             egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect_text(s, out)),
             _ => {}
         }
+    }
+
+    #[test]
+    fn sections_group_the_fields_and_damaged_ones_fall_back_to_a_list() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        let layout = crate::template::TEMPLATES[1].layout();
+        let mut shown = |edit: &dyn Fn(&mut Entry)| {
+            let sess = app.active_session_mut().unwrap();
+            let db = sess.db.as_mut().unwrap();
+            let entry = db.resolve_entry_mut("Ops/One").unwrap();
+            entry.username = "root".to_string();
+            entry.set_custom_attribute("SSH host", "10.0.0.9", false);
+            entry.set_custom_attribute("Rack unit", "42", false);
+            edit(entry);
+            sess.selected_entry = Some(entry.uuid);
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
+                output.textures_delta.clear();
+                texts.clear();
+                for clipped in &output.shapes {
+                    collect_text(&clipped.shape, &mut texts);
+                }
+            }
+            assert!(
+                !app.active_session().unwrap().dirty,
+                "showing is not editing"
+            );
+            texts
+        };
+        let position = |texts: &[String], text: &str| texts.iter().position(|t| t == text);
+
+        let texts = shown(&|entry| layout.store(entry));
+        let order = [
+            "iDRAC / IPMI",
+            "root",
+            "SSH access",
+            "10.0.0.9",
+            "Custom fields",
+            "42",
+        ];
+        let places: Vec<_> = order.iter().map(|t| position(&texts, t)).collect();
+        assert!(places.iter().all(Option::is_some), "{places:?}");
+        assert!(places.is_sorted(), "{places:?}");
+        assert_eq!(
+            position(&texts, "RAID controller"),
+            None,
+            "nothing filled in"
+        );
+
+        let texts = shown(&|entry| {
+            let stored = entry.custom_data.get_mut("RustPass.Layout").unwrap();
+            stored.truncate(20);
+        });
+        assert_eq!(position(&texts, "SSH access"), None);
+        assert!(position(&texts, "10.0.0.9").is_some() && position(&texts, "42").is_some());
     }
 
     #[test]
