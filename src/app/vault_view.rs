@@ -1485,7 +1485,6 @@ fn value_label(ui: &mut egui::Ui, value: &str, monospace: bool) {
     ui.add(egui::Label::new(text).wrap());
 }
 
-/// Secret value; the mask has a constant length so it never leaks the real one.
 /// Shows `value`, as a link when it is a web address; returns whether the link was clicked.
 fn website_label(ui: &mut egui::Ui, value: &str, tip: &str, palette: &VaultPalette) -> bool {
     if !is_safe_http_url(value) {
@@ -1502,6 +1501,7 @@ fn website_label(ui: &mut egui::Ui, value: &str, tip: &str, palette: &VaultPalet
         .clicked()
 }
 
+/// Secret value; the mask has a constant length so it never leaks the real one.
 fn secret_label(ui: &mut egui::Ui, value: &str, revealed: bool) {
     if revealed {
         value_label(ui, value, true);
