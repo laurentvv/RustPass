@@ -25,6 +25,7 @@ pub enum PaletteAction {
     PerformAutoType,
     OpenGenerator,
     OpenSecurityAudit,
+    OpenProjects,
     OpenDbSettings,
     ExportCsv,
     ExportXml,
@@ -118,6 +119,12 @@ const ITEMS: &[PaletteItem] = &[
         action: PaletteAction::OpenSecurityAudit,
         label_en: "Tools: Vault Security Health Audit",
         label_fr: "Outils : Audit de santé sécurité du coffre",
+        shortcut: "",
+    },
+    PaletteItem {
+        action: PaletteAction::OpenProjects,
+        label_en: "Tools: Projects Using This Vault",
+        label_fr: "Outils : Projets qui utilisent ce coffre",
         shortcut: "",
     },
     PaletteItem {

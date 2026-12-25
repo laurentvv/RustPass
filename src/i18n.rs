@@ -412,6 +412,33 @@ pub struct Texts {
     pub lnk_kdbx3: &'static str,
     pub st_linked: &'static str,
     pub st_unlinked: &'static str,
+    pub prj_title: &'static str,
+    pub prj_menu: &'static str,
+    pub prj_hint: &'static str,
+    pub prj_none: &'static str,
+    /// Placeholder: file path.
+    pub prj_no_env: &'static str,
+    pub prj_refresh: &'static str,
+    /// Placeholder: variable name.
+    pub prj_open: &'static str,
+    /// Placeholder: variable name.
+    pub prj_rebind: &'static str,
+    pub prj_search: &'static str,
+    pub prj_no_field: &'static str,
+    /// Placeholder: variable name, project folder.
+    pub prj_rebind_note: &'static str,
+    pub prj_confirm: &'static str,
+    pub prj_breaks_title: &'static str,
+    /// Placeholder: list of variables.
+    pub prj_breaks_edit: &'static str,
+    /// Placeholder: list of variables.
+    pub prj_breaks_delete: &'static str,
+    pub prj_save_anyway: &'static str,
+    pub prj_trash: &'static str,
+    /// Placeholder: entry title.
+    pub prj_trash_confirm: &'static str,
+    /// Placeholder: variable name.
+    pub st_rebound: &'static str,
     pub gen_length: &'static str,
 }
 
@@ -789,6 +816,25 @@ const EN: Texts = Texts {
     lnk_kdbx3: "KDBX 3.1 cannot store links between entries. Switch to KDBX 4 in Vault settings.",
     st_linked: "Entry linked",
     st_unlinked: "Link removed",
+    prj_title: "Projects using this vault",
+    prj_menu: "Projects using this vault…",
+    prj_hint: "Variables of the .env.rp files approved on this computer. No value is shown here.",
+    prj_none: "No project on this computer uses this vault. Run “rp init” in a project folder to add one.",
+    prj_no_env: "{} was not found.",
+    prj_refresh: "Check again",
+    prj_open: "Open the entry of {}",
+    prj_rebind: "Choose the field for {}",
+    prj_search: "Entry, folder or field",
+    prj_no_field: "No filled-in field matches.",
+    prj_rebind_note: "This replaces the reference of {} in the .env.rp file of {} and approves it on this computer.",
+    prj_confirm: "Use this field",
+    prj_breaks_title: "Projects use this entry",
+    prj_breaks_edit: "After this change, these variables no longer have a value:\n{}",
+    prj_breaks_delete: "These project variables will no longer have a value:\n{}",
+    prj_save_anyway: "Save anyway",
+    prj_trash: "Move to trash",
+    prj_trash_confirm: "Move “{}” to the trash?",
+    st_rebound: "New field chosen for {}",
     gen_length: "Length",
 };
 
@@ -1166,6 +1212,25 @@ const FR: Texts = Texts {
     lnk_kdbx3: "KDBX 3.1 ne peut pas enregistrer de liens entre les entrées. Passez en KDBX 4 dans les réglages du coffre.",
     st_linked: "Entrée liée",
     st_unlinked: "Lien retiré",
+    prj_title: "Projets qui utilisent ce coffre",
+    prj_menu: "Projets qui utilisent ce coffre…",
+    prj_hint: "Variables des fichiers .env.rp approuvées sur cet ordinateur. Aucune valeur n’est affichée ici.",
+    prj_none: "Aucun projet de cet ordinateur n’utilise ce coffre. Lancez « rp init » dans le dossier d’un projet pour en ajouter un.",
+    prj_no_env: "{} est introuvable.",
+    prj_refresh: "Vérifier de nouveau",
+    prj_open: "Ouvrir l’entrée de {}",
+    prj_rebind: "Choisir le champ de {}",
+    prj_search: "Entrée, dossier ou champ",
+    prj_no_field: "Aucun champ rempli ne correspond.",
+    prj_rebind_note: "Ceci remplace la référence de {} dans le fichier .env.rp de {} et l’approuve sur cet ordinateur.",
+    prj_confirm: "Utiliser ce champ",
+    prj_breaks_title: "Des projets utilisent cette entrée",
+    prj_breaks_edit: "Après cette modification, ces variables n’auront plus de valeur :\n{}",
+    prj_breaks_delete: "Ces variables de projets n’auront plus de valeur :\n{}",
+    prj_save_anyway: "Enregistrer quand même",
+    prj_trash: "Mettre à la corbeille",
+    prj_trash_confirm: "Mettre « {} » à la corbeille ?",
+    st_rebound: "Nouveau champ choisi pour {}",
     gen_length: "Longueur",
 };
 

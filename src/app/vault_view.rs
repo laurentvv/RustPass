@@ -6,6 +6,7 @@ use crate::generator::{StrengthLevel, estimate_password};
 use crate::i18n::{Language, Texts, fill, texts};
 use crate::layout::Layout as EntryLayout;
 use crate::model::{Attachment, CustomAttribute, Database, Entry, Group};
+use crate::reference::profile::Usage;
 use crate::reference::{
     FieldSelector, Reference, StandardField, custom_key_is_addressable, suggest_env_name,
 };
@@ -135,6 +136,7 @@ impl RustPassApp {
 
         self.render_group_dialogs(ctx, &mut deferred);
         self.render_link_picker(ctx);
+        self.render_project_view(ctx);
         self.apply_deferred(deferred);
     }
 
@@ -176,6 +178,10 @@ impl RustPassApp {
             VaultDbAction::RestoreEntry(id) => db
                 .restore_entry_from_recycle_bin(id)
                 .map(|()| t.st_restored.to_string()),
+            VaultDbAction::TrashEntry(id) => db.delete_entry_by_uuid(id, false).map(|()| {
+                sess.select_entry(None, false);
+                t.st_trashed.to_string()
+            }),
             VaultDbAction::DeleteEntryPermanent(id) => {
                 db.delete_entry_by_uuid(id, true).map(|()| {
                     if sess.selected_entry == Some(id) {
@@ -381,7 +387,17 @@ impl RustPassApp {
                     .map_or_else(String::new, |g| g.name.clone());
                 self.pending_group_rename = Some(id);
             }
-            GroupRequest::Delete(id) => self.pending_group_delete = Some(id),
+            GroupRequest::Delete(id) => {
+                let db = self.active_session().and_then(|s| s.db.as_ref());
+                let group = db.and_then(|db| db.root.find_group_by_uuid(id));
+                let mut inside = Vec::new();
+                if let Some(group) = group {
+                    group.collect_entries("", &mut inside);
+                }
+                let ids: Vec<Uuid> = inside.iter().map(|(_, e)| e.uuid).collect();
+                self.delete_usages = self.usages_of(&ids);
+                self.pending_group_delete = Some(id);
+            }
             GroupRequest::EmptyTrash => self.pending_empty_trash = true,
         }
     }
@@ -395,6 +411,16 @@ impl RustPassApp {
             || self
                 .active_session()
                 .is_some_and(|s| s.new_group_prompt.is_some())
+    }
+
+    /// `question` followed by the project variables that what is deleted would break.
+    fn with_usages(&self, question: &str) -> String {
+        if self.delete_usages.is_empty() {
+            return question.to_string();
+        }
+        let t = texts(self.settings.language);
+        let list = Usage::list(&self.delete_usages);
+        format!("{question}\n\n{}", fill(t.prj_breaks_delete, &[&list]))
     }
 
     fn render_group_dialogs(&mut self, ctx: &egui::Context, deferred: &mut Deferred) {
@@ -458,7 +484,7 @@ impl RustPassApp {
                 ctx,
                 "group_dialog",
                 &title,
-                t.grp_delete_confirm,
+                &self.with_usages(t.grp_delete_confirm),
                 [t.cancel, t.grp_delete],
                 &palette,
             ) {
@@ -500,19 +526,26 @@ impl RustPassApp {
                 self.pending_entry_delete = None;
                 return;
             };
-            match confirm_dialog(
-                ctx,
-                "entry_delete",
-                t.ins_delete_perm,
-                &fill(t.ins_delete_perm_confirm, &[&title]),
-                [t.cancel, t.ins_delete_perm],
-                &palette,
-            ) {
+            let db = self.active_session().and_then(|s| s.db.as_ref());
+            let permanent =
+                db.is_some_and(|db| !db.meta.recycle_bin_enabled || db.is_in_recycle_bin(id));
+            let (label, question) = if permanent {
+                (t.ins_delete_perm, t.ins_delete_perm_confirm)
+            } else {
+                (t.prj_trash, t.prj_trash_confirm)
+            };
+            let body = self.with_usages(&fill(question, &[&title]));
+            let answers = [t.cancel, label];
+            match confirm_dialog(ctx, "entry_delete", label, &body, answers, &palette) {
                 DialogResult::Open => {}
                 DialogResult::Cancelled => self.pending_entry_delete = None,
                 DialogResult::Confirmed => {
                     self.pending_entry_delete = None;
-                    deferred.db = Some(VaultDbAction::DeleteEntryPermanent(id));
+                    deferred.db = Some(if permanent {
+                        VaultDbAction::DeleteEntryPermanent(id)
+                    } else {
+                        VaultDbAction::TrashEntry(id)
+                    });
                 }
             }
         }

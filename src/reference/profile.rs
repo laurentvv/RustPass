@@ -131,6 +131,33 @@ impl ProfileStore {
         self.profiles.iter().filter(move |p| p.project == project)
     }
 
+    /// Profiles that use the database `id`.
+    pub fn of_database(&self, id: Uuid) -> impl Iterator<Item = &Profile> {
+        self.profiles.iter().filter(move |p| p.database_id == id)
+    }
+
+    /// Approved variables that rely on one of `entries` of the database `id`.
+    #[must_use]
+    pub fn usages(&self, id: Uuid, entries: &[Uuid]) -> Vec<Usage> {
+        let mut out = Vec::new();
+        for profile in self.of_database(id) {
+            for (variable, approved) in &profile.bindings {
+                if entries.contains(&approved.entry)
+                    && let Ok(reference) = parse_reference(&approved.reference)
+                {
+                    out.push(Usage {
+                        project: profile.project.clone(),
+                        profile: profile.name.clone(),
+                        variable: variable.clone(),
+                        entry: approved.entry,
+                        field: reference.field,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// Adds `profile`, replacing the one with the same project and name.
     pub fn insert(&mut self, profile: Profile) {
         self.profiles
@@ -192,6 +219,59 @@ impl Profile {
             unapproved: unapproved.iter().map(|b| b.name.clone()).collect(),
             unbound,
         }
+    }
+}
+
+/// Path without the `\\?\` prefix that Windows adds to absolute drive paths.
+#[must_use]
+pub fn plain_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => rest.to_string(),
+        _ => text,
+    }
+}
+
+/// One variable that relies on an entry of the vault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Usage {
+    /// Project directory.
+    pub project: PathBuf,
+    /// Profile name.
+    pub profile: String,
+    /// Variable name.
+    pub variable: String,
+    /// Entry approved for the variable.
+    pub entry: Uuid,
+    field: FieldSelector,
+}
+
+impl Usage {
+    /// Whether the variable would have no value if the entry were `entry`.
+    #[must_use]
+    pub fn broken_by(&self, entry: &Entry) -> bool {
+        matches!(super::field_value(entry, &self.field), Ok("") | Err(_))
+    }
+
+    /// Project folder, profile and variable, such as `shop (dev): API_TOKEN`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        let folder = self.project.file_name().unwrap_or_default();
+        let folder = folder.to_string_lossy();
+        format!("{folder} ({}): {}", self.profile, self.variable)
+    }
+
+    /// Labels of `usages`, one per line, cut short when there are many.
+    #[must_use]
+    pub fn list<'a>(usages: impl IntoIterator<Item = &'a Self>) -> String {
+        const SHOWN: usize = 8;
+        let mut labels: Vec<String> = usages.into_iter().map(Self::label).collect();
+        if labels.len() > SHOWN {
+            let more = labels.len() - SHOWN;
+            labels.truncate(SHOWN);
+            labels.push(format!("… (+{more})"));
+        }
+        labels.join("\n")
     }
 }
 
