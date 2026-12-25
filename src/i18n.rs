@@ -13,6 +13,39 @@ pub enum Language {
 }
 
 impl Language {
+    /// Keep the picker in sync with the translation bundles.
+    pub const ALL: &'static [Self] = &[Self::English, Self::French];
+
+    fn from_locale(locale: &str) -> Option<Self> {
+        match locale.split(['-', '_', '.', '@']).next()?.to_ascii_lowercase().as_str() {
+            "en" => Some(Self::English),
+            "fr" => Some(Self::French),
+            _ => None,
+        }
+    }
+
+    /// Called at startup or after an explicit selection, never on every frame.
+    pub fn system_default() -> Self {
+        // Finder launches do not necessarily inherit a terminal locale.
+        #[cfg(target_os = "macos")]
+        if let Ok(output) = std::process::Command::new("/usr/bin/defaults")
+            .args(["read", "-g", "AppleLanguages"])
+            .output()
+            && output.status.success()
+            && let Some(lang) = String::from_utf8_lossy(&output.stdout)
+                .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '"' | ','))
+                .find_map(Self::from_locale)
+        {
+            return lang;
+        }
+        ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .into_iter()
+            .filter_map(|key| std::env::var(key).ok())
+            .find(|value| !value.is_empty())
+            .and_then(|value| Self::from_locale(&value))
+            .unwrap_or_default()
+    }
+
     /// Display name in the Language switcher menu.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -1266,5 +1299,18 @@ pub const fn texts(lang: Language) -> &'static Texts {
     match lang {
         Language::English => &EN,
         Language::French => &FR,
+    }
+}
+
+#[cfg(test)]
+mod locale_tests {
+    use super::Language;
+
+    #[test]
+    fn locale_matching_respects_language_boundaries() {
+        assert_eq!(Language::from_locale("fr-CA"), Some(Language::French));
+        assert_eq!(Language::from_locale("en_US.UTF-8"), Some(Language::English));
+        assert_eq!(Language::from_locale("lt-LT"), None);
+        assert_eq!(Language::from_locale("french"), None);
     }
 }

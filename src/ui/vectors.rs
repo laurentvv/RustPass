@@ -44,6 +44,14 @@ macro_rules! icons {
 }
 
 icons! {
+    Sliders => [
+        Path("M3 6h4M11 6h10M3 12h10M17 12h4M3 18h5M12 18h9"),
+        Circle(9.0, 6.0, 2.0), Circle(15.0, 12.0, 2.0), Circle(10.0, 18.0, 2.0),
+    ],
+    Palette => [
+        Path("M12 2C6 2 2 6 2 12C2 18 7 22 12 22c2 0 3-2 2-4c-1-2 0-3 2-3h2c6 0 5-13-6-13Z"),
+        Circle(7.0, 12.0, 0.8), Circle(10.0, 7.5, 0.8), Circle(16.0, 8.5, 0.8),
+    ],
     Menu => [Path("M4 5h16M4 12h16M4 19h16")],
     Sidebar => [Rect(3.0, 3.0, 18.0, 18.0, 2.0), Path("M9 3v18")],
     Search => [Path("m21 21-4.34-4.34"), Circle(11.0, 11.0, 8.0)],

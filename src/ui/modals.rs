@@ -1758,94 +1758,108 @@ pub fn show_shortcuts_window(
         return;
     }
     let ((), dismissed) = modal_dialog(ctx, "shortcuts", t.shortcuts_title, 480.0, palette, |ui| {
-        let rows = [
-            (
-                "Ctrl + N",
-                "Create New Encrypted KDBX Vault",
-                "Créer un coffre KDBX chiffré",
-            ),
-            (
-                "Ctrl + O",
-                "Open Existing KDBX Vault",
-                "Ouvrir un coffre KDBX",
-            ),
-            ("Ctrl + S", "Save Active Vault", "Enregistrer le coffre"),
-            (
-                "Ctrl + L",
-                "Lock Active Vault Immediately",
-                "Verrouiller le coffre",
-            ),
-            ("Ctrl + W", "Close Active Vault Tab", "Fermer le coffre"),
-            ("Ctrl + I", "Add New Entry", "Nouvelle entrée"),
-            ("Ctrl + E", "Edit Selected Entry", "Modifier l’entrée"),
-            ("Ctrl + K", "Clone Selected Entry", "Dupliquer l’entrée"),
-            (
-                "Delete",
-                "Delete Selected Entry (Recycle Bin)",
-                "Placer l’entrée dans la corbeille",
-            ),
-            (
-                "Ctrl + B",
-                "Copy Username (timed auto-clear)",
-                "Copier le nom d’utilisateur (effacement auto)",
-            ),
-            (
-                "Ctrl + C",
-                "Copy Password (timed auto-clear)",
-                "Copier le mot de passe (effacement auto)",
-            ),
-            (
-                "Ctrl + T",
-                "Copy Current 2FA / TOTP Code",
-                "Copier le code à usage unique",
-            ),
-            (
-                "Ctrl + U",
-                "Open Login URL in Default Browser",
-                "Ouvrir le site dans le navigateur",
-            ),
-            (
-                "Ctrl + V",
-                "Perform Auto-Type into Previous Window",
-                "Saisie automatique dans la fenêtre précédente",
-            ),
-            ("Ctrl + F", "Focus Structured Search Bar", "Rechercher"),
-            (
-                "Ctrl + G",
-                "Open Password & Diceware Generator",
-                "Ouvrir le générateur",
-            ),
-            (
-                "Ctrl + Shift + P",
-                "Open Command Palette",
-                "Ouvrir la palette de commandes",
-            ),
-            (
-                "Alt + ←",
-                "Back from a Linked Entry",
-                "Revenir de l’entrée liée",
-            ),
-            ("F1", "Show Keyboard Shortcuts", "Afficher les raccourcis"),
-        ];
-        egui::Grid::new("shortcuts_ref_grid")
-            .num_columns(2)
-            .spacing([20.0, 5.0])
-            .striped(true)
-            .show(ui, |ui| {
-                for (k, en, fr) in rows {
-                    let desc = match lang {
-                        Language::English => en,
-                        Language::French => fr,
-                    };
-                    ui.label(RichText::new(k).monospace().strong());
-                    ui.label(desc);
-                    ui.end_row();
-                }
-            });
+        egui::ScrollArea::vertical()
+            .max_height((ctx.content_rect().height() - 145.0).max(120.0))
+            .show(ui, |ui| shortcuts_content(ui, lang));
     });
     if dismissed {
         *open = false;
     }
+}
+
+pub(super) fn shortcuts_content(ui: &mut egui::Ui, lang: Language) {
+    let rows = [
+        ("Ctrl + ,", "Preferences", "Préférences"),
+        ("Ctrl + Shift + Y", "Hide window contents", "Masquer le contenu"),
+        (
+            "Ctrl + N",
+            "Create New Encrypted KDBX Vault",
+            "Créer un coffre KDBX chiffré",
+        ),
+        (
+            "Ctrl + O",
+            "Open Existing KDBX Vault",
+            "Ouvrir un coffre KDBX",
+        ),
+        ("Ctrl + S", "Save Active Vault", "Enregistrer le coffre"),
+        (
+            "Ctrl + L",
+            "Lock Active Vault Immediately",
+            "Verrouiller le coffre",
+        ),
+        ("Ctrl + W", "Close Active Vault Tab", "Fermer le coffre"),
+        ("Ctrl + I", "Add New Entry", "Nouvelle entrée"),
+        ("Ctrl + E", "Edit Selected Entry", "Modifier l’entrée"),
+        ("Ctrl + K", "Clone Selected Entry", "Dupliquer l’entrée"),
+        (
+            "Delete",
+            "Delete Selected Entry (Recycle Bin)",
+            "Placer l’entrée dans la corbeille",
+        ),
+        (
+            "Ctrl + B",
+            "Copy Username (timed auto-clear)",
+            "Copier le nom d’utilisateur (effacement auto)",
+        ),
+        (
+            "Ctrl + C",
+            "Copy Password (timed auto-clear)",
+            "Copier le mot de passe (effacement auto)",
+        ),
+        (
+            "Ctrl + T",
+            "Copy Current 2FA / TOTP Code",
+            "Copier le code à usage unique",
+        ),
+        (
+            "Ctrl + U",
+            "Open Login URL in Default Browser",
+            "Ouvrir le site dans le navigateur",
+        ),
+        (
+            "Ctrl + V",
+            "Perform Auto-Type into Previous Window",
+            "Saisie automatique dans la fenêtre précédente",
+        ),
+        ("Ctrl + F", "Focus Structured Search Bar", "Rechercher"),
+        (
+            "Ctrl + G",
+            "Open Password & Diceware Generator",
+            "Ouvrir le générateur",
+        ),
+        (
+            "Ctrl + Shift + P",
+            "Open Command Palette",
+            "Ouvrir la palette de commandes",
+        ),
+        (
+            "Alt + ←",
+            "Back from a Linked Entry",
+            "Revenir de l’entrée liée",
+        ),
+        ("F1", "Show Keyboard Shortcuts", "Afficher les raccourcis"),
+    ];
+    egui::Grid::new("shortcuts_ref_grid")
+        .num_columns(2)
+        .max_col_width((ui.available_width() - 164.0).max(160.0))
+        .spacing([20.0, 5.0])
+        .striped(true)
+        .show(ui, |ui| {
+            for (k, en, fr) in rows {
+                let desc = match lang {
+                    Language::English => en,
+                    Language::French => fr,
+                };
+                let key = if cfg!(target_os = "macos") {
+                    k.replace("Ctrl", "Cmd").replace("Alt", "Option")
+                } else {
+                    k.to_owned()
+                };
+                ui.label(RichText::new(key).monospace().strong());
+                ui.add(egui::Label::new(desc).wrap());
+                ui.end_row();
+            }
+        });
 }
 
 /// Severity of an audit finding, as shown in the interface (exports keep the English code).
@@ -1870,27 +1884,31 @@ pub fn show_about_window(
         return;
     }
     let ((), dismissed) = modal_dialog(ctx, "about", t.about_title, 480.0, palette, |ui| {
-        ui.label(
-            RichText::new(format!("RustPass v{}", env!("CARGO_PKG_VERSION")))
-                .size(20.0)
-                .strong()
-                .color(palette.accent),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            "Clean-room MIT-licensed KDBX 4.0 & 3.1 password manager in 100% safe-first Rust.",
-        );
-        ui.add_space(8.0);
-        ui.label("• KDF: Argon2id / Argon2d / AES-KDF");
-        ui.label("• Encryption: ChaCha20 (256-bit) & AES-256-CBC + HMAC-SHA-256 Block Stream");
-        ui.label("• 2FA: RFC 6238 TOTP (SHA-1/256/512), Steam Guard & ISO/IEC 18004 QR");
-        ui.label("• Memory Hygiene: Zeroize-on-drop secrets & timed clipboard auto-clear");
-        ui.add_space(6.0);
-        ui.weak("Interoperable with KeePassXC 2.8.0 · Companion binaries: rustpass-cli & rustpass-proxy");
+        about_content(ui, palette);
     });
     if dismissed {
         *open = false;
     }
+}
+
+pub(super) fn about_content(ui: &mut egui::Ui, palette: &VaultPalette) {
+    ui.label(
+        RichText::new(format!("RustPass v{}", env!("CARGO_PKG_VERSION")))
+            .size(20.0)
+            .strong()
+            .color(palette.accent),
+    );
+    ui.add_space(4.0);
+    ui.label(
+        "Clean-room MIT-licensed KDBX 4.0 & 3.1 password manager in 100% safe-first Rust.",
+    );
+    ui.add_space(8.0);
+    ui.label("• KDF: Argon2id / Argon2d / AES-KDF");
+    ui.label("• Encryption: ChaCha20 (256-bit) & AES-256-CBC + HMAC-SHA-256 Block Stream");
+    ui.label("• 2FA: RFC 6238 TOTP (SHA-1/256/512), Steam Guard & ISO/IEC 18004 QR");
+    ui.label("• Memory Hygiene: Zeroize-on-drop secrets & timed clipboard auto-clear");
+    ui.add_space(6.0);
+    ui.weak("Interoperable with KeePassXC 2.8.0 · Companion binaries: rustpass-cli & rustpass-proxy");
 }
 
 #[cfg(test)]

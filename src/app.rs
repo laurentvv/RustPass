@@ -18,7 +18,7 @@ use crate::search::SearchContext;
 use crate::settings::{AppSettings, ThemeChoice};
 use crate::template::{CustomTemplate, TEMPLATES, Template};
 use crate::totp::TotpConfig;
-use crate::ui::appearance::{Page as PreferencesPage, show_preferences};
+use crate::ui::appearance::{Page as PreferencesPage, Preferences, show_preferences};
 use crate::ui::fonts::configure_fonts;
 use crate::ui::modals::{
     DbSettingsModal, EntryEditorModal, GeneratorModal, SavedEntryPayload, SecurityAuditModal,
@@ -356,7 +356,7 @@ pub struct RustPassApp {
     show_shortcuts: bool,
     show_about: bool,
     show_appearance: bool,
-    preferences_page: PreferencesPage,
+    preferences: Preferences,
     privacy: privacy::Privacy,
     pending_close: Option<PendingClose>,
     pending_export: Option<(ExportFormat, &'static str)>,
@@ -378,6 +378,9 @@ impl RustPassApp {
     pub fn new(cc: &eframe::CreationContext<'_>, cli_args: GuiCliArgs) -> Self {
         configure_fonts(&cc.egui_ctx);
         let mut settings = AppSettings::load_for(cli_args.config.clone());
+        if settings.follow_system_language {
+            settings.language = Language::system_default();
+        }
         if let Some(ref raw_theme) = cli_args.theme
             && let Some(parsed) = ThemeChoice::from_cli_str(raw_theme)
         {
@@ -427,7 +430,7 @@ impl RustPassApp {
             show_shortcuts: false,
             show_about: false,
             show_appearance: false,
-            preferences_page: PreferencesPage::General,
+            preferences: Preferences::default(),
             privacy: privacy::Privacy::default(),
             pending_close: None,
             pending_export: None,
@@ -489,7 +492,7 @@ impl RustPassApp {
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
                 "appearance" => {
-                    app.preferences_page = PreferencesPage::Appearance;
+                    app.preferences.page = PreferencesPage::Appearance;
                     app.trigger_action(PaletteAction::OpenAppearance);
                 }
                 "preferences" => app.trigger_action(PaletteAction::OpenAppearance),
@@ -558,7 +561,7 @@ impl RustPassApp {
             show_shortcuts: false,
             show_about: false,
             show_appearance: false,
-            preferences_page: PreferencesPage::General,
+            preferences: Preferences::default(),
             privacy: privacy::Privacy::default(),
             pending_close: None,
             pending_export: None,
@@ -599,7 +602,7 @@ impl RustPassApp {
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
                 "appearance" => {
-                    app.preferences_page = PreferencesPage::Appearance;
+                    app.preferences.page = PreferencesPage::Appearance;
                     app.trigger_action(PaletteAction::OpenAppearance);
                 }
                 "preferences" => app.trigger_action(PaletteAction::OpenAppearance),
@@ -1932,14 +1935,21 @@ impl RustPassApp {
         );
         let t = texts(self.settings.language);
         let masked = self.settings.mask_passwords_by_default;
-        if show_preferences(
+        let unlocked = self.active_session().is_some_and(|s| s.db.is_some());
+        let (changed, open_vault_settings) = show_preferences(
             &ctx,
             &mut self.show_appearance,
-            &mut self.preferences_page,
+            &mut self.preferences,
+            unlocked,
             &mut self.settings,
             &self.palette,
             t,
-        ) {
+        );
+        if open_vault_settings {
+            self.trigger_action(PaletteAction::OpenDbSettings);
+            ctx.request_repaint();
+        }
+        if changed {
             if !masked && self.settings.mask_passwords_by_default {
                 for session in &mut self.sessions {
                     session.reveal_inspector_pw = false;
