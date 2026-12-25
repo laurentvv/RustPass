@@ -144,17 +144,6 @@ pub fn show_preferences(
                                 "Certains outils, notamment sous macOS, peuvent ignorer cette demande. La fenêtre reste visible.",
                             ));
                             ui.add_space(14.0);
-                            heading(ui, tr("Manual cover preview", "Aperçu du masquage manuel"));
-                            egui::Frame::NONE.fill(palette.bg_canvas).corner_radius(12.0)
-                                .inner_margin(14.0).show(ui, |ui| {
-                                    ui.vertical_centered(|ui| {
-                                        let (rect, _) = ui.allocate_exact_size(vec2(28.0, 34.0), Sense::hover());
-                                        crate::ui::vectors::paint_logo(ui.painter(), rect, palette.accent, palette.bg_canvas);
-                                        ui.label(RichText::new("RustPass").strong().size(18.0));
-                                        ui.label(RichText::new(tr("Protected", "Protégé")).color(palette.accent));
-                                    });
-                                });
-                            ui.add_space(12.0);
                             let keys = if cfg!(target_os = "macos") { "Cmd+Shift+Y" } else { "Ctrl+Shift+Y" };
                             ui.label(format!("{}   {keys}", tr("Hide now", "Masquer maintenant")));
                             hint(ui, tr(
