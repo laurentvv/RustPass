@@ -2,6 +2,7 @@
 
 mod header;
 mod links;
+mod privacy;
 mod projects;
 mod vault_view;
 mod welcome;
@@ -355,6 +356,7 @@ pub struct RustPassApp {
     show_shortcuts: bool,
     show_about: bool,
     show_appearance: bool,
+    privacy: privacy::Privacy,
     pending_close: Option<PendingClose>,
     pending_export: Option<(ExportFormat, &'static str)>,
     close_viewport_requested: bool,
@@ -424,6 +426,7 @@ impl RustPassApp {
             show_shortcuts: false,
             show_about: false,
             show_appearance: false,
+            privacy: privacy::Privacy::default(),
             pending_close: None,
             pending_export: None,
             close_viewport_requested: false,
@@ -549,6 +552,7 @@ impl RustPassApp {
             show_shortcuts: false,
             show_about: false,
             show_appearance: false,
+            privacy: privacy::Privacy::default(),
             pending_close: None,
             pending_export: None,
             close_viewport_requested: false,
@@ -1925,7 +1929,10 @@ impl eframe::App for RustPassApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.poll_clipboard_and_autolock(ctx);
-        self.handle_shortcuts(ctx);
+        self.poll_privacy(ctx);
+        if !self.privacy.hidden {
+            self.handle_shortcuts(ctx);
+        }
 
         if self.settings.theme == ThemeChoice::FollowSystem {
             // One registry read + restyle at most every 5 s, never per frame.
@@ -1944,6 +1951,14 @@ impl eframe::App for RustPassApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.privacy.hidden {
+            // Skip the entire vault, including floating dialogs and search.
+            self.render_privacy(ui);
+            if self.close_viewport_requested {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
         self.render_frame(ui);
     }
 }
