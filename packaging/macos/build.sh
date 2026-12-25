@@ -1,6 +1,17 @@
 #!/bin/bash
 # Native macOS test build. No Apple identity, secrets or publishing step.
 set -euo pipefail
+
+reveal=1
+if [[ ${1:-} == --no-open ]]; then
+    reveal=0
+    shift
+fi
+if (( $# )); then
+    echo "Usage: bash packaging/macos/build.sh [--no-open]" >&2
+    exit 2
+fi
+
 cd "$(dirname "$0")/../.."
 [[ $(uname -s) == Darwin ]] || exit 1
 export MACOSX_DEPLOYMENT_TARGET=13.0
@@ -85,4 +96,6 @@ codesign --verify --strict "$stage/check/RustPass.app"
 mv "$stage/$zip" "$stage/$zip.sha256" target/macos/
 rm -r "$stage/check" "$icons"
 echo "Local test app: $app"
-open -R "$app"
+if [[ $reveal == 1 && -t 1 ]]; then
+    open -R "$app"
+fi
