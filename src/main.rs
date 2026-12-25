@@ -18,6 +18,14 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([920.0, 560.0])
         .with_icon(Arc::new(generate_app_icon()));
 
+    // Let the header paint behind the standard macOS title and window controls.
+    #[cfg(target_os = "macos")]
+    let viewport = viewport
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(true)
+        .with_titlebar_buttons_shown(true);
+
     let native_options = eframe::NativeOptions {
         viewport,
         ..eframe::NativeOptions::default()
