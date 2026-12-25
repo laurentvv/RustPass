@@ -1837,7 +1837,7 @@ pub fn show_shortcuts_window(
                         Language::English => en,
                         Language::French => fr,
                     };
-                    ui.label(RichText::new(k).monospace().strong());
+                    ui.label(RichText::new(crate::i18n::shortcut_label(k)).monospace().strong());
                     ui.label(desc);
                     ui.end_row();
                 }
