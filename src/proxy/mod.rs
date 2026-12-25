@@ -682,12 +682,15 @@ fn dispatch_encrypted(inner: &Value, session: &mut BrowserSession<'_>) -> Value 
     }
 }
 
-/// Common two-label public and shared-hosting suffixes that must never match arbitrary subdomains.
+/// Curated zero-dependency list of common two-label ccTLD second-level domains and shared
+/// multi-tenant hosting suffixes that must never wildcard-match arbitrary subdomains.
 const SHARED_PUBLIC_SUFFIXES: &[&str] = &[
     "ac.uk",
     "amazonaws.com",
     "appspot.com",
     "azurewebsites.net",
+    "bitbucket.io",
+    "blogspot.com",
     "cloudfront.net",
     "co.il",
     "co.in",
@@ -707,17 +710,40 @@ const SHARED_PUBLIC_SUFFIXES: &[&str] = &[
     "com.tr",
     "com.tw",
     "com.ua",
+    "ddns.net",
+    "duckdns.org",
+    "eu.org",
+    "firebaseapp.com",
+    "fly.dev",
     "github.io",
+    "gitlab.io",
+    "glitch.me",
     "gov.uk",
     "herokuapp.com",
+    "myshopify.com",
     "ne.jp",
     "net.au",
     "netlify.app",
+    "ngrok-free.app",
+    "ngrok.io",
+    "no-ip.org",
+    "onrender.com",
     "or.jp",
     "org.au",
     "org.uk",
     "pages.dev",
+    "readthedocs.io",
+    "repl.co",
+    "sourceforge.io",
+    "supabase.co",
+    "surge.sh",
+    "tumblr.com",
     "vercel.app",
+    "web.app",
+    "webflow.io",
+    "wixsite.com",
+    "wordpress.com",
+    "workers.dev",
 ];
 
 fn parse_url_scheme_and_host(url: &str) -> Option<(Option<String>, String)> {
@@ -780,10 +806,11 @@ fn is_subdomain_match_allowed(entry_host: &str) -> bool {
 ///
 /// Rules:
 /// - Only `http://`, `https://`, or schemeless host URLs are accepted.
-/// - An `https://` entry never downgrades onto an `http://` target page.
+/// - An `https://` entry only matches an explicit `https://` target (never `http://` or schemeless).
 /// - Exact host matches are always allowed.
 /// - Subdomain targets (`gist.github.com`) may match a parent entry (`github.com`) when the entry
-///   host is a registrable multi-label domain (not an IP, bare TLD, or shared public suffix).
+///   host is a multi-label domain that is not an IP address, bare TLD, or listed in
+///   `SHARED_PUBLIC_SUFFIXES`.
 /// - A parent target (`example.com` or `com`) never receives credentials scoped to a more specific
 ///   subdomain entry (`admin.example.com`).
 fn entry_matches_target_url(entry_url: &str, target_url: &str) -> bool {
@@ -794,7 +821,7 @@ fn entry_matches_target_url(entry_url: &str, target_url: &str) -> bool {
         return false;
     };
 
-    if entry_scheme.as_deref() == Some("https") && target_scheme.as_deref() == Some("http") {
+    if entry_scheme.as_deref() == Some("https") && target_scheme.as_deref() != Some("https") {
         return false;
     }
 
@@ -1103,10 +1130,14 @@ mod tests {
             "https://com"
         ));
 
-        // HTTPS entry must never downgrade onto an HTTP page.
+        // HTTPS entry must never downgrade onto an HTTP or schemeless target.
         assert!(!entry_matches_target_url(
             "https://github.com/login",
             "http://github.com/login"
+        ));
+        assert!(!entry_matches_target_url(
+            "https://github.com/login",
+            "github.com/login"
         ));
 
         // Non-HTTP(S) schemes must be rejected.
@@ -1116,14 +1147,22 @@ mod tests {
         ));
 
         // Shared public suffixes and IPs must not wildcard-match subdomains.
-        assert!(!entry_matches_target_url(
-            "https://github.io",
-            "https://victim.github.io"
-        ));
-        assert!(!entry_matches_target_url(
-            "https://co.uk",
-            "https://bank.co.uk"
-        ));
+        for suffix in [
+            "github.io",
+            "gitlab.io",
+            "blogspot.com",
+            "web.app",
+            "firebaseapp.com",
+            "co.uk",
+        ] {
+            assert!(
+                !entry_matches_target_url(
+                    &format!("https://{suffix}"),
+                    &format!("https://victim.{suffix}")
+                ),
+                "shared suffix {suffix} must not wildcard-match subdomains"
+            );
+        }
         assert!(!entry_matches_target_url(
             "http://192.168.1.1",
             "http://evil.192.168.1.1"
