@@ -375,6 +375,9 @@ impl RustPassApp {
     pub fn new(cc: &eframe::CreationContext<'_>, cli_args: GuiCliArgs) -> Self {
         configure_fonts(&cc.egui_ctx);
         let mut settings = AppSettings::load_for(cli_args.config.clone());
+        if settings.follow_system_language {
+            settings.language = Language::system_default();
+        }
         if let Some(ref raw_theme) = cli_args.theme
             && let Some(parsed) = ThemeChoice::from_cli_str(raw_theme)
         {
@@ -1590,6 +1593,7 @@ impl RustPassApp {
             }
             PaletteAction::OpenAppearance => self.show_appearance = true,
             PaletteAction::ToggleLanguage => {
+                self.settings.follow_system_language = false;
                 self.settings.language = match self.settings.language {
                     Language::English => Language::French,
                     Language::French => Language::English,

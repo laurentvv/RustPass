@@ -17,11 +17,72 @@ use std::time::Instant;
 const HEADER_HEIGHT: f32 = 58.0;
 
 impl RustPassApp {
+    // Keep the native title generic so that macOS window lists never expose a vault path.
+    #[cfg(target_os = "macos")]
+    pub(super) fn paint_mac_title(&self, ui: &egui::Ui, rect: Rect) {
+        use egui::text::{LayoutJob, TextFormat};
+
+        let zoom = ui.ctx().zoom_factor();
+        let width = rect.width() - 200.0 / zoom;
+        if width <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let t = texts(self.settings.language);
+        let detail = self.active_session().map(|session| {
+            if session.db.is_none() {
+                return t.mac_locked.to_owned();
+            }
+            let mut name = session
+                .path
+                .as_deref()
+                .and_then(|path| path.file_name())
+                .map(|file| file.to_string_lossy().into_owned())
+                .unwrap_or_else(|| t.mac_untitled.to_owned());
+            name.retain(|c| {
+                !c.is_control() && !matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            });
+            if session.dirty {
+                name.push_str(" •");
+            }
+            name
+        });
+
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = width;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let font = FontId::proportional(13.0 / zoom);
+        let primary = self.palette.text_primary;
+        let muted = self.palette.text_muted;
+        if let Some(label) = detail {
+            job.append("RustPass — ", 0.0, TextFormat::simple(font.clone(), muted));
+            job.append(&label, 0.0, TextFormat::simple(font, primary));
+        } else {
+            job.append("RustPass", 0.0, TextFormat::simple(font, primary));
+        }
+        let galley = ui.painter().layout_job(job);
+        let at = rect.center() - galley.size() * 0.5;
+        ui.painter()
+            .with_clip_rect(rect)
+            .galley(at, galley, primary);
+    }
+
     /// Header plus, when several vaults are open, the vault tab strip.
     pub(super) fn render_top_bars(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
         let palette = self.palette;
+        // AppKit keeps the title and traffic lights at native scale. Reserve
+        // their row independently of RustPass text zoom, except in full screen.
+        #[cfg(target_os = "macos")]
+        let title_inset = if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
+            0.0
+        } else {
+            34.0 / ctx.zoom_factor()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let title_inset = 0.0;
+
         egui::Panel::top("rustpass_header")
-            .exact_size(HEADER_HEIGHT)
+            .exact_size(HEADER_HEIGHT + title_inset)
             .frame(egui::Frame::NONE)
             .show_separator_line(false)
             .show(root_ui, |ui| {
@@ -32,7 +93,13 @@ impl RustPassApp {
                     rect.bottom() - 0.5,
                     Stroke::new(1.0, mix(palette.bg_canvas, palette.border, 0.45)),
                 );
-                self.render_header(ui, ctx, rect.shrink2(vec2(16.0, 0.0)));
+                #[cfg(target_os = "macos")]
+                let toolbar = Rect::from_min_max(rect.min + vec2(0.0, title_inset), rect.max);
+                #[cfg(not(target_os = "macos"))]
+                let toolbar = rect;
+                #[cfg(target_os = "macos")]
+                self.paint_mac_title(ui, Rect::from_min_max(rect.min, toolbar.right_top()));
+                self.render_header(ui, ctx, toolbar.shrink2(vec2(16.0, 0.0)));
             });
 
         if self.sessions.len() > 1 {
@@ -183,7 +250,7 @@ impl RustPassApp {
         let mut clear = false;
         if sess.search_query.is_empty() {
             let hint = field.painter().layout_no_wrap(
-                "Ctrl+F".to_string(),
+                crate::i18n::shortcut_label("Ctrl+F"),
                 FontId::proportional(11.0),
                 palette.text_muted,
             );
@@ -315,11 +382,21 @@ impl RustPassApp {
             self.trigger_action(PaletteAction::OpenAppearance);
         }
         ui.menu_button(t.language_menu, |ui| {
+            if cfg!(target_os = "macos")
+                && ui
+                    .selectable_label(self.settings.follow_system_language, t.system_language)
+                    .clicked()
+            {
+                self.settings.follow_system_language = true;
+                self.settings.language = Language::system_default();
+                self.settings.save();
+            }
             for l in [Language::French, Language::English] {
                 if ui
                     .radio_value(&mut self.settings.language, l, l.label())
                     .clicked()
                 {
+                    self.settings.follow_system_language = false;
                     self.settings.save();
                 }
             }
@@ -520,7 +597,12 @@ impl RustPassApp {
 
 /// Menu entry that closes the menu when activated.
 fn menu_item(ui: &mut egui::Ui, enabled: bool, label: &str) -> bool {
-    let clicked = ui.add_enabled(enabled, egui::Button::new(label)).clicked();
+    let clicked = ui
+        .add_enabled(
+            enabled,
+            egui::Button::new(crate::i18n::shortcut_label(label)),
+        )
+        .clicked();
     if clicked {
         ui.close();
     }
