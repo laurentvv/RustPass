@@ -338,6 +338,7 @@ mod tests {
         assert_eq!(settings.effective_path(), Some(custom_path.clone()));
         settings.language = Language::French;
         settings.follow_system_language = true;
+        settings.screen_privacy = true;
         settings.clipboard_clear_seconds = 25;
         settings.save();
 
@@ -347,6 +348,7 @@ mod tests {
         let reloaded = AppSettings::load_for(Some(custom_path.clone()));
         assert_eq!(reloaded.language, Language::French);
         assert!(reloaded.follow_system_language);
+        assert!(reloaded.screen_privacy);
         assert_eq!(reloaded.clipboard_clear_seconds, 25);
         assert_eq!(reloaded.effective_path(), Some(custom_path));
 

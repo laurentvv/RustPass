@@ -1982,9 +1982,7 @@ impl eframe::App for RustPassApp {
         }
         self.poll_clipboard_and_autolock(ctx);
         self.poll_privacy(ctx);
-        if !self.privacy.hidden {
-            self.handle_shortcuts(ctx);
-        }
+        self.handle_shortcuts(ctx);
 
         if self.settings.theme == ThemeChoice::FollowSystem {
             // One registry read + restyle at most every 5 s, never per frame.
@@ -2003,14 +2001,6 @@ impl eframe::App for RustPassApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if self.privacy.hidden {
-            // Skip the title (including the file name), vault and all floating dialogs.
-            self.render_privacy(ui);
-            if self.close_viewport_requested {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            return;
-        }
         self.render_frame(ui);
     }
 }

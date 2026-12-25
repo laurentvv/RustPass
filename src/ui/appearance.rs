@@ -183,17 +183,22 @@ fn show_page(
             );
         }
         Page::Privacy => {
-            switch(
-                ui,
-                &mut settings.screen_privacy,
-                t.privacy_request,
-                t.privacy_warning,
-                palette,
-            );
-            card_divider(ui, palette);
-            setting(ui, t.privacy_hide, t.privacy_hint, 128.0, palette, |ui| {
-                ui.monospace(crate::i18n::shortcut_label("Ctrl+Shift+Y"));
-            });
+            if cfg!(any(target_os = "windows", target_os = "macos")) {
+                let hint = if cfg!(target_os = "macos") {
+                    t.privacy_macos
+                } else {
+                    t.privacy_warning
+                };
+                switch(
+                    ui,
+                    &mut settings.screen_privacy,
+                    t.privacy_request,
+                    hint,
+                    palette,
+                );
+            } else {
+                ui.label(RichText::new(t.privacy_unsupported).color(palette.text_muted));
+            }
         }
         Page::Shortcuts => super::modals::shortcuts_content(ui, t.lang),
         Page::About => super::modals::about_content(ui, palette, t),
