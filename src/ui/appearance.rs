@@ -136,14 +136,15 @@ pub fn show_preferences(
                         Page::Privacy => {
                             heading(ui, tr("Screen privacy", "Confidentialité de l’écran"));
                             ui.checkbox(&mut settings.screen_privacy, tr(
-                                "Hide RustPass when it loses focus",
-                                "Masquer RustPass quand la fenêtre perd le focus",
+                                "Request exclusion from screenshots and recordings",
+                                "Demander l’exclusion des captures et enregistrements",
                             ));
                             hint(ui, tr(
-                                "Also requests capture protection from the OS. Screenshots and recordings may still show the window.",
-                                "Demande aussi au système de bloquer les captures. Les captures et enregistrements restent possibles.",
+                                "Some capture tools, including those on macOS, can ignore this request. The live window stays visible.",
+                                "Certains outils, notamment sous macOS, peuvent ignorer cette demande. La fenêtre reste visible.",
                             ));
                             ui.add_space(14.0);
+                            heading(ui, tr("Manual cover preview", "Aperçu du masquage manuel"));
                             egui::Frame::NONE.fill(palette.bg_canvas).corner_radius(12.0)
                                 .inner_margin(14.0).show(ui, |ui| {
                                     ui.vertical_centered(|ui| {

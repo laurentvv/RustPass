@@ -112,7 +112,7 @@ pub struct AppSettings {
     pub auto_save_on_change: bool,
     /// Hide passwords behind `••••••••` in the Entry Inspector by default.
     pub mask_passwords_by_default: bool,
-    /// Request OS capture protection and cover the window on focus loss.
+    /// Request OS capture exclusion where supported. The live window stays visible.
     #[serde(default)]
     pub screen_privacy: bool,
     /// Recently opened `.kdbx` file paths (most recent first, max 10).

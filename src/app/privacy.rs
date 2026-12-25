@@ -11,8 +11,10 @@ pub(super) struct Privacy {
 }
 
 impl Privacy {
-    fn update(&mut self, enabled: bool, focused: bool, hide: bool) -> Option<bool> {
-        self.hidden |= hide || (enabled && !focused);
+    fn update(&mut self, enabled: bool, hide: bool) -> Option<bool> {
+        // Focus is initially unset on some desktops. Only an explicit user
+        // action may cover the live window, independently of capture policy.
+        self.hidden |= hide;
         if self.requested == Some(enabled) {
             return None;
         }
@@ -29,8 +31,7 @@ impl RustPassApp {
                 Key::Y,
             ))
         });
-        let focused = ctx.input(|i| i.focused);
-        if let Some(enabled) = self.privacy.update(self.settings.screen_privacy, focused, hide) {
+        if let Some(enabled) = self.privacy.update(self.settings.screen_privacy, hide) {
             // Best effort only. Modern macOS capture clients can ignore this request.
             ctx.send_viewport_cmd(egui::ViewportCommand::ContentProtected(enabled));
         }
@@ -74,24 +75,27 @@ mod tests {
     use super::Privacy;
 
     #[test]
-    fn focus_cannot_reveal_a_hidden_window() {
-        let mut state = Privacy::default();
-        assert_eq!(state.update(true, true, false), Some(true));
-        assert!(!state.hidden);
-        assert_eq!(state.update(true, false, false), None);
-        assert!(state.hidden);
-        state.update(true, true, false);
-        assert!(state.hidden);
-        assert_eq!(state.update(false, true, false), Some(false));
-        assert!(state.hidden);
+    fn capture_preference_never_covers_the_live_window() {
+        for enabled in [true, false] {
+            let mut state = Privacy::default();
+            assert_eq!(state.update(enabled, false), Some(enabled));
+            assert!(!state.hidden);
+            assert_eq!(state.update(enabled, false), None);
+            assert!(!state.hidden);
+            assert_eq!(state.update(!enabled, false), Some(!enabled));
+            assert!(!state.hidden);
+        }
     }
 
     #[test]
-    fn manual_cover_works_with_automatic_cover_off() {
+    fn manual_cover_stays_until_explicitly_dismissed() {
         let mut state = Privacy::default();
-        state.update(false, false, false);
-        assert!(!state.hidden);
-        state.update(false, true, true);
+        state.update(false, true);
         assert!(state.hidden);
+        state.update(true, false);
+        assert!(state.hidden);
+        state.hidden = false;
+        state.update(true, false);
+        assert!(!state.hidden);
     }
 }
