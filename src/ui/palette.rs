@@ -177,9 +177,9 @@ const ITEMS: &[PaletteItem] = &[
     },
     PaletteItem {
         action: PaletteAction::OpenAppearance,
-        label_en: "View: Appearance (theme, density, text size)",
-        label_fr: "Affichage : Apparence (thème, densité, taille du texte)",
-        shortcut: "",
+        label_en: texts(Language::English).prefs_command,
+        label_fr: texts(Language::French).prefs_command,
+        shortcut: "Ctrl+,",
     },
     PaletteItem {
         action: PaletteAction::ToggleLanguage,

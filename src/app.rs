@@ -17,7 +17,7 @@ use crate::search::SearchContext;
 use crate::settings::{AppSettings, ThemeChoice};
 use crate::template::{CustomTemplate, TEMPLATES, Template};
 use crate::totp::TotpConfig;
-use crate::ui::appearance::show_appearance_dialog;
+use crate::ui::appearance::{Page as PreferencesPage, Preferences, show_preferences};
 use crate::ui::fonts::configure_fonts;
 use crate::ui::modals::{
     DbSettingsModal, EntryEditorModal, GeneratorModal, SavedEntryPayload, SecurityAuditModal,
@@ -355,6 +355,7 @@ pub struct RustPassApp {
     show_shortcuts: bool,
     show_about: bool,
     show_appearance: bool,
+    preferences: Preferences,
     pending_close: Option<PendingClose>,
     pending_export: Option<(ExportFormat, &'static str)>,
     close_viewport_requested: bool,
@@ -427,6 +428,7 @@ impl RustPassApp {
             show_shortcuts: false,
             show_about: false,
             show_appearance: false,
+            preferences: Preferences::default(),
             pending_close: None,
             pending_export: None,
             close_viewport_requested: false,
@@ -486,7 +488,11 @@ impl RustPassApp {
                 "editor" => app.start_new_entry(Template::BuiltIn(&TEMPLATES[0]).duplicate("")),
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
-                "appearance" => app.trigger_action(PaletteAction::OpenAppearance),
+                "appearance" => {
+                    app.preferences.page = PreferencesPage::Appearance;
+                    app.trigger_action(PaletteAction::OpenAppearance);
+                }
+                "preferences" => app.trigger_action(PaletteAction::OpenAppearance),
                 "palette" => app.cmd_palette.show(),
                 _ => {}
             }
@@ -552,6 +558,7 @@ impl RustPassApp {
             show_shortcuts: false,
             show_about: false,
             show_appearance: false,
+            preferences: Preferences::default(),
             pending_close: None,
             pending_export: None,
             close_viewport_requested: false,
@@ -590,7 +597,11 @@ impl RustPassApp {
                 "editor" => app.start_new_entry(Template::BuiltIn(&TEMPLATES[0]).duplicate("")),
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
-                "appearance" => app.trigger_action(PaletteAction::OpenAppearance),
+                "appearance" => {
+                    app.preferences.page = PreferencesPage::Appearance;
+                    app.trigger_action(PaletteAction::OpenAppearance);
+                }
+                "preferences" => app.trigger_action(PaletteAction::OpenAppearance),
                 "palette" => app.cmd_palette.show(),
                 _ => {}
             }
@@ -1189,6 +1200,27 @@ impl RustPassApp {
 
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let ctrl = Modifiers::COMMAND;
+
+        if self.show_appearance {
+            if consume(ctx, ctrl, Key::L) {
+                self.show_appearance = false;
+                self.lock_active_vault();
+            }
+            return;
+        }
+        if !self.generator_modal.open
+            && !self.audit_modal.open
+            && !self.db_settings_modal.open
+            && !self.show_shortcuts
+            && !self.show_about
+            && !self.group_dialog_open()
+            && self.pending_close.is_none()
+            && self.pending_export.is_none()
+            && consume(ctx, ctrl, Key::Comma)
+        {
+            self.trigger_action(PaletteAction::OpenAppearance);
+            return;
+        }
 
         if consume(ctx, ctrl_shift, Key::P) {
             self.cmd_palette.show();
@@ -1906,14 +1938,30 @@ impl RustPassApp {
             self.settings.language,
         );
         let t = texts(self.settings.language);
-        if show_appearance_dialog(
+        let masked = self.settings.mask_passwords_by_default;
+        let unlocked = self.active_session().is_some_and(|s| s.db.is_some());
+        let (changed, open_vault_settings) = show_preferences(
             &ctx,
             &mut self.show_appearance,
+            &mut self.preferences,
+            unlocked,
             &mut self.settings,
             &self.palette,
             t,
-        ) {
+        );
+        if open_vault_settings {
+            self.trigger_action(PaletteAction::OpenDbSettings);
+            ctx.request_repaint();
+        }
+        if changed {
+            if !masked && self.settings.mask_passwords_by_default {
+                for session in &mut self.sessions {
+                    session.reveal_inspector_pw = false;
+                    session.toggled_attrs.clear();
+                }
+            }
             self.apply_and_save_appearance(&ctx);
+            ctx.request_repaint();
         }
 
         if self.close_viewport_requested {
@@ -2094,6 +2142,18 @@ mod tests {
             std::process::id(),
             Uuid::new_v4().simple()
         ))
+    }
+
+    #[test]
+    fn manual_language_toggle_overrides_system_language() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
+        assert!(app.settings.in_memory);
+        app.settings.language = Language::English;
+        app.settings.follow_system_language = true;
+        app.trigger_action(PaletteAction::ToggleLanguage);
+        assert_eq!(app.settings.language, Language::French);
+        assert!(!app.settings.follow_system_language);
     }
 
     #[test]
