@@ -15,6 +15,8 @@ pub enum PaletteAction {
     AddEntry,
     EditEntry,
     CloneEntry,
+    LinkEntry,
+    BackFromLink,
     DeleteEntry,
     CopyUsername,
     CopyPassword,
@@ -87,6 +89,18 @@ const ITEMS: &[PaletteItem] = &[
         label_en: "Entries: Clone Selected Entry",
         label_fr: "Entrées : Dupliquer l'entrée",
         shortcut: "Ctrl+K",
+    },
+    PaletteItem {
+        action: PaletteAction::LinkEntry,
+        label_en: "Entries: Link to Another Entry",
+        label_fr: "Entrées : Lier à une autre entrée",
+        shortcut: "",
+    },
+    PaletteItem {
+        action: PaletteAction::BackFromLink,
+        label_en: "Entries: Back from a Linked Entry",
+        label_fr: "Entrées : Revenir de l'entrée liée",
+        shortcut: "Alt+Left",
     },
     PaletteItem {
         action: PaletteAction::DeleteEntry,

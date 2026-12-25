@@ -271,6 +271,7 @@ impl RustPassApp {
                 (t.add_entry, PaletteAction::AddEntry),
                 (t.edit_entry, PaletteAction::EditEntry),
                 (t.clone_entry, PaletteAction::CloneEntry),
+                (t.lnk_menu, PaletteAction::LinkEntry),
                 (t.delete_entry, PaletteAction::DeleteEntry),
                 (t.copy_username, PaletteAction::CopyUsername),
                 (t.copy_password, PaletteAction::CopyPassword),

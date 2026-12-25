@@ -402,6 +402,7 @@ mod tests {
         entry.password = "admin1234!".into();
         entry.set_custom_attribute("SSH host", "10.0.0.1", false);
         crate::template::TEMPLATES[1].layout().store(&mut entry);
+        crate::links::store(&mut entry, &[db.root.uuid]);
         entry.custom_data.insert("Other".into(), "kept".into());
         db.add_entry_at_path("Network/Router", entry).expect("add");
 

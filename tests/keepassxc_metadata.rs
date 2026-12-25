@@ -117,7 +117,7 @@ fn additional_urls_are_shared_with_keepassxc() {
 }
 
 #[test]
-fn sections_survive_an_edit_by_keepassxc() {
+fn sections_and_links_survive_an_edit_by_keepassxc() {
     let template = &rustpass::template::TEMPLATES[1];
     let mut db = Database::new("Sections");
     let mut server = Entry::new("Server");
@@ -131,6 +131,8 @@ fn sections_survive_an_edit_by_keepassxc() {
         protected: false,
     });
     template.layout().store(&mut server);
+    let links = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+    rustpass::links::store(&mut server, &links);
     server.push_history_snapshot(10);
     server.password = "second".into();
     db.root.entries.push(server.clone());
@@ -152,6 +154,7 @@ fn sections_survive_an_edit_by_keepassxc() {
     assert_eq!(after.username, "root");
     assert_eq!(after.uuid, server.uuid);
     assert_eq!(Layout::of(after), Ok(template.layout()));
+    assert_eq!(rustpass::links::of(after), Ok(links.to_vec()));
     // KeePassXC marks every attachment it writes as protected; name and content must not change.
     assert_eq!(after.attachments.len(), 1);
     assert_eq!(after.attachments[0].name, "rack.txt");
