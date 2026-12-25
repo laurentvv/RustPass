@@ -42,7 +42,7 @@
 - 📂 **Standard KDBX Vault Compatibility:** Natively opens, edits, and creates standard `.kdbx` (v4.1, v4.0, and v3.1) database files. Seamlessly read and write your existing vaults with Argon2id, ChaCha20, and AES-KDF.
 - 💾 **Crash-Proof Atomic Saves:** Vault modifications are always written to an isolated `.kdbx.tmp` file and atomically renamed over the destination path to prevent file corruption in case of power interruption or disk failure.
 - 🌍 **Bilingual by Design:** English by default, with instant runtime switching between English and French (FR/EN).
-- 🚀 **Lean Single-File Binaries:** Zero external runtime dependencies. Self-contained release binaries (1.5 MB – 11 MB) compiled with Thin-LTO and stripped debug symbols.
+- 🚀 **Lean Single-File Binaries:** Zero external runtime dependencies. Self-contained release binaries (1.6 MB – 13 MB) compiled with Thin-LTO and stripped debug symbols.
 
 ---
 
@@ -100,7 +100,7 @@
 | :--- | :--- | :--- |
 | **`rustpass.exe`** | Desktop GUI | GPU-accelerated desktop password manager with multi-vault tabs, command palette (`Ctrl+Shift+P`), and live TOTP clock. |
 | **`rustpass-cli.exe`** | Automation CLI | Full-featured 31-subcommand CLI for scripting, headless servers, and terminal workflows. |
-| **`rp.exe`** | Short name | Same program as `rustpass-cli.exe` under a shorter name: same arguments, output and exit codes. |
+| **`rp.exe`** | Short name | Same program as `rustpass-cli.exe` under a shorter name: same arguments, output and exit codes. In PowerShell, type `rp.exe`. |
 | **`rustpass-proxy.exe`** | Browser Proxy | High-throughput `u32 LE` JSON stdio Native Messaging host for browser auto-fill integration. |
 
 ---
@@ -226,7 +226,7 @@ On Linux the names have no `.exe`.
 
 ## CLI Cheatsheet (`rustpass-cli`)
 
-`rustpass-cli` provides 35 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check`, `status`, `read`, `unlock`, `lock`, `run`, `inject` and `docs`) for automated vault operations. `rp` is the same program under a shorter name.
+`rustpass-cli` provides 35 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check`, `status`, `read`, `unlock`, `lock`, `run`, `inject` and `docs`) for automated vault operations. `rp` is the same program under a shorter name. In PowerShell, type `rp.exe`: `rp` alone is its built-in alias of `Remove-ItemProperty`.
 
 ```powershell
 # 1. Create a new KDBX v4.1 vault with Argon2id and a generated XML v2.0 keyfile

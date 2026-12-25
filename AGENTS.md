@@ -113,6 +113,7 @@ Linux is checked from Windows through WSL (Ubuntu): copy the tree inside WSL, th
 - **[2026-12-24] Questions before a loss** — Use `widgets::confirm_dialog`: the safe answer holds the keyboard and the focus is released on close, otherwise the next shortcut is swallowed (`egui_wants_keyboard_input` stays true for one frame).
 - **[2026-12-24] The GUI ignores `--config`** — The option is parsed but never read: a real `rustpass` window always loads and saves the user's `settings.json`. Render offscreen instead.
 - **[2026-12-24] `Ctrl+C` / `Ctrl+V` in egui** — They arrive as `Event::Copy` / `Event::Paste`, never as key presses: `consume_shortcut` cannot see them.
+- **[2026-12-25] `rp` in PowerShell** — There, `rp` alone is the built-in alias of `Remove-ItemProperty`. Write `rp.exe` or `rustpass-cli` in anything meant for PowerShell, tests included.
 
 ### References
 - REAP Inventory & Coverage Matrix: `docs/inventory.md`
