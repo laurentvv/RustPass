@@ -424,7 +424,9 @@ impl RustPassApp {
                 let db = sess.db.as_mut().expect("checked by the guard");
                 match import_csv_into(db, &raw) {
                     Ok(n) => {
-                        sess.dirty |= n > 0;
+                        if n > 0 {
+                            sess.mark_dirty();
+                        }
                         fill(t.st_imported, &[&n, &"CSV"])
                     }
                     Err(e) => fill(t.st_import_failed, &[&"CSV", &e]),
@@ -449,7 +451,9 @@ impl RustPassApp {
             (Ok(src), Some(sess)) if sess.db.is_some() => {
                 let db = sess.db.as_mut().expect("checked by the guard");
                 let report = db.merge_from(&src, false);
-                sess.dirty |= !report.is_empty();
+                if !report.is_empty() {
+                    sess.mark_dirty();
+                }
                 fill(t.st_imported, &[&report.entries_added.len(), &"XML"])
             }
             (Ok(_), _) => t.st_no_vault.to_string(),

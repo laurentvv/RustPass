@@ -1,9 +1,9 @@
 //! KeePassXC-compatible structured search query parser and entry filter engine.
 
 use crate::generator::{StrengthLevel, estimate_password};
-use crate::model::{Database, Entry};
+use crate::model::{Database, Entry, Group};
 use regex::RegexBuilder;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, hash_map::Entry as MapEntry};
 use uuid::Uuid;
 
 /// Target field selector for a search predicate.
@@ -67,30 +67,62 @@ pub struct SearchQuery {
     pub or_clauses: Vec<Vec<SearchTerm>>,
 }
 
-/// Precomputed vault-wide context (such as reused password counts) used by `is:reused`.
+/// Precomputed vault-wide context (such as reused password sets) used by `is:reused`.
+#[derive(Debug, Clone, Default)]
 pub struct SearchContext {
-    reused_uuids: Vec<Uuid>,
+    reused_uuids: HashSet<Uuid>,
 }
 
 impl SearchContext {
     /// Precomputes reused-password metadata across non-trash entries of `db`.
     #[must_use]
     pub fn from_database(db: &Database) -> Self {
-        let mut by_pw: HashMap<&str, Vec<Uuid>> = HashMap::new();
-        let all = db.all_entries(false);
-        for (_, entry) in &all {
-            let pw = entry.password.as_str();
-            if !pw.is_empty() {
-                by_pw.entry(pw).or_default().push(entry.uuid);
+        fn visit<'a>(
+            group: &'a Group,
+            recycle_bin: Uuid,
+            seen: &mut HashMap<&'a str, Option<Uuid>>,
+            reused: &mut HashSet<Uuid>,
+        ) {
+            if !recycle_bin.is_nil() && group.uuid == recycle_bin {
+                return;
+            }
+            for entry in &group.entries {
+                let pw = entry.password.as_str();
+                if pw.is_empty() {
+                    continue;
+                }
+                match seen.entry(pw) {
+                    MapEntry::Vacant(slot) => {
+                        slot.insert(Some(entry.uuid));
+                    }
+                    MapEntry::Occupied(mut slot) => {
+                        if let Some(first) = slot.get_mut().take() {
+                            reused.insert(first);
+                        }
+                        reused.insert(entry.uuid);
+                    }
+                }
+            }
+            for child in &group.children {
+                visit(child, recycle_bin, seen, reused);
             }
         }
-        let mut reused_uuids = Vec::new();
-        for uuids in by_pw.values() {
-            if uuids.len() > 1 {
-                reused_uuids.extend(uuids.iter().copied());
-            }
-        }
+
+        let mut seen = HashMap::new();
+        let mut reused_uuids = HashSet::new();
+        visit(
+            &db.root,
+            db.meta.recycle_bin_uuid,
+            &mut seen,
+            &mut reused_uuids,
+        );
         Self { reused_uuids }
+    }
+
+    /// Returns whether `entry_uuid` shares its password with another non-trash entry.
+    #[must_use]
+    pub fn is_reused(&self, entry_uuid: Uuid) -> bool {
+        self.reused_uuids.contains(&entry_uuid)
     }
 }
 
@@ -482,5 +514,33 @@ mod recycle_bin_and_optout_tests {
             g.enable_searching = Some(false);
         }
         assert_eq!(search_database(&db, "t:One", false).len(), 0);
+    }
+
+    #[test]
+    fn search_context_detects_reused_passwords_and_skips_recycle_bin() {
+        let mut db = Database::new("V");
+        let mut a = Entry::new("A");
+        a.password = "SharedSecret#1".into();
+        let mut b = Entry::new("B");
+        b.password = "SharedSecret#1".into();
+        let mut c = Entry::new("C");
+        c.password = "UniqueOnly#2".into();
+        let mut d = Entry::new("D");
+        d.password = "UniqueOnly#2".into();
+
+        let id_a = db.add_entry_at_path("Work/A", a).expect("add A");
+        let id_b = db.add_entry_at_path("Personal/B", b).expect("add B");
+        let id_c = db.add_entry_at_path("Work/C", c).expect("add C");
+        let id_d = db.add_entry_at_path("Work/D", d).expect("add D");
+        db.delete_entry_by_uuid(id_d, false).expect("trash D");
+
+        let ctx = SearchContext::from_database(&db);
+        assert!(ctx.is_reused(id_a));
+        assert!(ctx.is_reused(id_b));
+        assert!(
+            !ctx.is_reused(id_c),
+            "trashed duplicate must not mark active entry reused"
+        );
+        assert!(!ctx.is_reused(id_d));
     }
 }

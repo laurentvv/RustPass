@@ -124,6 +124,9 @@ pub struct AppSettings {
     /// Keeps preferences in memory only, so tests never touch the user's `settings.json`.
     #[serde(skip)]
     pub in_memory: bool,
+    /// Optional explicit config path (`--config`), kept out of the serialized JSON.
+    #[serde(skip)]
+    pub path_override: Option<PathBuf>,
 }
 
 impl Default for AppSettings {
@@ -147,6 +150,7 @@ impl Default for AppSettings {
             },
             templates: TemplateSettings::default(),
             in_memory: false,
+            path_override: None,
         }
     }
 }
@@ -158,47 +162,106 @@ impl AppSettings {
         dirs::config_dir().map(|d| d.join("RustPass").join("settings.json"))
     }
 
-    /// Loads `AppSettings` from disk. A corrupt file resets to defaults **with a
-    /// stderr warning** (never silent), a missing file is the normal first run.
+    /// Destination path used when persisting these settings (`path_override` or default config).
+    #[must_use]
+    pub fn effective_path(&self) -> Option<PathBuf> {
+        self.path_override.clone().or_else(Self::config_path)
+    }
+
+    /// Loads `AppSettings` from the default platform config path.
     #[must_use]
     pub fn load() -> Self {
-        let Some(path) = Self::config_path() else {
+        Self::load_for(None)
+    }
+
+    /// Loads `AppSettings` from `override_path` if provided, otherwise from [`Self::config_path`].
+    ///
+    /// A corrupt file resets to defaults **with a stderr warning** (never silent); a missing file
+    /// is treated as a normal first run while preserving `override_path` for subsequent saves.
+    #[must_use]
+    pub fn load_for(override_path: Option<PathBuf>) -> Self {
+        let Some(path) = override_path.clone().or_else(Self::config_path) else {
             return Self::default();
         };
         let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Self::default();
+            return Self {
+                path_override: override_path,
+                ..Self::default()
+            };
         };
-        match serde_json::from_str(&raw) {
-            Ok(settings) => settings,
+        match serde_json::from_str::<Self>(&raw) {
+            Ok(mut settings) => {
+                settings.path_override = override_path;
+                settings
+            }
             Err(e) => {
                 eprintln!(
                     "warning: {} is corrupt ({e}); resetting preferences to defaults",
                     path.display()
                 );
-                Self::default()
+                Self {
+                    path_override: override_path,
+                    ..Self::default()
+                }
             }
         }
     }
 
-    /// Saves `AppSettings` atomically (sibling `.tmp` + rename) so a crash mid-write
+    /// Saves `AppSettings` atomically (sibling `.tmp` + `sync_all` + rename) so a crash mid-write
     /// can never destroy the previous preferences.
     ///
     /// Does nothing when [`Self::in_memory`] is set.
     pub fn save(&self) {
+        use std::io::Write as _;
+
         if self.in_memory {
             return;
         }
-        let Some(path) = Self::config_path() else {
+        let Some(path) = self.effective_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            eprintln!(
+                "warning: could not create config directory {}: {e}",
+                parent.display()
+            );
+            return;
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+        let json = match serde_json::to_string_pretty(self) {
+            Ok(j) => j,
+            Err(e) => {
+                eprintln!("warning: could not serialize settings: {e}");
+                return;
             }
+        };
+        let tmp_name = format!(
+            "{}.tmp",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("settings.json")
+        );
+        let tmp = path.with_file_name(tmp_name);
+        let write_result = std::fs::File::create(&tmp).and_then(|mut file| {
+            file.write_all(json.as_bytes())?;
+            file.sync_all()
+        });
+        if let Err(e) = write_result {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!(
+                "warning: could not write settings temp file {}: {e}",
+                tmp.display()
+            );
+            return;
+        }
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!(
+                "warning: could not save settings to {}: {e}",
+                path.display()
+            );
         }
     }
 
@@ -242,5 +305,33 @@ mod tests {
         // The flag itself is never stored, so saved preferences stay saveable once loaded.
         let json = serde_json::to_string(&settings).expect("serialize");
         assert!(!json.contains("in_memory"));
+        assert!(!json.contains("path_override"));
+    }
+
+    #[test]
+    fn custom_config_path_loads_and_saves_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustpass_settings_test_{}_{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let custom_path = dir.join("custom.cfg");
+
+        // Missing file starts with defaults while keeping the override path for save().
+        let mut settings = AppSettings::load_for(Some(custom_path.clone()));
+        assert_eq!(settings.effective_path(), Some(custom_path.clone()));
+        settings.language = Language::French;
+        settings.clipboard_clear_seconds = 25;
+        settings.save();
+
+        assert!(custom_path.is_file());
+        assert!(!custom_path.with_file_name("custom.cfg.tmp").exists());
+
+        let reloaded = AppSettings::load_for(Some(custom_path.clone()));
+        assert_eq!(reloaded.language, Language::French);
+        assert_eq!(reloaded.clipboard_clear_seconds, 25);
+        assert_eq!(reloaded.effective_path(), Some(custom_path));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
