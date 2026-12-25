@@ -8,13 +8,15 @@ use crate::generator::{
 };
 use crate::health::{AuditReport, FindingKind};
 use crate::i18n::{Language, Texts, fill, texts};
+use crate::layout::{Field, Layout, LineKind};
 use crate::model::{
     Argon2Variant, Attachment, CipherAlgorithm, CustomAttribute, Database, Entry, KdbxVersion,
     KdfConfig, ProtectedString,
 };
-use crate::template::{EntryTemplate, FieldKind, TemplateField};
+use crate::template::{EntryTemplate, standard_field_label};
 use crate::totp::TotpConfig;
 use crate::totp::qr::QrMatrix;
+use crate::ui::layout_editor::{Change, FieldEffect, LayoutEditor, Target, is_reserved};
 use crate::ui::markdown::render_markdown_preview;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
 use crate::ui::vectors::Icon;
@@ -68,10 +70,16 @@ pub struct EntryEditorModal {
     pub new_attr_protected: bool,
     pub qr_cache: Option<(String, TextureHandle)>,
     pub error_msg: Option<String>,
-    /// Fields of the template a new entry was started from.
-    template: Option<ActiveTemplate>,
-    /// Protected template fields currently shown in clear.
-    revealed: BTreeSet<&'static str>,
+    /// Sections of the entry, or of the template a new entry was started from.
+    layout: Layout,
+    sections: SectionSupport,
+    layout_editor: LayoutEditor,
+    /// Custom fields the entry had when it was opened: they stay even when emptied.
+    original_keys: BTreeSet<String>,
+    /// Custom fields typed on several lines without a section telling so.
+    multiline: BTreeSet<String>,
+    /// Protected custom fields currently shown in clear.
+    revealed: BTreeSet<String>,
     /// Whether the title takes the keyboard on the next frame.
     focus_title: bool,
     opened: Option<DraftSnapshot>,
@@ -79,28 +87,22 @@ pub struct EntryEditorModal {
     confirm_discard: bool,
 }
 
-/// Fields of the chosen template in the language used when the entry was started.
-struct ActiveTemplate {
-    username: Option<&'static str>,
-    password: Option<&'static str>,
-    url: Option<&'static str>,
-    /// Title of the section made of the standard credential fields, if the template has one.
-    credentials: Option<&'static str>,
-    /// Custom attributes by section title.
-    sections: Vec<(&'static str, Vec<TemplateField>)>,
-    lang: Language,
+/// What the editor may do with the sections of the entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SectionSupport {
+    #[default]
+    Editable,
+    /// The vault format has no place for them.
+    Kdbx3,
+    /// Damaged or from a newer version: shown as plain fields and left alone.
+    Unreadable,
 }
 
-/// Heading above the fields of one template section.
-fn section_title(ui: &mut egui::Ui, title: &str, palette: &VaultPalette) {
-    ui.add_space(6.0);
-    ui.label(semibold_text(title, 14.5).color(palette.text_primary));
-}
-
-impl ActiveTemplate {
-    fn contains_key(&self, key: &str) -> bool {
-        let mut fields = self.sections.iter().flat_map(|(_, fields)| fields);
-        fields.any(|f| f.key() == key)
+fn empty_attribute(field: &Field) -> CustomAttribute {
+    CustomAttribute {
+        key: field.key.clone(),
+        value: ProtectedString::new(""),
+        protected: field.kind.is_secret(),
     }
 }
 
@@ -122,7 +124,11 @@ impl Default for EntryEditorModal {
             new_attr_protected: true,
             qr_cache: None,
             error_msg: None,
-            template: None,
+            layout: Layout::default(),
+            sections: SectionSupport::default(),
+            layout_editor: LayoutEditor::default(),
+            original_keys: BTreeSet::new(),
+            multiline: BTreeSet::new(),
             revealed: BTreeSet::new(),
             focus_title: false,
             opened: None,
@@ -135,6 +141,7 @@ impl Default for EntryEditorModal {
 #[derive(PartialEq)]
 struct DraftSnapshot {
     entry: Entry,
+    layout: Layout,
     password: Zeroizing<String>,
     otp: Zeroizing<String>,
     tags: String,
@@ -161,6 +168,7 @@ impl EntryEditorModal {
         group_uuid: Uuid,
         default_username: &str,
         gen_opts: &PasswordGeneratorOptions,
+        version: KdbxVersion,
     ) {
         let mut entry = Entry::new("");
         entry.username = default_username.to_string();
@@ -178,8 +186,7 @@ impl EntryEditorModal {
         self.active_tab = EditorTab::General;
         self.qr_cache = None;
         self.error_msg = None;
-        self.template = None;
-        self.revealed.clear();
+        self.load_layout(version);
         self.notes_mode = NotesEditorMode::Source;
         self.focus_title = self.is_new;
         self.opened = Some(self.snapshot());
@@ -190,6 +197,7 @@ impl EntryEditorModal {
         drop_empty_websites(&mut entry);
         DraftSnapshot {
             entry,
+            layout: self.layout.clone(),
             password: Zeroizing::new(self.password_plain.clone()),
             otp: Zeroizing::new(self.otp_raw.clone()),
             tags: self.tags_csv.clone(),
@@ -258,46 +266,48 @@ impl EntryEditorModal {
         }
     }
 
+    /// Reads the sections of the draft and forgets the previous entry.
+    fn load_layout(&mut self, version: KdbxVersion) {
+        self.layout_editor = LayoutEditor::default();
+        self.revealed.clear();
+        let attributes = &self.draft.custom_attributes;
+        self.original_keys = attributes.iter().map(|a| a.key.clone()).collect();
+        let several_lines = attributes
+            .iter()
+            .filter(|a| a.value.as_str().contains('\n'));
+        self.multiline = several_lines.map(|a| a.key.clone()).collect();
+        (self.layout, self.sections) = match (version, Layout::of(&self.draft)) {
+            (KdbxVersion::V3_1, _) => (Layout::default(), SectionSupport::Kdbx3),
+            (_, Ok(layout)) => (layout, SectionSupport::Editable),
+            (_, Err(_)) => (Layout::default(), SectionSupport::Unreadable),
+        };
+        self.add_missing_fields();
+    }
+
     /// Prepares the new entry opened by [`Self::open_new`] with the fields of `template`.
-    pub fn apply_template(&mut self, template: &EntryTemplate, lang: Language) {
+    pub fn apply_template(&mut self, template: &EntryTemplate) {
         self.draft.icon_id = template.icon_id;
         if !template.suggest_credentials {
             self.draft.username.clear();
             zeroize::Zeroize::zeroize(&mut self.password_plain);
         }
-        let name = |kind| template.standard_label(kind).map(|l| l.get(lang));
-        let mut active = ActiveTemplate {
-            username: name(FieldKind::Username),
-            password: name(FieldKind::Password),
-            url: name(FieldKind::Url),
-            credentials: template.credentials_title().map(|l| l.get(lang)),
-            sections: Vec::new(),
-            lang,
-        };
-        for section in template.sections {
-            let fields: Vec<_> = section
-                .fields
-                .iter()
-                .filter(|f| f.kind.is_custom())
-                .copied()
-                .collect();
-            for field in &fields {
-                self.draft.custom_attributes.push(CustomAttribute {
-                    key: field.key().to_string(),
-                    value: ProtectedString::new(""),
-                    protected: field.kind.is_secret(),
-                });
-            }
-            if !fields.is_empty() {
-                active.sections.push((section.title.get(lang), fields));
+        self.layout = template.layout();
+        self.add_missing_fields();
+    }
+
+    /// Gives every field of the layout a value to edit.
+    fn add_missing_fields(&mut self) {
+        let attributes = &mut self.draft.custom_attributes;
+        for field in self.layout.fields() {
+            if !attributes.iter().any(|a| a.key == field.key) {
+                attributes.push(empty_attribute(field));
             }
         }
-        self.template = Some(active);
         self.opened = Some(self.snapshot());
     }
 
     /// Opens the modal to edit an existing `entry`.
-    pub fn open_edit(&mut self, entry: &Entry) {
+    pub fn open_edit(&mut self, entry: &Entry, version: KdbxVersion) {
         self.open = true;
         self.is_new = false;
         self.target_group_uuid = Uuid::nil();
@@ -312,8 +322,7 @@ impl EntryEditorModal {
         self.active_tab = EditorTab::General;
         self.qr_cache = None;
         self.error_msg = None;
-        self.template = None;
-        self.revealed.clear();
+        self.load_layout(version);
         self.notes_mode = NotesEditorMode::Source;
         self.focus_title = self.is_new;
         self.opened = Some(self.snapshot());
@@ -431,8 +440,7 @@ impl EntryEditorModal {
         self.opened = None;
         self.confirm_discard = false;
         self.draft = Entry::new("");
-        self.template = None;
-        self.revealed.clear();
+        self.load_layout(KdbxVersion::default());
         self.open = false;
     }
 
@@ -441,6 +449,13 @@ impl EntryEditorModal {
         if self.draft.title.trim().is_empty() {
             self.error_msg = Some(t.ed_title_required.to_string());
             return None;
+        }
+        // A name still being typed counts too.
+        if self.layout_editor.is_renaming() {
+            self.change_layout(Change::FinishRename, t);
+            if self.error_msg.is_some() {
+                return None;
+            }
         }
         let mut entry = self.draft.clone();
         entry.title = entry.title.trim().to_string();
@@ -453,10 +468,21 @@ impl EntryEditorModal {
             .map(str::to_string)
             .collect();
         drop_empty_websites(&mut entry);
-        if let Some(ref template) = self.template {
-            entry
-                .custom_attributes
-                .retain(|a| !a.value.is_empty() || !template.contains_key(&a.key));
+        // Fields left empty keep their place in the layout, but are not stored.
+        entry.custom_attributes.retain(|a| {
+            !a.value.is_empty()
+                || self.layout.find(&a.key).is_none()
+                || self.original_keys.contains(&a.key)
+        });
+        if self.sections == SectionSupport::Editable {
+            let mut layout = self.layout.clone();
+            // The title of a plain login says nothing: such an entry stays without layout.
+            if layout.sections.is_empty() && layout.credentials.as_deref() == Some("Credentials") {
+                layout.credentials = None;
+            }
+            if Layout::of(&entry).as_ref() != Ok(&layout) {
+                layout.store(&mut entry);
+            }
         }
         let seed = self.otp_raw.trim();
         entry.otp = if seed.is_empty() {
@@ -492,10 +518,13 @@ impl EntryEditorModal {
         t: &'static Texts,
         gen_opts: &PasswordGeneratorOptions,
     ) {
-        let names = self.template.as_ref();
-        let username_label = names.and_then(|n| n.username).unwrap_or(t.lbl_username);
-        let password_label = names.and_then(|n| n.password).unwrap_or(t.lbl_password);
-        let url_label = names.and_then(|n| n.url).unwrap_or(t.ins_url);
+        let label = |name: &Option<String>, usual| match name {
+            Some(name) => standard_field_label(name, t.lang).to_string(),
+            None => usual,
+        };
+        let username_label = label(&self.layout.username, t.lbl_username.to_string());
+        let password_label = label(&self.layout.password, t.lbl_password.to_string());
+        let url_label = label(&self.layout.url, t.ins_url.to_string());
 
         form_row(ui, t.lbl_title_req, palette, |ui| {
             let (field, _) = input_field(ui, &mut self.draft.title, false, "", None, palette);
@@ -504,13 +533,18 @@ impl EntryEditorModal {
                 self.focus_title = false;
             }
         });
-        if let Some(title) = names.and_then(|n| n.credentials) {
-            section_title(ui, title, palette);
+        if self.layout.credentials.is_some() {
+            let editable = self.sections == SectionSupport::Editable;
+            let (editor, target) = (&mut self.layout_editor, Target::Credentials);
+            let change = editor.heading(ui, &self.layout, &target, editable, palette, t);
+            if let Some(change) = change {
+                self.change_layout(change, t);
+            }
         }
-        form_row(ui, username_label, palette, |ui| {
+        form_row(ui, &username_label, palette, |ui| {
             input_field(ui, &mut self.draft.username, false, "", None, palette);
         });
-        form_row(ui, password_label, palette, |ui| {
+        form_row(ui, &password_label, palette, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if icon_button(ui, Icon::Dice, palette, t.btn_generate).clicked()
                     && let Ok(pw) = gen_opts.generate()
@@ -547,13 +581,13 @@ impl EntryEditorModal {
                 );
             });
         }
-        form_row(ui, url_label, palette, |ui| {
+        form_row(ui, &url_label, palette, |ui| {
             let hint = "https://example.com";
             input_field(ui, &mut self.draft.url, false, hint, None, palette);
         });
         self.ui_additional_urls(ui, palette, t);
 
-        self.ui_template_fields(ui, palette, t);
+        self.ui_sections(ui, palette, t);
 
         form_row(ui, t.lbl_tags, palette, |ui| {
             let hint = "infra, prod, ssh";
@@ -628,61 +662,190 @@ impl EntryEditorModal {
         });
     }
 
-    /// Extra fields of the chosen template, grouped by section.
-    fn ui_template_fields(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
-        let Some(ref template) = self.template else {
-            return;
+    /// Custom fields, grouped by section.
+    fn ui_sections(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
+        let editable = self.sections == SectionSupport::Editable;
+        let layout = self.layout.clone();
+        let mut change = None;
+        for (index, section) in layout.sections.iter().enumerate() {
+            let target = Target::Section(index);
+            let heading = &mut self.layout_editor;
+            change = change.or(heading.heading(ui, &layout, &target, editable, palette, t));
+            for field in &section.fields {
+                change = change.or(self.ui_field(ui, &field.key, field.kind, palette, t));
+            }
+            if editable {
+                form_row(ui, "", palette, |ui| {
+                    change = change
+                        .take()
+                        .or(self.layout_editor.add_field(ui, index, palette, t));
+                });
+            }
+        }
+
+        let outside: Vec<String> = layout.outside(&self.draft).map(|a| a.key.clone()).collect();
+        if !outside.is_empty() {
+            ui.add_space(6.0);
+            let title = semibold_text(t.ins_attrs, 14.5);
+            ui.label(title.color(palette.text_primary));
+        }
+        for key in &outside {
+            let kind = if self.multiline.contains(key) {
+                LineKind::Multiline
+            } else {
+                LineKind::Text
+            };
+            change = change.or(self.ui_field(ui, key, kind, palette, t));
+        }
+
+        ui.add_space(4.0);
+        let note = match self.sections {
+            SectionSupport::Editable => {
+                if accent_button(ui, Some(Icon::Plus), t.lay_add_section, palette).clicked() {
+                    change = Some(Change::AddSection);
+                }
+                None
+            }
+            // Nothing to explain as long as there is nothing to lose.
+            SectionSupport::Kdbx3 => (!layout.sections.is_empty()).then_some(t.lay_kdbx3),
+            SectionSupport::Unreadable => Some(t.lay_unreadable),
         };
-        for (title, fields) in &template.sections {
-            section_title(ui, title, palette);
-            for field in fields {
-                let (key, kind) = (field.key(), field.kind);
-                let Some(attr) = self
-                    .draft
-                    .custom_attributes
-                    .iter_mut()
-                    .find(|a| a.key == key)
-                else {
-                    continue;
-                };
-                let mut value = Zeroizing::new(attr.value.as_str().to_string());
-                let revealed = self.revealed.contains(key);
-                let masked = kind.is_secret() && !revealed;
-                let mut toggled = false;
-                let changed = form_row(ui, field.label.get(template.lang), palette, |ui| {
-                    if matches!(kind, FieldKind::Multiline | FieldKind::SecretMultiline) {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if kind.is_secret() {
+        if let Some(note) = note {
+            let text = RichText::new(note).size(12.5).color(palette.text_muted);
+            ui.add(egui::Label::new(text).wrap());
+        }
+        ui.add_space(6.0);
+
+        if let Some(change) = change {
+            self.change_layout(change, t);
+        }
+    }
+
+    /// Name, value and menu of one custom field.
+    fn ui_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &str,
+        kind: LineKind,
+        palette: &VaultPalette,
+        t: &'static Texts,
+    ) -> Option<Change> {
+        let attributes = &mut self.draft.custom_attributes;
+        let attr = attributes.iter_mut().find(|a| a.key == key)?;
+        let mut value = Zeroizing::new(attr.value.as_str().to_string());
+        let secret = attr.protected;
+        let revealed = self.revealed.contains(key);
+        let masked = secret && !revealed;
+        let several_lines = kind.is_multiline() || self.multiline.contains(key);
+        let editable = self.sections == SectionSupport::Editable;
+        let (layout, editor) = (&self.layout, &mut self.layout_editor);
+        let (mut change, mut toggled) = (None, false);
+        let changed = ui
+            .push_id(("field", key), |ui| {
+                ui.horizontal(|ui| {
+                    change = editor.field_name(ui, key, palette, t);
+                    let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.with_layout(right_to_left, |ui| {
+                        let menu = editor.field_menu(ui, layout, key, editable, palette, t);
+                        change = change.take().or(menu);
+                        if several_lines {
+                            if secret {
                                 let (icon, tip) = reveal_icon(revealed, t);
                                 toggled = icon_button(ui, icon, palette, tip).clicked();
                             }
-                            ui.add(
+                            return ui.add(
                                 egui::TextEdit::multiline(&mut *value)
                                     .password(masked)
                                     .font(egui::TextStyle::Monospace)
                                     .desired_rows(3)
                                     .desired_width(f32::INFINITY),
-                            )
-                        })
-                        .inner
-                    } else {
-                        let trailing = kind.is_secret().then(|| reveal_icon(revealed, t));
+                            );
+                        }
+                        let trailing = secret.then(|| reveal_icon(revealed, t));
+                        let hint = match kind {
+                            LineKind::Website => "https://example.com",
+                            _ => "",
+                        };
                         let (field, clicked) =
-                            input_field(ui, &mut value, masked, "", trailing, palette);
+                            input_field(ui, &mut value, masked, hint, trailing, palette);
                         toggled = clicked;
                         field
-                    }
+                    })
+                    .inner
                 })
-                .changed();
-                if changed {
-                    attr.value = ProtectedString::new(value.as_str());
+                .inner
+            })
+            .inner
+            .changed();
+        if changed {
+            attr.value = ProtectedString::new(value.as_str());
+        }
+        if toggled && !self.revealed.remove(key) {
+            self.revealed.insert(key.to_string());
+        }
+        change
+    }
+
+    /// Applies a change of the sections and carries it over to the values.
+    fn change_layout(&mut self, change: Change, t: &'static Texts) {
+        self.error_msg = None;
+        let attributes = &mut self.draft.custom_attributes;
+        let moved = match &change {
+            Change::MoveFieldTo(key, Some(_)) => Some(key.clone()),
+            _ => None,
+        };
+        let removed = matches!(change, Change::RemoveSection(_) | Change::MoveFieldTo(..));
+        let taken = |name: &str| {
+            let mut names = attributes.iter().map(|a| a.key.to_lowercase());
+            names.any(|n| n == name.to_lowercase())
+        };
+        let before = self.layout.clone();
+        let effect = self.layout_editor.apply(&mut self.layout, change, taken, t);
+        match effect {
+            Ok(FieldEffect::None) => {}
+            Ok(FieldEffect::Added(field)) => attributes.push(empty_attribute(&field)),
+            Ok(FieldEffect::Renamed { old, new }) => {
+                if let Some(attr) = attributes.iter_mut().find(|a| a.key == old) {
+                    attr.key.clone_from(&new);
                 }
-                if toggled && !self.revealed.remove(key) {
-                    self.revealed.insert(key);
+                for names in [&mut self.revealed, &mut self.multiline] {
+                    if names.remove(&old) {
+                        names.insert(new.clone());
+                    }
                 }
             }
+            Ok(FieldEffect::Deleted(key)) => {
+                attributes.retain(|a| a.key != key);
+                self.revealed.remove(&key);
+            }
+            Err(message) => self.error_msg = Some(message),
         }
-        ui.add_space(6.0);
+        // A field that joins a section keeps the way its value is typed.
+        if let Some((s, f)) = moved.and_then(|key| self.layout.find(&key))
+            && let field = &mut self.layout.sections[s].fields[f]
+            && before.find(&field.key).is_none()
+            && let Some(attr) = attributes.iter().find(|a| a.key == field.key)
+        {
+            field.kind = match (attr.protected, self.multiline.contains(&field.key)) {
+                (false, false) => LineKind::Text,
+                (true, false) => LineKind::Secret,
+                (false, true) => LineKind::Multiline,
+                (true, true) => LineKind::SecretMultiline,
+            };
+        }
+        // Outside of any section, a field that was never filled in has nothing to show.
+        if removed {
+            for field in before
+                .fields()
+                .filter(|f| self.layout.find(&f.key).is_none())
+            {
+                if field.kind.is_multiline() {
+                    self.multiline.insert(field.key.clone());
+                }
+                let kept = self.original_keys.contains(&field.key);
+                attributes.retain(|a| a.key != field.key || kept || !a.value.is_empty());
+            }
+        }
     }
 
     fn ui_totp(
@@ -746,10 +909,15 @@ impl EntryEditorModal {
     }
 
     fn ui_attributes(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
-        let mut remove_idx = None;
+        let mut change = None;
+        let editable = self.sections == SectionSupport::Editable;
         for (i, attr) in self.draft.custom_attributes.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut attr.key).desired_width(150.0));
+            let (editor, layout) = (&mut self.layout_editor, &self.layout);
+            let row = |ui: &mut egui::Ui| {
+                // Renamed from the menu: a name typed letter by letter could cross another one.
+                change = change
+                    .take()
+                    .or(editor.field_name(ui, &attr.key, palette, t));
                 let mut val = Zeroizing::new(attr.value.as_str().to_string());
                 if ui
                     .add(
@@ -762,13 +930,13 @@ impl EntryEditorModal {
                     attr.value = ProtectedString::new(val.as_str());
                 }
                 ui.checkbox(&mut attr.protected, t.ed_protected);
-                if icon_button(ui, Icon::Trash, palette, t.btn_remove).clicked() {
-                    remove_idx = Some(i);
-                }
-            });
+                let menu = editor.field_menu(ui, layout, &attr.key, editable, palette, t);
+                change = change.take().or(menu);
+            };
+            ui.push_id(("attribute", i), |ui| ui.horizontal(row));
         }
-        if let Some(i) = remove_idx {
-            self.draft.custom_attributes.remove(i);
+        if let Some(change) = change {
+            self.change_layout(change, t);
         }
 
         ui.separator();
@@ -786,9 +954,16 @@ impl EntryEditorModal {
                     .desired_width(220.0),
             );
             ui.checkbox(&mut self.new_attr_protected, t.ed_protected);
-            if ui.button(t.btn_add).clicked() && !self.new_attr_key.trim().is_empty() {
+            let name = self.new_attr_key.trim().to_string();
+            if ui.button(t.btn_add).clicked() && !name.is_empty() {
+                let mut names = self.draft.custom_attributes.iter().map(|a| &a.key);
+                if is_reserved(&name) || names.any(|n| n.to_lowercase() == name.to_lowercase()) {
+                    self.error_msg = Some(fill(t.lay_name_taken, &[&name]));
+                    return;
+                }
+                self.error_msg = None;
                 self.draft.custom_attributes.push(CustomAttribute {
-                    key: self.new_attr_key.trim().to_string(),
+                    key: name,
                     value: ProtectedString::new(self.new_attr_val.clone()),
                     protected: self.new_attr_protected,
                 });
@@ -1287,6 +1462,8 @@ pub struct DbSettingsModal {
     pub default_username: String,
     pub recycle_bin_enabled: bool,
     pub is_kdbx4: bool,
+    /// Whether entries hold data that KDBX 3.1 cannot store.
+    has_sections: bool,
     pub cipher: CipherAlgorithm,
     pub argon2_mib: u64,
     pub argon2_iterations: u64,
@@ -1302,6 +1479,11 @@ impl DbSettingsModal {
         self.default_username.clone_from(&db.meta.default_username);
         self.recycle_bin_enabled = db.meta.recycle_bin_enabled;
         self.is_kdbx4 = matches!(db.version, KdbxVersion::V4_0 { .. });
+        let entries = db.all_entries(true);
+        self.has_sections = entries.iter().any(|(_, e)| {
+            let mut keys = e.custom_data.keys();
+            keys.any(|k| k.starts_with(crate::layout::CUSTOM_DATA_PREFIX))
+        });
         self.cipher = db.cipher;
         match db.kdf {
             KdfConfig::Argon2 {
@@ -1400,6 +1582,10 @@ impl DbSettingsModal {
 
                 ui.add_space(6.0);
                 ui.checkbox(&mut self.recycle_bin_enabled, t.dbs_recycle_bin);
+                if !self.is_kdbx4 && self.has_sections {
+                    let warning = RichText::new(t.dbs_kdbx3_sections).color(palette.warning);
+                    ui.add(egui::Label::new(warning).wrap());
+                }
                 if self.is_kdbx4
                     && ui.button(t.dbs_benchmark).clicked()
                     && let Ok(KdfConfig::Argon2 {
@@ -1598,5 +1784,83 @@ pub fn show_about_window(
     });
     if dismissed {
         *open = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::template::TEMPLATES;
+
+    fn server() -> Entry {
+        let mut entry = Entry::new("Rack 4");
+        entry.set_custom_attribute("SSH host", "10.0.0.9", false);
+        entry.set_custom_attribute("RAID password", "raid-secret", true);
+        TEMPLATES[1].layout().store(&mut entry);
+        entry
+    }
+
+    fn open(entry: &Entry, version: KdbxVersion) -> EntryEditorModal {
+        let mut editor = EntryEditorModal::default();
+        editor.open_edit(entry, version);
+        editor
+    }
+
+    fn save(editor: &mut EntryEditorModal) -> Entry {
+        let saved = editor.commit(texts(Language::English));
+        saved.expect("valid entry").entry
+    }
+
+    #[test]
+    fn saving_without_a_change_rewrites_nothing() {
+        for version in [KdbxVersion::default(), KdbxVersion::V3_1] {
+            let mut entry = server();
+            assert_eq!(save(&mut open(&entry, version)), entry);
+            for damaged in ["{", r#"{"version":9,"sections":[]}"#] {
+                let stored = entry.custom_data.get_mut("RustPass.Layout");
+                *stored.expect("layout") = damaged.to_string();
+                assert_eq!(save(&mut open(&entry, version)), entry);
+            }
+        }
+        // A plain entry gets no layout, and a field that was already empty stays.
+        let mut plain = Entry::new("Mail");
+        plain.set_custom_attribute("Flag", "", false);
+        assert_eq!(save(&mut open(&plain, KdbxVersion::default())), plain);
+    }
+
+    #[test]
+    fn removing_a_section_keeps_the_values_it_held() {
+        let t = texts(Language::English);
+        let mut editor = open(&server(), KdbxVersion::default());
+        for _ in 0..editor.layout.sections.len() {
+            editor.change_layout(Change::RemoveSection(0), t);
+        }
+        let entry = save(&mut editor);
+        assert_eq!(entry.get_attribute("SSH host"), Some("10.0.0.9"));
+        assert_eq!(entry.get_attribute("RAID password"), Some("raid-secret"));
+        assert_eq!(entry.custom_attributes.len(), 2, "empty fields are gone");
+        assert!(Layout::of(&entry).expect("readable").sections.is_empty());
+    }
+
+    #[test]
+    fn a_field_put_back_in_a_section_keeps_its_secrecy_and_lines() {
+        let t = texts(Language::English);
+        let mut entry = Entry::new("Key");
+        entry.set_custom_attribute("PEM", "line one\nline two", true);
+        let mut editor = open(&entry, KdbxVersion::default());
+        editor.change_layout(Change::AddSection, t);
+        editor.change_layout(Change::FinishRename, t);
+        editor.change_layout(Change::MoveFieldTo("PEM".into(), Some(0)), t);
+        editor.change_layout(Change::AddField(0, LineKind::Secret), t);
+        let entry = save(&mut editor);
+        let layout = Layout::of(&entry).expect("readable");
+        let kinds: Vec<_> = layout.fields().map(|f| f.kind).collect();
+        assert_eq!(kinds, [LineKind::SecretMultiline, LineKind::Secret]);
+        assert_eq!(entry.custom_attributes.len(), 1, "the new field is empty");
+
+        // The empty field is offered again, masked, the next time.
+        let editor = open(&entry, KdbxVersion::default());
+        let mut attributes = editor.draft.custom_attributes.iter();
+        assert!(attributes.any(|a| a.key == "New field" && a.protected));
     }
 }

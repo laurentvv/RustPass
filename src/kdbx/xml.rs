@@ -925,7 +925,14 @@ fn write_entry(
     if let Some(qc) = entry.quality_check {
         write_tag(xml, depth + 1, "QualityCheck", bool_str(qc));
     }
-    write_custom_data_block(xml, depth + 1, &entry.custom_data);
+    if mode.is_kdbx4 || !mode.encrypt_protected {
+        write_custom_data_block(xml, depth + 1, &entry.custom_data);
+    } else {
+        // KDBX 3.1 has no custom data in entries: ours stays out of it.
+        let mut others = entry.custom_data.clone();
+        others.retain(|key, _| !key.starts_with(crate::layout::CUSTOM_DATA_PREFIX));
+        write_custom_data_block(xml, depth + 1, &others);
+    }
 
     // <AutoType>
     let at_indent = "\t".repeat(depth + 1);

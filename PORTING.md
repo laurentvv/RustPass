@@ -94,6 +94,13 @@ each with a security or data-integrity rationale:
 - **Additional URLs** use the custom fields `KP2A_URL`, `KP2A_URL_1`… shared by KeePassXC and
   Keepass2Android. The main URL stays in `URL`. `RustPass` lists and searches them, but its own
   browser proxy still matches the main URL only; the other applications may fill on all of them.
+- **Sections** are stored in the entry's `<CustomData>`, item `RustPass.Layout`, as JSON:
+  `{"version":1,"credentials":"iDRAC / IPMI","sections":[{"title":"SSH access","fields":[{"key":"SSH host","kind":"text"}]}]}`.
+  `kind` is `text`, `secret`, `website`, `multiline` or `secret_multiline`. Only names and grouping
+  are there, never a value: the values are ordinary custom fields. Data that is damaged, or has
+  another `version`, is ignored on screen and written back unchanged. KDBX 3.1 has no custom data
+  in entries, so items starting with `RustPass.` are left out of 3.1 files. A round trip through
+  `keepassxc-cli edit` is tested in `tests/keepassxc_metadata.rs`.
 - **All vault crypto runs off the UI thread** (open/create/save/unlock/merge): the window
   stays responsive (spinner + localized progress) while Argon2 derives; a headless test
   drives the spawn → poll → apply cycle.

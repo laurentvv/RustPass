@@ -141,6 +141,7 @@
 - **Nothing Lost by Accident:** Closing the entry editor, or the window behind it, asks before discarding a changed draft. If the vault locks by inactivity meanwhile, the draft leaves the screen and comes back once that vault is unlocked. A search or filter that hides the selected entry selects the first match, so shortcuts never act on an entry you cannot see.
 - **Group Management:** Rename and delete groups (with tombstoned subtree semantics safe for merges) directly from the sidebar.
 - **Several Websites per Entry:** The main URL stays first; the others use the same fields as KeePassXC and Keepass2Android, and are searchable (`url:`). RustPass fills browsers for the main URL only.
+- **Sections:** Group the fields of an entry under titles, such as "iDRAC / IPMI" and "SSH access"; templates create them for you. Add, rename, reorder or remove them in the editor: removing a section keeps its fields. Every field stays an ordinary custom field for other KeePass applications. Sections need KDBX 4; a KDBX 3.1 vault keeps the fields without them, and RustPass says so.
 - **Tags:** The sidebar lists every tag with its entry count. Click a tag there, or on an entry, to show matching entries from all groups; search works inside the result.
 - **Appearance:** **View → Appearance** previews the eight themes and sets the system theme, density and text size. Every change applies immediately.
 - **Auto-Type Integration:** Windows `SendInput` Unicode keystroke emulation (`Ctrl+V`) with real `{CLEARFIELD}` support and strict placeholder validation. It types into the previously used window once the shortcut keys are released, and types nothing if Windows did not switch to it.
@@ -180,7 +181,7 @@
 ## Installation & Build
 
 ### Prerequisites
-- **Rust:** Rust 1.85+ (Edition 2024).
+- **Rust:** Rust 1.95+ (Edition 2024; the version required by `egui` 0.38).
 - **Cargo:** Bundled with Rust toolchain.
 - **Platform:** Windows 10/11, Linux (X11/Wayland).
 - **Linux packages:** building needs only a C toolchain (`build-essential` on Ubuntu). The desktop app loads its display libraries when it starts: under X11 it stops with `libxkbcommon-x11.so could not be loaded` if that one is missing. On Ubuntu:
@@ -401,6 +402,7 @@ RustPass/
 │   ├── kdbx/                # KDBX 3.1 & 4.1 parsers, serializers, and block streams
 │   ├── proxy.rs             # Browser Native Messaging host
 │   ├── search.rs            # Structured search query parser
+│   ├── layout.rs            # Sections of an entry, stored in its CustomData
 │   ├── template.rs          # Built-in templates for new entries
 │   ├── totp/                # RFC 6238 TOTP, Steam Guard & QR code encoder
 │   └── ui/                  # 3-pane layout, modals, command palette, themes

@@ -1265,9 +1265,9 @@ impl RustPassApp {
             group,
             &db.meta.default_username,
             &self.settings.password_generator,
+            db.version,
         );
-        self.entry_editor
-            .apply_template(template, self.settings.language);
+        self.entry_editor.apply_template(template);
     }
 
     fn prompt_open_file_dialog(&mut self) {
@@ -1344,7 +1344,7 @@ impl RustPassApp {
                     && let Some(entry) = db.root.find_entry_by_uuid(sel)
                 {
                     self.editor_session = Some(sess.id);
-                    self.entry_editor.open_edit(entry);
+                    self.entry_editor.open_edit(entry, db.version);
                 }
             }
             PaletteAction::CloneEntry => {
@@ -1995,6 +1995,7 @@ mod tests {
     use super::*;
     use crate::crypto::keyfile::write_new_keyfile;
     use crate::generator::estimate_password;
+    use crate::model::KdbxVersion;
     use crate::model::{CipherAlgorithm, CustomAttribute};
 
     fn temp_test_file(name: &str) -> PathBuf {
@@ -2140,8 +2141,12 @@ mod tests {
         let gen_opts = app.settings.password_generator.clone();
 
         // 1. Open new entry editor
-        app.entry_editor
-            .open_new(target_group, "admin@corp", &gen_opts);
+        app.entry_editor.open_new(
+            target_group,
+            "admin@corp",
+            &gen_opts,
+            KdbxVersion::default(),
+        );
         assert!(app.entry_editor.open);
         assert!(app.entry_editor.is_new);
         assert_eq!(app.entry_editor.draft.username, "admin@corp");
@@ -2225,7 +2230,7 @@ mod tests {
         let mut entry = db.all_entries(false)[0].1.clone();
         entry.add_additional_url("https://backup.example");
 
-        app.entry_editor.open_edit(&entry);
+        app.entry_editor.open_edit(&entry, KdbxVersion::default());
         app.entry_editor.draft.add_additional_url("");
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
         output.textures_delta.clear();
@@ -3418,7 +3423,8 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = accessible_showcase(&ctx);
         let options = AppSettings::default().password_generator;
-        app.entry_editor.open_new(Uuid::nil(), "", &options);
+        app.entry_editor
+            .open_new(Uuid::nil(), "", &options, KdbxVersion::default());
         press_key(&ctx, &mut app, Key::Escape);
         assert!(app.entry_editor.open, "only the buttons leave the editor");
         click_label(&ctx, &mut app, "Close");
@@ -3432,7 +3438,7 @@ mod tests {
             .map(|(_, e)| (*e).clone())
             .collect();
         for entry in entries {
-            app.entry_editor.open_edit(&entry);
+            app.entry_editor.open_edit(&entry, KdbxVersion::default());
             for tab in ["One-time code", "Auto-Type", "General"] {
                 click_label(&ctx, &mut app, tab);
             }
@@ -3734,8 +3740,7 @@ mod tests {
         assert_eq!(keys, ["RAID password"]);
 
         // The stored name does not depend on the interface language, only its label does.
-        app.entry_editor
-            .apply_template(&TEMPLATES[1], Language::French);
+        app.entry_editor.apply_template(&TEMPLATES[1]);
         let attrs = &app.entry_editor.draft.custom_attributes;
         assert!(attrs.iter().any(|a| a.key == "RAID password"));
     }

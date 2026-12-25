@@ -2,7 +2,8 @@
 //! fields survives an edit made by another application, and can be read there.
 
 use rustpass::crypto::kdf::MasterCredentials;
-use rustpass::model::{Database, Entry, KdfConfig};
+use rustpass::layout::Layout;
+use rustpass::model::{Attachment, Database, Entry, KdfConfig};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -113,4 +114,52 @@ fn additional_urls_are_shared_with_keepassxc() {
     assert_eq!(server.url, "https://main.example");
     let urls: Vec<&str> = server.additional_urls().collect();
     assert_eq!(urls, ["https://10.0.0.5:8443", "https://backup.example"]);
+}
+
+#[test]
+fn sections_survive_an_edit_by_keepassxc() {
+    let template = &rustpass::template::TEMPLATES[1];
+    let mut db = Database::new("Sections");
+    let mut server = Entry::new("Server");
+    server.password = "first".into();
+    server.otp = Some("otpauth://totp/Server?secret=JBSWY3DPEHPK3PXP".into());
+    server.set_custom_attribute("SSH host", "10.0.0.9", false);
+    server.set_custom_attribute("RAID password", "raid-secret", true);
+    server.attachments.push(Attachment {
+        name: "rack.txt".into(),
+        data: b"row 4".to_vec(),
+        protected: false,
+    });
+    template.layout().store(&mut server);
+    server.push_history_snapshot(10);
+    server.password = "second".into();
+    db.root.entries.push(server.clone());
+    let vault = TestVault::new("sections", &mut db);
+
+    let show = ["show", "-q", "-s", "-a", "SSH host", "-a", "RAID password"];
+    let Some(shown) = keepassxc(&[&show[..], &[vault.arg(), "Server"]].concat()) else {
+        return;
+    };
+    let lines: Vec<&str> = shown.lines().map(str::trim).collect();
+    assert_eq!(lines, ["10.0.0.9", "raid-secret"]);
+
+    keepassxc(&["edit", "-q", "-u", "root", vault.arg(), "Server"]).expect("installed");
+    let mut reopened = vault.open();
+    // Written once more by RustPass, then read again.
+    vault.save(&mut reopened);
+    let reopened = vault.open();
+    let after = entry(&reopened, "Server");
+    assert_eq!(after.username, "root");
+    assert_eq!(after.uuid, server.uuid);
+    assert_eq!(Layout::of(after), Ok(template.layout()));
+    // KeePassXC marks every attachment it writes as protected; name and content must not change.
+    assert_eq!(after.attachments.len(), 1);
+    assert_eq!(after.attachments[0].name, "rack.txt");
+    assert_eq!(after.attachments[0].data, b"row 4");
+    assert_eq!(after.otp, server.otp);
+    assert_eq!(after.history.len(), 2, "ours and the edit by KeePassXC");
+    assert_eq!(after.history[0].password.as_str(), "first");
+    for key in ["SSH host", "RAID password"] {
+        assert_eq!(after.get_attribute(key), server.get_attribute(key));
+    }
 }
