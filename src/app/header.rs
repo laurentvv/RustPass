@@ -28,21 +28,24 @@ impl RustPassApp {
             return;
         }
         let t = texts(self.settings.language);
-        let detail =
-            self.active_session().map(|session| {
-                if session.db.is_none() {
-                    return t.mac_locked.to_owned();
-                }
-                let mut name = session.path.as_deref()
-                    .and_then(|path| path.file_name())
-                    .map(|file| file.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| t.mac_untitled.to_owned());
-                name.retain(|c| !c.is_control() && !matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'));
-                if session.dirty {
-                    name.push_str(" •");
-                }
-                name
+        let detail = self.active_session().map(|session| {
+            if session.db.is_none() {
+                return t.mac_locked.to_owned();
+            }
+            let mut name = session
+                .path
+                .as_deref()
+                .and_then(|path| path.file_name())
+                .map(|file| file.to_string_lossy().into_owned())
+                .unwrap_or_else(|| t.mac_untitled.to_owned());
+            name.retain(|c| {
+                !c.is_control() && !matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
             });
+            if session.dirty {
+                name.push_str(" •");
+            }
+            name
+        });
 
         let mut job = LayoutJob::default();
         job.wrap.max_width = width;
@@ -59,7 +62,9 @@ impl RustPassApp {
         }
         let galley = ui.painter().layout_job(job);
         let at = rect.center() - galley.size() * 0.5;
-        ui.painter().with_clip_rect(rect).galley(at, galley, primary);
+        ui.painter()
+            .with_clip_rect(rect)
+            .galley(at, galley, primary);
     }
 
     /// Header plus, when several vaults are open, the vault tab strip.
@@ -378,7 +383,9 @@ impl RustPassApp {
         }
         ui.menu_button(t.language_menu, |ui| {
             if cfg!(target_os = "macos")
-                && ui.selectable_label(self.settings.follow_system_language, t.system_language).clicked()
+                && ui
+                    .selectable_label(self.settings.follow_system_language, t.system_language)
+                    .clicked()
             {
                 self.settings.follow_system_language = true;
                 self.settings.language = Language::system_default();
@@ -590,7 +597,12 @@ impl RustPassApp {
 
 /// Menu entry that closes the menu when activated.
 fn menu_item(ui: &mut egui::Ui, enabled: bool, label: &str) -> bool {
-    let clicked = ui.add_enabled(enabled, egui::Button::new(crate::i18n::shortcut_label(label))).clicked();
+    let clicked = ui
+        .add_enabled(
+            enabled,
+            egui::Button::new(crate::i18n::shortcut_label(label)),
+        )
+        .clicked();
     if clicked {
         ui.close();
     }

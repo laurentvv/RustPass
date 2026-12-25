@@ -291,7 +291,9 @@ mod tests {
     fn settings_written_before_custom_templates_still_load() {
         let mut json = serde_json::to_value(AppSettings::default()).expect("serialize");
         json.as_object_mut().expect("object").remove("templates");
-        json.as_object_mut().expect("object").remove("follow_system_language");
+        json.as_object_mut()
+            .expect("object")
+            .remove("follow_system_language");
         let read: AppSettings = serde_json::from_value(json).expect("older settings");
         assert_eq!(read.templates, TemplateSettings::default());
         assert!(!read.follow_system_language);

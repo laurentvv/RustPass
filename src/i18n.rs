@@ -1315,7 +1315,10 @@ pub const fn texts(lang: Language) -> &'static Texts {
 /// Translate keyboard modifiers without changing the actual binding.
 pub fn shortcut_label(label: &str) -> String {
     if cfg!(target_os = "macos") {
-        label.replace("Ctrl", "Cmd").replace("Alt+", "Option+").replace("Alt +", "Option +")
+        label
+            .replace("Ctrl", "Cmd")
+            .replace("Alt+", "Option+")
+            .replace("Alt +", "Option +")
     } else {
         label.to_owned()
     }
@@ -1328,7 +1331,10 @@ mod locale_tests {
     #[test]
     fn locale_matching_respects_language_boundaries() {
         assert_eq!(Language::from_locale("fr-CA"), Some(Language::French));
-        assert_eq!(Language::from_locale("en_US.UTF-8"), Some(Language::English));
+        assert_eq!(
+            Language::from_locale("en_US.UTF-8"),
+            Some(Language::English)
+        );
         assert_eq!(Language::from_locale("lt-LT"), None);
         assert_eq!(Language::from_locale("french"), None);
     }

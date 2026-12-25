@@ -242,7 +242,9 @@ impl CommandPaletteState {
                 };
                 lbl.to_lowercase().contains(&q_lower)
                     || item.shortcut.to_lowercase().contains(&q_lower)
-                    || crate::i18n::shortcut_label(item.shortcut).to_lowercase().contains(&q_lower)
+                    || crate::i18n::shortcut_label(item.shortcut)
+                        .to_lowercase()
+                        .contains(&q_lower)
             })
             .collect();
 
@@ -310,10 +312,12 @@ impl CommandPaletteState {
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
                                             ui.label(
-                                                RichText::new(crate::i18n::shortcut_label(item.shortcut))
-                                                    .monospace()
-                                                    .size(11.5)
-                                                    .weak(),
+                                                RichText::new(crate::i18n::shortcut_label(
+                                                    item.shortcut,
+                                                ))
+                                                .monospace()
+                                                .size(11.5)
+                                                .weak(),
                                             );
                                         },
                                     );
