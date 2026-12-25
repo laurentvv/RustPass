@@ -51,9 +51,9 @@
 <div align="center">
 
 ### Quick Tour
-*Browse, search, reveal a one-time code, start from a template, generate a password, audit the vault, switch theme.*
+*Browse a server by section, follow a linked entry and come back, search, show a one-time code as a QR code, start from a template, see which projects use the vault, generate a passphrase, audit the vault, switch theme.*
 
-<img src="assets/screenshots/rustpass_demo.gif" alt="Animated tour of the RustPass interface on the demo vault" width="92%" />
+<img src="assets/screenshots/rustpass_demo.gif" alt="Animated tour of the RustPass interface on demo data" width="92%" />
 
 <br/><br/>
 
@@ -71,17 +71,31 @@
 
 <br/>
 
+| **Entries in Sections (Relay Dark)** | **Linked Entries (Workspace Light)** |
+|:---:|:---:|
+| <img src="assets/screenshots/entry_sections.png" alt="Server entry with its fields grouped in iDRAC / IPMI, Server information and RAID controller sections" width="100%" /> | <img src="assets/screenshots/linked_entries.png" alt="Virtual machine entry with links to its host and its database" width="100%" /> |
+| *Fields grouped the way you arrange them; each section folds.* | *A machine, its host, its database: one click to open, one to come back.* |
+
+<br/>
+
+| **Projects Using the Vault** |
+|:---:|
+| <img src="assets/screenshots/projects.png" alt="List of the project variables that read the vault, each with its approval state" width="92%" /> |
+| *Which `.env.rp` variables read which entry, and whether each one is approved. No value is shown.* |
+
+<br/>
+
 | **Entry Templates** |
 |:---:|
 | <img src="assets/screenshots/relay_templates.png" alt="New entry dialog with ten templates and a preview of the included fields" width="92%" /> |
-| *Ten built-in starting points. Fields are stored as ordinary KeePass attributes; extra fields left empty are not saved.* |
+| *Ten built-in starting points, plus your own templates. Fields are stored as ordinary KeePass attributes; extra fields left empty are not saved.* |
 
 <br/>
 
 | **Comprehensive Entry Editor** | **CSPRNG & Diceware Generator** |
 |:---:|:---:|
 | <img src="assets/screenshots/entry_editor.png" alt="Entry Editor Modal" width="100%" /> | <img src="assets/screenshots/password_generator.png" alt="Password Generator Modal" width="100%" /> |
-| *Template sections, one-time codes, custom fields, attachments, Auto-Type and history.* | *Configurable character sets, EFF Diceware passphrases, entropy meter.* |
+| *Template sections, several websites, one-time codes, custom fields, attachments, Auto-Type and history.* | *Configurable character sets, EFF Diceware passphrases, entropy meter.* |
 
 <br/>
 
