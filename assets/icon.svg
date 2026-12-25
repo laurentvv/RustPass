@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>RustPass</title>
+  <rect id="tile" x="32" y="32" width="960" height="960" rx="216" fill="#0d221e" stroke="#30544c" stroke-width="6"/>
+  <path id="keyhole" fill="#5bf3d4" fill-rule="evenodd" transform="translate(172 175.4) scale(.68)"
+    d="M230.75837680826493 540.8112898679733 A330 330 0 1 1 769.241623191735 540.8112898679733 L880 970 H120 Z M417.51971682701526 489.2560392085208 A145 145 0 1 1 582.4802831729847 489.2560392085208 L615 800 H385 Z"/>
+</svg>

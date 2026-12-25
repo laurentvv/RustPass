@@ -1,4 +1,5 @@
-//! Generates `assets/icon.ico` (256/64/48/32/16 px BGRA BMP-in-ICO) from the procedural SDF shader.
+//! Generates `assets/icon.ico` (256/128/64/48/40/32/24/20/16 px BGRA BMP-in-ICO) from the
+//! procedural keyhole SDF shader in `rustpass::ui::icon`.
 //!
 //! Run with: `cargo run --example gen_icon`
 
@@ -75,7 +76,7 @@ fn write_ico(path: &Path, sizes: &[u32]) -> std::io::Result<()> {
 
 fn main() {
     let out = Path::new("assets/icon.ico");
-    if let Err(e) = write_ico(out, &[256, 64, 48, 32, 16]) {
+    if let Err(e) = write_ico(out, &[256, 128, 64, 48, 40, 32, 24, 20, 16]) {
         eprintln!("Failed to generate {}: {e}", out.display());
         std::process::exit(1);
     }
