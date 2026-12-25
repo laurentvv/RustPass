@@ -112,6 +112,9 @@ pub struct AppSettings {
     pub auto_save_on_change: bool,
     /// Hide passwords behind `••••••••` in the Entry Inspector by default.
     pub mask_passwords_by_default: bool,
+    /// Request OS capture protection and cover the window on focus loss.
+    #[serde(default)]
+    pub screen_privacy: bool,
     /// Recently opened `.kdbx` file paths (most recent first, max 10).
     pub recent_databases: Vec<PathBuf>,
     /// Saved character generator options.
@@ -140,6 +143,7 @@ impl Default for AppSettings {
             auto_lock_idle_seconds: 300,
             auto_save_on_change: false,
             mask_passwords_by_default: true,
+            screen_privacy: false,
             recent_databases: Vec::new(),
             password_generator: PasswordGeneratorOptions::default(),
             diceware_generator: DicewareOptions {
