@@ -5,8 +5,8 @@ use crate::settings::{AppSettings, ThemeChoice, UiDensity};
 use crate::ui::themes::{VaultPalette, concrete_theme, resolve_palette};
 use crate::ui::vectors::{Icon, paint_icon};
 use crate::ui::widgets::{
-    card_divider, icon_button, modal_dialog, nav_row, primary_button, secondary_button, segmented,
-    semibold_text,
+    card_divider, icon_button, modal_dialog, primary_button, secondary_button, segmented,
+    semibold_text, setting, settings_panes, switch,
 };
 use eframe::egui::{
     self, Align, Align2, FontId, Layout, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
@@ -71,52 +71,19 @@ pub fn show_preferences(
     let mut done = false;
     let (_, dismissed) = modal_dialog(
         ctx, "preferences", tr("Preferences", "Préférences"), 780.0, palette, |ui| {
-            let height = (ctx.content_rect().height() - 144.0).clamp(200.0, 488.0);
-            let width = ui.available_width();
-            let side = (width * 0.24).clamp(158.0, 192.0);
-            let gap = 16.0;
-            let main = (width - side - gap).max(300.0);
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.horizontal_top(|ui| {
-                ui.allocate_ui_with_layout(vec2(side, height), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(side);
-                    ui.set_height(height);
-                    egui::ScrollArea::vertical().id_salt("preferences_nav").show(ui, |ui| {
-                        for (page, icon, title) in pages {
-                            if nav_row(ui, icon, title, state.page == page, None, palette).clicked() {
-                                state.page = page;
-                                state.query.clear();
-                            }
-                        }
-                    });
-                });
-                ui.allocate_ui_with_layout(vec2(main, height), Layout::top_down(Align::Min), |ui| {
-                    egui::Frame::NONE.fill(palette.bg_canvas).corner_radius(10.0)
-                    .inner_margin(16.0).show(ui, |ui| {
-                        ui.set_width(main - 32.0);
-                        ui.set_height(height - 32.0);
-                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                        let title = pages.iter().find(|item| item.0 == state.page).map_or("", |item| item.2);
-                        ui.label(semibold_text(title, 19.0).color(palette.text_primary));
-                        card_divider(ui, palette);
-                        let body_height = (ui.available_height() - 48.0).max(70.0);
-                        egui::ScrollArea::vertical()
-                            .id_salt(("preferences_body", state.page as u8))
-                            .auto_shrink([false, false])
-                            .max_height(body_height)
-                            .show(ui, |ui| {
-                                ui.push_id(state.page as u8, |ui| {
-                                    vault = show_page(ui, state, unlocked, settings, palette, t);
-                                });
-                            });
-                        ui.horizontal(|ui| {
-                            if !matches!(state.page, Page::Shortcuts | Page::About) {
-                                ui.label(RichText::new(tr("Changes apply immediately", "Application immédiate")).small().color(palette.text_muted));
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                done = ui.add(primary_button(t.btn_done, palette)).clicked();
-                            });
-                        });
+            settings_panes(ui, palette, &pages, state.page, |ui, page| {
+                if state.page != page {
+                    state.page = page;
+                    state.query.clear();
+                }
+                vault = show_page(ui, state, unlocked, settings, palette, t);
+            }, |ui, page| {
+                ui.horizontal(|ui| {
+                    if !matches!(page, Page::Shortcuts | Page::About) {
+                        ui.label(RichText::new(tr("Changes apply immediately", "Application immédiate")).small().color(palette.text_muted));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        done = ui.add(primary_button(t.btn_done, palette)).clicked();
                     });
                 });
             });
@@ -197,53 +164,6 @@ fn show_page(
         Page::About => super::modals::about_content(ui, palette),
     }
     vault
-}
-
-fn setting(
-    ui: &mut Ui,
-    title: &str,
-    hint: &str,
-    control_width: f32,
-    palette: &VaultPalette,
-    control: impl FnOnce(&mut Ui),
-) {
-    ui.add_space(5.0);
-    let width = ui.available_width();
-    let label_width = (width - control_width - ui.spacing().item_spacing.x).max(80.0);
-    ui.horizontal(|ui| {
-        ui.allocate_ui_with_layout(vec2(label_width, 32.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(label_width);
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(semibold_text(title, 15.0).color(palette.text_primary));
-            if !hint.is_empty() {
-                ui.label(RichText::new(hint).size(13.0).color(palette.text_muted));
-            }
-        });
-        ui.allocate_ui_with_layout(vec2(control_width, 32.0), Layout::right_to_left(Align::Center), control);
-    });
-    ui.add_space(5.0);
-}
-
-fn switch(ui: &mut Ui, value: &mut bool, title: &str, hint: &str, palette: &VaultPalette) {
-    setting(ui, title, hint, 46.0, palette, |ui| {
-        let (rect, mut response) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
-        if response.clicked() {
-            *value = !*value;
-            response.mark_changed();
-        }
-        response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *value, title));
-        let (track, thumb) = if *value {
-            (palette.accent, palette.on_accent)
-        } else {
-            (palette.border, palette.text_primary)
-        };
-        let x = if *value { rect.right() - 12.0 } else { rect.left() + 12.0 };
-        ui.painter().rect_filled(rect, 12.0, track);
-        ui.painter().circle_filled(pos2(x, rect.center().y), 9.0, thumb);
-        if response.has_focus() || response.hovered() {
-            ui.painter().rect_stroke(rect.expand(2.0), 14.0, Stroke::new(1.0, palette.accent), StrokeKind::Outside);
-        }
-    });
 }
 
 fn vault_row(ui: &mut Ui, label: &str, hint: &str, unlocked: bool, palette: &VaultPalette) -> bool {

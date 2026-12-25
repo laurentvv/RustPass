@@ -22,7 +22,8 @@ use crate::ui::markdown::render_markdown_preview;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
 use crate::ui::vectors::Icon;
 use crate::ui::widgets::{
-    DialogResult, accent_button, confirm_dialog, dialog_buttons, form_dialog, form_row,
+    DialogResult, accent_button, card_divider, confirm_dialog, dialog_buttons, form_dialog, form_row,
+    secondary_button, settings_panes, switch,
     icon_button, input_field, modal_dialog, primary_button, segmented, semibold_text,
 };
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
@@ -1554,9 +1555,18 @@ impl SecurityAuditModal {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum VaultPage {
+    #[default]
+    General,
+    Security,
+}
+
 /// Database Security & Encryption Settings modal.
 #[derive(Default)]
 pub struct DbSettingsModal {
+    page: VaultPage,
+    initial_tuning: (u64, u64, u32),
     pub open: bool,
     pub db_name: String,
     pub db_description: String,
@@ -1603,9 +1613,15 @@ impl DbSettingsModal {
                 self.argon2_lanes = 4;
             }
         }
+        self.page = VaultPage::General;
+        self.initial_tuning = self.tuning();
     }
 
-    /// Renders the Database Settings window and returns `true` when applied onto `db`.
+    fn tuning(&self) -> (u64, u64, u32) {
+        (self.argon2_mib, self.argon2_iterations, self.argon2_lanes)
+    }
+
+    /// Renders a draft. Only Apply writes to the active in-memory database.
     pub fn ui(
         &mut self,
         ctx: &egui::Context,
@@ -1616,134 +1632,166 @@ impl DbSettingsModal {
         if !self.open {
             return false;
         }
-        let mut applied = false;
-        let mut cancelled = false;
-        let mut open = self.open;
-
-        let ((), dismissed) =
-            modal_dialog(ctx, "vault_settings", t.dbs_title, 560.0, palette, |ui| {
-                egui::Grid::new("db_settings_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label(t.dbs_vault_name);
-                        ui.add(egui::TextEdit::singleline(&mut self.db_name).desired_width(320.0));
-                        ui.end_row();
-
-                        ui.label(t.dbs_description);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.db_description)
-                                .desired_width(320.0),
-                        );
-                        ui.end_row();
-
-                        ui.label(t.dbs_default_username);
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.default_username)
-                                .desired_width(320.0),
-                        );
-                        ui.end_row();
-
-                        ui.label(t.dbs_format);
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.is_kdbx4, true, t.dbs_kdbx4);
-                            ui.selectable_value(&mut self.is_kdbx4, false, t.dbs_kdbx3);
-                        });
-                        ui.end_row();
-
-                        ui.label(t.dbs_cipher);
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(
-                                &mut self.cipher,
-                                CipherAlgorithm::ChaCha20,
-                                "ChaCha20 (256-bit)",
-                            );
-                            ui.selectable_value(
-                                &mut self.cipher,
-                                CipherAlgorithm::Aes256Cbc,
-                                "AES-256-CBC",
-                            );
-                        });
-                        ui.end_row();
-
-                        if self.is_kdbx4 {
-                            ui.label(t.dbs_argon2_memory);
-                            wide_slider(ui, &mut self.argon2_mib, 16..=512);
-                            ui.end_row();
-
-                            ui.label(t.dbs_argon2_iter);
-                            wide_slider(ui, &mut self.argon2_iterations, 1..=32);
-                            ui.end_row();
-
-                            ui.label(t.dbs_argon2_lanes);
-                            wide_slider(ui, &mut self.argon2_lanes, 1..=16);
-                            ui.end_row();
-                        }
-                    });
-
-                ui.add_space(6.0);
-                ui.checkbox(&mut self.recycle_bin_enabled, t.dbs_recycle_bin);
+        let french = t.lang == Language::French;
+        let pages = [
+            (VaultPage::General, Icon::Sliders, if french { "Général" } else { "General" }),
+            (VaultPage::Security, Icon::Shield, if french { "Sécurité" } else { "Security" }),
+        ];
+        let (mut apply, mut cancel) = (false, false);
+        let (_, dismissed) = modal_dialog(ctx, "vault_settings", t.dbs_title, 780.0, palette, |ui| {
+            settings_panes(ui, palette, &pages, self.page, |ui, page| {
+                self.page = page;
+                match page {
+                    VaultPage::General => self.general_page(ui, palette, t),
+                    VaultPage::Security => self.security_page(ui, palette, t, db),
+                }
+                // Keep the warning visible if the user changes tabs before applying.
                 if !self.is_kdbx4 && self.has_sections {
                     let warning = RichText::new(t.dbs_kdbx3_sections).color(palette.warning);
                     ui.add(egui::Label::new(warning).wrap());
                 }
-                if self.is_kdbx4
-                    && ui.button(t.dbs_benchmark).clicked()
-                    && let Ok(KdfConfig::Argon2 {
-                        memory_bytes,
-                        iterations,
-                        parallelism,
-                        ..
-                    }) = calibrate_argon2id(500)
-                {
-                    self.argon2_mib = memory_bytes / (1024 * 1024);
-                    self.argon2_iterations = iterations;
-                    self.argon2_lanes = parallelism;
-                }
-
-                ui.add_space(12.0);
-                let apply = primary_button(t.dbs_apply, palette);
-                let (apply, cancel) = dialog_buttons(ui, apply, true, palette, t);
-                cancelled = cancel;
-                if apply {
-                    db.meta.database_name.clone_from(&self.db_name);
-                    db.meta
-                        .database_description
-                        .clone_from(&self.db_description);
-                    db.meta.default_username.clone_from(&self.default_username);
-                    db.meta.recycle_bin_enabled = self.recycle_bin_enabled;
-                    if self.is_kdbx4 {
-                        db.version = KdbxVersion::V4_0 { minor: 0 };
-                        db.cipher = self.cipher;
-                        db.kdf = KdfConfig::Argon2 {
-                            variant: Argon2Variant::Argon2id,
-                            memory_bytes: self.argon2_mib * 1024 * 1024,
-                            iterations: self.argon2_iterations,
-                            parallelism: self.argon2_lanes,
-                            version: 0x13,
-                            salt: [0u8; 32],
-                        };
-                    } else {
-                        db.version = KdbxVersion::V3_1;
-                        db.cipher = CipherAlgorithm::Aes256Cbc;
-                        db.kdf = KdfConfig::AesKdf {
-                            rounds: 150_000,
-                            seed: [0u8; 32],
-                        };
-                    }
-                    applied = true;
-                }
+            }, |ui, _| {
+                let confirm = primary_button(t.dbs_apply, palette);
+                (apply, cancel) = dialog_buttons(ui, confirm, true, palette, t);
             });
-        if dismissed {
-            open = false;
+        });
+        if dismissed || cancel || apply {
+            self.open = false;
         }
-
-        if applied || cancelled {
-            open = false;
+        if apply && !cancel {
+            self.apply_to(db);
+            return true;
         }
-        self.open = open;
-        applied
+        false
     }
+
+    fn general_page(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &Texts) {
+        for (label, value) in [
+            (t.dbs_vault_name, &mut self.db_name),
+            (t.dbs_description, &mut self.db_description),
+            (t.dbs_default_username, &mut self.default_username),
+        ] {
+            ui.push_id(label, |ui| {
+                let caption = ui.label(semibold_text(label, 14.5).color(palette.text_primary));
+                let (field, _) = input_field(ui, value, false, "", None, palette);
+                field.labelled_by(caption.id);
+            });
+            ui.add_space(4.0);
+        }
+        card_divider(ui, palette);
+        switch(ui, &mut self.recycle_bin_enabled, t.dbs_recycle_bin, "", palette);
+    }
+
+    fn security_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &VaultPalette,
+        t: &Texts,
+        db: &Database,
+    ) {
+        ui.label(semibold_text(t.dbs_format, 14.5).color(palette.text_primary));
+        let current = match db.version {
+            KdbxVersion::V4_0 { minor } if minor != 0 => format!("KDBX 4.{minor}"),
+            _ => t.dbs_kdbx4.to_owned(),
+        };
+        let formats = [(true, current.as_str()), (false, t.dbs_kdbx3)];
+        if let Some(v4) = segmented(ui, self.is_kdbx4, &formats, palette) {
+            self.is_kdbx4 = v4;
+        }
+        ui.add_space(4.0);
+        ui.label(semibold_text(t.dbs_cipher, 14.5).color(palette.text_primary));
+        if !self.is_kdbx4 {
+            // The existing 3.1 conversion always uses AES. Keep the 4.x draft intact.
+            ui.label("AES-256-CBC");
+            return;
+        }
+        let ciphers = [
+            (CipherAlgorithm::ChaCha20, "ChaCha20 (256-bit)"),
+            (CipherAlgorithm::Aes256Cbc, "AES-256-CBC"),
+        ];
+        if let Some(cipher) = segmented(ui, self.cipher, &ciphers, palette) {
+            self.cipher = cipher;
+        }
+        ui.add_space(4.0);
+        card_divider(ui, palette);
+        if matches!(db.version, KdbxVersion::V4_0 { .. })
+            && !matches!(db.kdf, KdfConfig::Argon2 { variant: Argon2Variant::Argon2id, .. })
+        {
+            let notice = match t.lang {
+                Language::English => "Changing the tuning values below switches this vault to Argon2id.",
+                Language::French => "Modifier ces paramètres fait passer le coffre à Argon2id.",
+            };
+            ui.label(RichText::new(notice).color(palette.warning));
+        }
+        tuning_row(ui, t.dbs_argon2_memory, &mut self.argon2_mib, 16..=512, palette);
+        tuning_row(ui, t.dbs_argon2_iter, &mut self.argon2_iterations, 1..=32, palette);
+        tuning_row(ui, t.dbs_argon2_lanes, &mut self.argon2_lanes, 1..=16, palette);
+        if ui.add(secondary_button(t.dbs_benchmark, palette)).clicked()
+            && let Ok(KdfConfig::Argon2 {
+                memory_bytes,
+                iterations,
+                parallelism,
+                ..
+            }) = calibrate_argon2id(500)
+        {
+            self.argon2_mib = memory_bytes / (1024 * 1024);
+            self.argon2_iterations = iterations;
+            self.argon2_lanes = parallelism;
+        }
+    }
+
+    fn apply_to(&self, db: &mut Database) {
+        db.meta.database_name.clone_from(&self.db_name);
+        db.meta.database_description.clone_from(&self.db_description);
+        db.meta.default_username.clone_from(&self.default_username);
+        db.meta.recycle_bin_enabled = self.recycle_bin_enabled;
+
+        // Metadata changes must not convert the file or replace an existing KDF.
+        let was_v4 = matches!(db.version, KdbxVersion::V4_0 { .. });
+        if self.is_kdbx4 {
+            if !was_v4 {
+                db.version = KdbxVersion::V4_0 { minor: 0 };
+            }
+            db.cipher = self.cipher;
+            if !was_v4 || self.tuning() != self.initial_tuning {
+                db.kdf = KdfConfig::Argon2 {
+                    variant: Argon2Variant::Argon2id,
+                    memory_bytes: self.argon2_mib * 1024 * 1024,
+                    iterations: self.argon2_iterations,
+                    parallelism: self.argon2_lanes,
+                    version: 0x13,
+                    salt: [0u8; 32],
+                };
+            }
+        } else if was_v4 {
+            db.version = KdbxVersion::V3_1;
+            db.cipher = CipherAlgorithm::Aes256Cbc;
+            db.kdf = KdfConfig::AesKdf {
+                rounds: 150_000,
+                seed: [0u8; 32],
+            };
+        }
+    }
+}
+
+fn tuning_row<N: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+    palette: &VaultPalette,
+) {
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() * 0.43).clamp(130.0, 202.0);
+        let caption = ui.add_sized(
+            egui::vec2(width, 32.0),
+            egui::Label::new(RichText::new(label).color(palette.text_primary)).wrap(),
+        );
+        ui.spacing_mut().slider_width = (ui.available_width() - 68.0).max(54.0);
+        // Do not clamp an imported value merely by viewing the security page.
+        ui.add(egui::Slider::new(value, range).clamping(egui::SliderClamping::Edits))
+            .labelled_by(caption.id);
+    });
 }
 
 /// Renders the Keyboard Shortcuts (`F1`) reference modal.
@@ -1915,6 +1963,55 @@ pub(super) fn about_content(ui: &mut egui::Ui, palette: &VaultPalette) {
 mod tests {
     use super::*;
     use crate::template::TEMPLATES;
+
+    #[test]
+    fn vault_metadata_preserves_the_format_and_kdf() {
+        for version in [KdbxVersion::V4_0 { minor: 1 }, KdbxVersion::V3_1] {
+            let mut db = Database::new("Before");
+            db.version = version;
+            db.cipher = CipherAlgorithm::Aes256Cbc;
+            db.kdf = KdfConfig::AesKdf { rounds: 310_000, seed: [7; 32] };
+            let original = db.kdf.clone();
+            let mut draft = DbSettingsModal::default();
+            draft.load_from(&db);
+            draft.db_name = "After".to_owned();
+            assert_eq!(db.meta.database_name, "Before");
+            draft.apply_to(&mut db);
+            assert_eq!(db.meta.database_name, "After");
+            assert_eq!(db.version, version);
+            assert_eq!(db.cipher, CipherAlgorithm::Aes256Cbc);
+            assert_eq!(db.kdf, original);
+        }
+    }
+
+    #[test]
+    fn vault_settings_pages_leave_the_draft_untouched_on_open() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::configure_fonts(&ctx);
+        let mut db = Database::new("Demo");
+        db.version = KdbxVersion::V4_0 { minor: 1 };
+        let original = db.kdf.clone();
+        let mut draft = DbSettingsModal::default();
+        draft.load_from(&db);
+        draft.argon2_iterations = 369;
+        for choice in [crate::settings::ThemeChoice::RelayDark, crate::settings::ThemeChoice::WorkspaceLight] {
+            let palette = crate::ui::themes::apply_theme(&ctx, choice);
+            for lang in [Language::English, Language::French] {
+                for page in [VaultPage::General, VaultPage::Security] {
+                    draft.page = page;
+                    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        assert!(!draft.ui(ui.ctx(), &mut db, &palette, texts(lang)));
+                    });
+                    output.textures_delta.clear();
+                    assert!(draft.open);
+                    assert_eq!(draft.argon2_iterations, 369);
+                    assert_eq!(db.kdf, original);
+                }
+            }
+        }
+        draft.load_from(&db);
+        assert!(draft.page == VaultPage::General);
+    }
 
     fn server() -> Entry {
         let mut entry = Entry::new("Rack 4");
