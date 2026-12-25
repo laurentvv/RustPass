@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::net::Ipv4Addr;
+use zeroize::Zeroizing;
 
 /// Maximum Native Messaging frame size accepted from a browser extension (1 MiB, per Chrome spec).
 pub const MAX_NATIVE_MESSAGE_BYTES: usize = 1024 * 1024;
@@ -245,24 +247,16 @@ pub fn handle_browser_message(req_val: &Value, session: &mut BrowserSession<'_>)
                 });
             };
             let target_url = req_val.get("url").and_then(Value::as_str).unwrap_or("");
-            let host = extract_url_host(target_url);
             let mut matches = Vec::new();
-            if !host.is_empty() {
-                for (group_path, entry) in db.all_entries(false) {
-                    let entry_host = extract_url_host(&entry.url);
-                    if !entry_host.is_empty()
-                        && (entry_host.eq_ignore_ascii_case(&host)
-                            || entry_host.ends_with(&format!(".{host}"))
-                            || host.ends_with(&format!(".{entry_host}")))
-                    {
-                        matches.push(BrowserLoginEntry {
-                            uuid: entry.uuid.to_string(),
-                            name: entry.title.clone(),
-                            login: entry.username.clone(),
-                            password: entry.password.as_str().to_string(),
-                            group: group_path,
-                        });
-                    }
+            for (group_path, entry) in db.all_entries(false) {
+                if entry_matches_target_url(&entry.url, target_url) {
+                    matches.push(BrowserLoginEntry {
+                        uuid: entry.uuid.to_string(),
+                        name: entry.title.clone(),
+                        login: entry.username.clone(),
+                        password: entry.password.as_str().to_string(),
+                        group: group_path,
+                    });
                 }
             }
             json!({
@@ -328,18 +322,42 @@ fn handle_key_exchange(req_val: &Value, session: &mut BrowserSession<'_>, nonce:
         }
     };
 
+    if client_arr == [0u8; 32] {
+        return json!({
+            "action": "change-public-keys",
+            "error": "publicKey must not be all zeros",
+            "errorCode": "1",
+            "nonce": nonce,
+        });
+    }
+
     if session.server.is_none() {
-        let secret = SecretKey::from(crate::crypto::random_array::<32>().unwrap_or([7u8; 32]));
+        let raw_secret = match crate::crypto::random_array::<32>() {
+            Ok(bytes) => Zeroizing::new(bytes),
+            Err(e) => {
+                return json!({
+                    "action": "change-public-keys",
+                    "error": format!("failed to generate server keypair: {e}"),
+                    "errorCode": "4",
+                    "nonce": nonce,
+                });
+            }
+        };
+        let secret = SecretKey::from(*raw_secret);
         let public = secret.public_key();
         session.server = Some(ServerKeys { secret, public });
     }
     session.client_pk = Some(crypto_box::PublicKey::from(client_arr));
 
-    let server_pk = session
-        .server
-        .as_ref()
-        .map(|s| b64(s.public.as_bytes()))
-        .unwrap_or_default();
+    let Some(server) = session.server.as_ref() else {
+        return json!({
+            "action": "change-public-keys",
+            "error": "server keypair unavailable",
+            "errorCode": "4",
+            "nonce": nonce,
+        });
+    };
+    let server_pk = b64(server.public.as_bytes());
     json!({
         "action": "change-public-keys",
         "version": env!("CARGO_PKG_VERSION"),
@@ -358,19 +376,39 @@ fn decrypt_request(box_: &SalsaBox, msg_b64: &str) -> std::result::Result<Value,
     }
     let (nonce_bytes, ciphertext) = raw.split_at(24);
     let nonce = *crypto_box::Nonce::from_slice(nonce_bytes);
-    let plaintext = box_
-        .decrypt(&nonce, ciphertext)
-        .map_err(|_| "box authentication failed (wrong keys or tampered message)".to_string())?;
+    let plaintext =
+        Zeroizing::new(box_.decrypt(&nonce, ciphertext).map_err(|_| {
+            "box authentication failed (wrong keys or tampered message)".to_string()
+        })?);
     serde_json::from_slice(&plaintext).map_err(|e| format!("inner JSON parse error: {e}"))
 }
 
 /// Boxes `inner` with the given box and the incremented client nonce.
+///
+/// Fails closed with a protocol error JSON if randomness, serialization, or AEAD encryption fails.
 fn encrypt_response_boxed(
     action: &str,
     box_: &SalsaBox,
     client_nonce: &str,
     inner: &mut Value,
 ) -> Value {
+    match try_encrypt_response_boxed(action, box_, client_nonce, inner) {
+        Ok(boxed) => boxed,
+        Err(err) => json!({
+            "action": action,
+            "error": err,
+            "errorCode": "4",
+            "nonce": client_nonce,
+        }),
+    }
+}
+
+fn try_encrypt_response_boxed(
+    action: &str,
+    box_: &SalsaBox,
+    client_nonce: &str,
+    inner: &mut Value,
+) -> std::result::Result<Value, String> {
     use crypto_box::aead::Aead;
     let mut nonce_bytes = [0u8; 24];
     // Response nonce = client nonce + 1 (libsodium increment), echoed in the payload.
@@ -381,7 +419,8 @@ fn encrypt_response_boxed(
             b64(&nonce_bytes)
         }
         _ => {
-            crate::crypto::random_bytes(&mut nonce_bytes).expect("OS randomness is available");
+            crate::crypto::random_bytes(&mut nonce_bytes)
+                .map_err(|e| format!("failed to generate response nonce: {e}"))?;
             b64(&nonce_bytes)
         }
     };
@@ -389,19 +428,56 @@ fn encrypt_response_boxed(
     if let Some(obj) = inner.as_object_mut() {
         obj.insert("nonce".to_string(), Value::String(resp_nonce_b64.clone()));
     }
-    let plaintext = serde_json::to_vec(inner).unwrap_or_default();
+    let plaintext = Zeroizing::new(
+        serde_json::to_vec(inner).map_err(|e| format!("response serialization failed: {e}"))?,
+    );
     let nonce = *crypto_box::Nonce::from_slice(&nonce_bytes);
     let boxed = box_
         .encrypt(&nonce, plaintext.as_slice())
-        .unwrap_or_default();
-    let mut message = nonce_bytes.to_vec();
+        .map_err(|_| "response encryption failed".to_string())?;
+    let mut message = Vec::with_capacity(nonce_bytes.len() + boxed.len());
+    message.extend_from_slice(&nonce_bytes);
     message.extend_from_slice(&boxed);
 
-    json!({
+    Ok(json!({
         "action": action,
         "message": b64(&message),
         "nonce": resp_nonce_b64,
-    })
+    }))
+}
+
+fn constant_time_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
+fn verify_association(session: &BrowserSession<'_>, id: &str, key_b64: &str) -> bool {
+    let Some(stored) = session.associations.get(id) else {
+        return false;
+    };
+    let Ok(decoded) = b64_decode(key_b64) else {
+        return false;
+    };
+    let Ok(key_arr): std::result::Result<[u8; 32], _> = decoded.as_slice().try_into() else {
+        return false;
+    };
+    constant_time_eq_32(stored, &key_arr)
+}
+
+fn request_has_valid_association(inner: &Value, session: &BrowserSession<'_>) -> bool {
+    inner
+        .get("keys")
+        .and_then(Value::as_array)
+        .is_some_and(|keys| {
+            keys.iter().any(|item| {
+                let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+                let key = item.get("key").and_then(Value::as_str).unwrap_or("");
+                verify_association(session, id, key)
+            })
+        })
 }
 
 /// Encrypted-channel dispatch: the only place credentials ever leave the proxy,
@@ -478,13 +554,7 @@ fn dispatch_encrypted(inner: &Value, session: &mut BrowserSession<'_>) -> Value 
             let key_ok = inner
                 .get("key")
                 .and_then(Value::as_str)
-                .and_then(|k| b64_decode(k).ok())
-                .is_some_and(|k| {
-                    session
-                        .associations
-                        .get(id)
-                        .is_some_and(|stored| stored.as_slice() == k.as_slice())
-                });
+                .is_some_and(|k| verify_association(session, id, k));
             finish(
                 session,
                 &action,
@@ -545,6 +615,17 @@ fn dispatch_encrypted(inner: &Value, session: &mut BrowserSession<'_>) -> Value 
             }
         }
         "get-logins" => {
+            if !request_has_valid_association(inner, session) {
+                return finish(
+                    session,
+                    &action,
+                    &client_nonce,
+                    json!({
+                        "error": "client is not associated (valid keys entry required for get-logins)",
+                        "errorCode": "8",
+                    }),
+                );
+            }
             let Some(db) = session.db else {
                 return finish(
                     session,
@@ -556,24 +637,16 @@ fn dispatch_encrypted(inner: &Value, session: &mut BrowserSession<'_>) -> Value 
                 );
             };
             let target_url = inner.get("url").and_then(Value::as_str).unwrap_or("");
-            let host = extract_url_host(target_url);
             let mut matches = Vec::new();
-            if !host.is_empty() {
-                for (group_path, entry) in db.all_entries(false) {
-                    let entry_host = extract_url_host(&entry.url);
-                    if !entry_host.is_empty()
-                        && (entry_host.eq_ignore_ascii_case(&host)
-                            || entry_host.ends_with(&format!(".{host}"))
-                            || host.ends_with(&format!(".{entry_host}")))
-                    {
-                        matches.push(json!({
-                            "uuid": entry.uuid.to_string(),
-                            "name": entry.title,
-                            "login": entry.username,
-                            "password": entry.password.as_str(),
-                            "group": group_path,
-                        }));
-                    }
+            for (group_path, entry) in db.all_entries(false) {
+                if entry_matches_target_url(&entry.url, target_url) {
+                    matches.push(json!({
+                        "uuid": entry.uuid.to_string(),
+                        "name": entry.title,
+                        "login": entry.username,
+                        "password": entry.password.as_str(),
+                        "group": group_path,
+                    }));
                 }
             }
             finish(
@@ -609,16 +682,154 @@ fn dispatch_encrypted(inner: &Value, session: &mut BrowserSession<'_>) -> Value 
     }
 }
 
-fn extract_url_host(url: &str) -> String {
+/// Curated zero-dependency list of common two-label ccTLD second-level domains and shared
+/// multi-tenant hosting suffixes that must never wildcard-match arbitrary subdomains.
+const SHARED_PUBLIC_SUFFIXES: &[&str] = &[
+    "ac.uk",
+    "amazonaws.com",
+    "appspot.com",
+    "azurewebsites.net",
+    "bitbucket.io",
+    "blogspot.com",
+    "cloudfront.net",
+    "co.il",
+    "co.in",
+    "co.jp",
+    "co.kr",
+    "co.nz",
+    "co.uk",
+    "co.za",
+    "com.ar",
+    "com.au",
+    "com.br",
+    "com.cn",
+    "com.hk",
+    "com.mx",
+    "com.pl",
+    "com.sg",
+    "com.tr",
+    "com.tw",
+    "com.ua",
+    "ddns.net",
+    "duckdns.org",
+    "eu.org",
+    "firebaseapp.com",
+    "fly.dev",
+    "github.io",
+    "gitlab.io",
+    "glitch.me",
+    "gov.uk",
+    "herokuapp.com",
+    "myshopify.com",
+    "ne.jp",
+    "net.au",
+    "netlify.app",
+    "ngrok-free.app",
+    "ngrok.io",
+    "no-ip.org",
+    "onrender.com",
+    "or.jp",
+    "org.au",
+    "org.uk",
+    "pages.dev",
+    "readthedocs.io",
+    "repl.co",
+    "sourceforge.io",
+    "supabase.co",
+    "surge.sh",
+    "tumblr.com",
+    "vercel.app",
+    "web.app",
+    "webflow.io",
+    "wixsite.com",
+    "wordpress.com",
+    "workers.dev",
+];
+
+fn parse_url_scheme_and_host(url: &str) -> Option<(Option<String>, String)> {
     let trimmed = url.trim();
-    let without_scheme = trimmed.split_once("://").map_or(trimmed, |(_, rest)| rest);
-    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (scheme, rest) = if let Some((raw_scheme, after)) = trimmed.split_once("://") {
+        let lower = raw_scheme.to_ascii_lowercase();
+        if lower != "http" && lower != "https" {
+            return None;
+        }
+        (Some(lower), after)
+    } else {
+        let authority_part = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+        // Reject explicit non-HTTP schemes such as `javascript:...`, `data:...`, `mailto:...`.
+        if !authority_part.starts_with('[')
+            && let Some((_, after_colon)) = authority_part.split_once(':')
+            && (after_colon.is_empty() || !after_colon.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        (None, trimmed)
+    };
+
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    host_port
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
+    let raw_host = if host_port.starts_with('[') {
+        let end = host_port.find(']')?;
+        &host_port[..=end]
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+
+    let host = raw_host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.contains("..")
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+
+    Some((scheme, host))
+}
+
+fn is_subdomain_match_allowed(entry_host: &str) -> bool {
+    if entry_host.starts_with('[') || entry_host.parse::<Ipv4Addr>().is_ok() {
+        return false;
+    }
+    let label_count = entry_host.split('.').filter(|s| !s.is_empty()).count();
+    if label_count < 2 {
+        return false;
+    }
+    !SHARED_PUBLIC_SUFFIXES.contains(&entry_host)
+}
+
+/// Returns whether a vault entry's URL may supply credentials to `target_url`.
+///
+/// Rules:
+/// - Only `http://`, `https://`, or schemeless host URLs are accepted.
+/// - An `https://` entry only matches an explicit `https://` target (never `http://` or schemeless).
+/// - Exact host matches are always allowed.
+/// - Subdomain targets (`gist.github.com`) may match a parent entry (`github.com`) when the entry
+///   host is a multi-label domain that is not an IP address, bare TLD, or listed in
+///   `SHARED_PUBLIC_SUFFIXES`.
+/// - A parent target (`example.com` or `com`) never receives credentials scoped to a more specific
+///   subdomain entry (`admin.example.com`).
+fn entry_matches_target_url(entry_url: &str, target_url: &str) -> bool {
+    let Some((entry_scheme, entry_host)) = parse_url_scheme_and_host(entry_url) else {
+        return false;
+    };
+    let Some((target_scheme, target_host)) = parse_url_scheme_and_host(target_url) else {
+        return false;
+    };
+
+    if entry_scheme.as_deref() == Some("https") && target_scheme.as_deref() != Some("https") {
+        return false;
+    }
+
+    if target_host == entry_host {
+        return true;
+    }
+
+    is_subdomain_match_allowed(&entry_host) && target_host.ends_with(&format!(".{entry_host}"))
 }
 
 /// Generates a Chrome/Edge Native Messaging host manifest JSON pointing at `proxy_exe_path`.
@@ -825,15 +1036,136 @@ mod tests {
         );
         assert_eq!(bad["success"], "false");
 
-        // 4. Encrypted get-logins returns the vault credential.
-        let logins = send_boxed(
+        // 4. Encrypted get-logins without association keys must be refused.
+        let unassoc = send_boxed(
             &mut session,
             "get-logins",
             json!({ "url": "https://gist.github.com/octocat" }),
             nonce24_b64,
         );
+        assert_eq!(unassoc["errorCode"], "8");
+        assert!(unassoc.get("entries").is_none());
+        assert!(!unassoc.to_string().contains("ghp_secret"));
+
+        // Wrong association key must also be refused.
+        let bad_assoc = send_boxed(
+            &mut session,
+            "get-logins",
+            json!({
+                "url": "https://gist.github.com/octocat",
+                "keys": [{
+                    "id": id.clone(),
+                    "key": base64::engine::general_purpose::STANDARD.encode([2u8; 32]),
+                }],
+            }),
+            nonce24_b64,
+        );
+        assert_eq!(bad_assoc["errorCode"], "8");
+        assert!(bad_assoc.get("entries").is_none());
+        assert!(!bad_assoc.to_string().contains("ghp_secret"));
+
+        // 5. Encrypted get-logins with a valid association key returns the vault credential.
+        let logins = send_boxed(
+            &mut session,
+            "get-logins",
+            json!({
+                "url": "https://gist.github.com/octocat",
+                "keys": [{
+                    "id": id,
+                    "key": base64::engine::general_purpose::STANDARD.encode(id_key),
+                }],
+            }),
+            nonce24_b64,
+        );
         assert_eq!(logins["count"], 1);
         assert_eq!(logins["entries"][0]["login"], "octocat");
         assert_eq!(logins["entries"][0]["password"], "ghp_secret");
+    }
+
+    #[test]
+    fn change_public_keys_rejects_all_zero_client_key() {
+        let db = test_db();
+        let mut session = BrowserSession::new(Some(&db));
+        let req = json!({
+            "action": "change-public-keys",
+            "publicKey": b64(&[0u8; 32]),
+            "nonce": "n-zero",
+        });
+        let resp = handle_browser_message(&req, &mut session);
+        assert!(resp.get("error").is_some(), "must reject all-zero key");
+        assert!(session.client_pk.is_none());
+    }
+
+    #[test]
+    fn host_matching_blocks_parent_downgrade_tlds_and_public_suffixes() {
+        // Legitimate exact and subdomain matches.
+        assert!(entry_matches_target_url(
+            "https://github.com/login",
+            "https://github.com"
+        ));
+        assert!(entry_matches_target_url(
+            "https://github.com/login",
+            "https://gist.github.com/octocat"
+        ));
+        assert!(entry_matches_target_url(
+            "https://myorg.github.io",
+            "https://myorg.github.io/app"
+        ));
+        assert!(entry_matches_target_url(
+            "http://192.168.1.1",
+            "http://192.168.1.1/admin"
+        ));
+        assert!(entry_matches_target_url(
+            "https://[::1]:8443/login",
+            "https://[::1]:8443/"
+        ));
+
+        // Parent domain or bare TLD target must NEVER receive subdomain credentials.
+        assert!(!entry_matches_target_url(
+            "https://admin.example.com/login",
+            "https://example.com"
+        ));
+        assert!(!entry_matches_target_url(
+            "https://github.com/login",
+            "https://com"
+        ));
+
+        // HTTPS entry must never downgrade onto an HTTP or schemeless target.
+        assert!(!entry_matches_target_url(
+            "https://github.com/login",
+            "http://github.com/login"
+        ));
+        assert!(!entry_matches_target_url(
+            "https://github.com/login",
+            "github.com/login"
+        ));
+
+        // Non-HTTP(S) schemes must be rejected.
+        assert!(!entry_matches_target_url(
+            "https://github.com/login",
+            "javascript://github.com/%0aalert(1)"
+        ));
+
+        // Shared public suffixes and IPs must not wildcard-match subdomains.
+        for suffix in [
+            "github.io",
+            "gitlab.io",
+            "blogspot.com",
+            "web.app",
+            "firebaseapp.com",
+            "co.uk",
+        ] {
+            assert!(
+                !entry_matches_target_url(
+                    &format!("https://{suffix}"),
+                    &format!("https://victim.{suffix}")
+                ),
+                "shared suffix {suffix} must not wildcard-match subdomains"
+            );
+        }
+        assert!(!entry_matches_target_url(
+            "http://192.168.1.1",
+            "http://evil.192.168.1.1"
+        ));
     }
 }
