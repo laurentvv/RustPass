@@ -20,8 +20,19 @@ impl RustPassApp {
     /// Header plus, when several vaults are open, the vault tab strip.
     pub(super) fn render_top_bars(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
         let palette = self.palette;
+        // AppKit keeps the title and traffic lights at native scale. Reserve
+        // their row independently of RustPass text zoom, except in full screen.
+        #[cfg(target_os = "macos")]
+        let title_inset = if ctx.input(|i| i.viewport().fullscreen == Some(true)) {
+            0.0
+        } else {
+            34.0 / ctx.zoom_factor()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let title_inset = 0.0;
+
         egui::Panel::top("rustpass_header")
-            .exact_size(HEADER_HEIGHT)
+            .exact_size(HEADER_HEIGHT + title_inset)
             .frame(egui::Frame::NONE)
             .show_separator_line(false)
             .show(root_ui, |ui| {
@@ -32,7 +43,8 @@ impl RustPassApp {
                     rect.bottom() - 0.5,
                     Stroke::new(1.0, mix(palette.bg_canvas, palette.border, 0.45)),
                 );
-                self.render_header(ui, ctx, rect.shrink2(vec2(16.0, 0.0)));
+                let toolbar = Rect::from_min_max(rect.min + vec2(0.0, title_inset), rect.max);
+                self.render_header(ui, ctx, toolbar.shrink2(vec2(16.0, 0.0)));
             });
 
         if self.sessions.len() > 1 {
