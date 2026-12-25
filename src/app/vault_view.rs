@@ -224,7 +224,7 @@ impl RustPassApp {
         };
         match outcome {
             Ok(message) => {
-                sess.dirty = true;
+                sess.mark_dirty();
                 self.status_message = message;
             }
             Err(e) => self.status_message = fill(t.st_action_failed, &[&e]),
@@ -452,7 +452,7 @@ impl RustPassApp {
                             sess.collapsed_groups.remove(&parent_id);
                             sess.sidebar_filter = SidebarFilter::Group(group.uuid);
                             parent.children.push(group);
-                            sess.dirty = true;
+                            sess.mark_dirty();
                         }
                     }
                 }
@@ -614,19 +614,42 @@ impl RustPassApp {
         ui.add_space(8.0);
 
         // After the filter menu, so that its changes choose the selection of this very frame.
-        let search_ctx = SearchContext::from_database(&db);
+        let search_ctx = sess
+            .search_ctx
+            .take()
+            .unwrap_or_else(|| SearchContext::from_database(&db));
         let rows = visible_rows(sess, &db, &search_ctx);
         let selection_moved = sync_selection(sess, &rows, reveal_default);
 
         if rows.is_empty() {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
-                let message = if sess.search_query.trim().is_empty() {
-                    t.list_empty.to_string()
-                } else {
+                let has_query = !sess.search_query.trim().is_empty();
+                let message = if has_query {
                     fill(t.list_no_match, &[&sess.search_query.trim()])
+                } else {
+                    t.list_empty.to_string()
                 };
                 ui.label(RichText::new(message).color(palette.text_muted));
+                ui.add_space(10.0);
+                if has_query {
+                    if accent_button(ui, Some(Icon::Close), t.search_clear, &palette).clicked() {
+                        sess.search_query.clear();
+                    }
+                } else if !in_trash {
+                    if matches!(
+                        sess.sidebar_filter,
+                        SidebarFilter::AllEntries | SidebarFilter::Group(_)
+                    ) {
+                        if accent_button(ui, Some(Icon::Plus), t.tb_add_entry, &palette).clicked() {
+                            deferred.action = Some(PaletteAction::AddEntry);
+                        }
+                    } else if accent_button(ui, Some(Icon::Layers), t.all_entries, &palette)
+                        .clicked()
+                    {
+                        sess.sidebar_filter = SidebarFilter::AllEntries;
+                    }
+                }
             });
         }
 
@@ -708,6 +731,7 @@ impl RustPassApp {
         });
         sess.links.scroll = shown.state.clamped_offset().y;
         drop(rows);
+        sess.search_ctx = Some(search_ctx);
         sess.db = Some(db);
     }
 
@@ -920,15 +944,18 @@ impl DetailView<'_> {
             return;
         }
 
-        let search_ctx = SearchContext::from_database(self.db);
+        let search_ctx = self
+            .sess
+            .search_ctx
+            .get_or_insert_with(|| SearchContext::from_database(self.db));
         let findings: Vec<&str> = [
             (self.entry.times.is_expired(), t.warn_expired),
             (
-                reused_query().matches("", self.entry, &search_ctx),
+                reused_query().matches("", self.entry, search_ctx),
                 t.warn_reused,
             ),
             (
-                weak_query().matches("", self.entry, &search_ctx),
+                weak_query().matches("", self.entry, search_ctx),
                 t.warn_weak,
             ),
         ]
@@ -2191,5 +2218,110 @@ mod tests {
         click(&ctx, &mut app, second, 3.0);
         click(&ctx, &mut app, second, 3.12);
         assert!(app.entry_editor.open, "a real double-click opens the entry");
+    }
+
+    #[test]
+    fn empty_states_show_actionable_ctas_and_omit_add_in_trash() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        let t = texts(app.settings.language);
+
+        let painted = |app: &mut RustPassApp| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1400.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.render_frame(ui));
+            output.textures_delta.clear();
+            let mut labels = Vec::new();
+            for clipped in &output.shapes {
+                collect_text(&clipped.shape, &mut labels);
+            }
+            labels
+        };
+
+        // 1. Search with no matches offers the clear-search CTA.
+        app.active_session_mut().unwrap().search_query = "definitely-no-match-xyz".to_string();
+        let labels = painted(&mut app);
+        assert!(
+            labels.iter().any(|l| l == t.search_clear),
+            "expected clear-search CTA in {labels:?}"
+        );
+
+        // 2. Empty non-trash group offers the New entry CTA inside the list (header + list = 2).
+        let empty_group_id = {
+            let sess = app.active_session_mut().unwrap();
+            sess.search_query.clear();
+            let group = Group::new("Empty Group");
+            let id = group.uuid;
+            sess.db.as_mut().unwrap().root.children.push(group);
+            sess.sidebar_filter = SidebarFilter::Group(id);
+            id
+        };
+        let labels = painted(&mut app);
+        let add_count_empty_group = labels.iter().filter(|l| *l == t.tb_add_entry).count();
+        assert_eq!(
+            add_count_empty_group, 2,
+            "expected New entry CTA in empty group {empty_group_id} alongside header button"
+        );
+
+        // 3. Empty non-group filter offers the All entries reset CTA (sidebar + list = 2).
+        app.active_session_mut().unwrap().sidebar_filter = SidebarFilter::ExpiredOnly;
+        let labels = painted(&mut app);
+        let all_entries_count = labels.iter().filter(|l| *l == t.all_entries).count();
+        assert_eq!(
+            all_entries_count, 2,
+            "expected All entries CTA in empty Expired filter alongside sidebar row"
+        );
+
+        // 4. Empty recycle bin must NOT show a New entry CTA inside the list (header only = 1).
+        {
+            let sess = app.active_session_mut().unwrap();
+            let db = sess.db.as_mut().unwrap();
+            let _ = db.empty_recycle_bin();
+            let bin = db.meta.recycle_bin_uuid;
+            sess.sidebar_filter = SidebarFilter::Group(bin);
+        }
+        let labels = painted(&mut app);
+        let add_count_empty_trash = labels.iter().filter(|l| *l == t.tb_add_entry).count();
+        assert!(
+            labels.iter().any(|l| l == t.list_empty),
+            "expected empty label in trash"
+        );
+        assert_eq!(
+            add_count_empty_trash, 1,
+            "empty trash must not show New entry CTA inside the list"
+        );
+    }
+
+    #[test]
+    fn search_context_cache_populates_and_invalidates_on_mutation_and_lock() {
+        let ctx = egui::Context::default();
+        let mut app = tagged_app(&ctx);
+        assert!(app.active_session().unwrap().search_ctx.is_none());
+
+        render(&ctx, &mut app);
+        assert!(
+            app.active_session().unwrap().search_ctx.is_some(),
+            "first frame populates cached SearchContext"
+        );
+
+        app.active_session_mut().unwrap().mark_dirty();
+        assert!(
+            app.active_session().unwrap().search_ctx.is_none(),
+            "mark_dirty invalidates cached SearchContext"
+        );
+
+        render(&ctx, &mut app);
+        assert!(app.active_session().unwrap().search_ctx.is_some());
+
+        app.active_session_mut().unwrap().lock();
+        assert!(
+            app.active_session().unwrap().search_ctx.is_none(),
+            "lock drops cached SearchContext"
+        );
     }
 }

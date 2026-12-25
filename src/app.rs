@@ -13,6 +13,7 @@ use crate::health::analyze_database;
 use crate::i18n::{Language, fill, texts};
 use crate::io::{ExportFormat, export_database};
 use crate::model::{Attachment, Database, Entry, Group, ProtectedString};
+use crate::search::SearchContext;
 use crate::settings::{AppSettings, ThemeChoice};
 use crate::template::{CustomTemplate, TEMPLATES, Template};
 use crate::totp::TotpConfig;
@@ -128,6 +129,8 @@ pub struct VaultSession {
     pub saving: bool,
     /// Lock as soon as the running background save succeeds.
     lock_after_save: bool,
+    /// Cached reused-password search context, invalidated whenever `db` mutates or locks.
+    search_ctx: Option<SearchContext>,
 }
 
 impl VaultSession {
@@ -162,7 +165,17 @@ impl VaultSession {
             links: links::LinkState::default(),
             saving: false,
             lock_after_save: false,
+            search_ctx: None,
         }
+    }
+
+    pub(crate) fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.search_ctx = None;
+    }
+
+    pub(crate) fn invalidate_search_cache(&mut self) {
+        self.search_ctx = None;
     }
 
     fn tab_title(&self) -> String {
@@ -195,6 +208,7 @@ impl VaultSession {
         self.toggled_attrs.clear();
         self.show_inspector_qr = false;
         self.inspector_qr_cache = None;
+        self.search_ctx = None;
         self.unlock_pw_buf.zeroize();
     }
 
@@ -360,7 +374,7 @@ impl RustPassApp {
     /// Initializes `RustPassApp`, loading fonts, theme, user settings, and optional CLI startup vault.
     pub fn new(cc: &eframe::CreationContext<'_>, cli_args: GuiCliArgs) -> Self {
         configure_fonts(&cc.egui_ctx);
-        let mut settings = AppSettings::load();
+        let mut settings = AppSettings::load_for(cli_args.config.clone());
         if let Some(ref raw_theme) = cli_args.theme
             && let Some(parsed) = ThemeChoice::from_cli_str(raw_theme)
         {
@@ -689,6 +703,7 @@ impl RustPassApp {
                             collect_initial_collapsed(&db.root, &mut sess.collapsed_groups);
                         }
                         sess.db = Some(db);
+                        sess.invalidate_search_cache();
                         self.status_message =
                             texts(self.settings.language).st_vault_unlocked.to_string();
                     }
@@ -745,7 +760,9 @@ impl RustPassApp {
                         && let Some(ref mut dst_db) = sess.db
                     {
                         let rep = dst_db.merge_from(&src_db, false);
-                        sess.dirty |= !rep.is_empty();
+                        if !rep.is_empty() {
+                            sess.mark_dirty();
+                        }
                         self.status_message = fill(
                             texts(self.settings.language).st_merged,
                             &[&rep.entries_added.len(), &rep.entries_updated.len()],
@@ -1357,6 +1374,7 @@ impl RustPassApp {
                     inspector_qr_cache: None,
                     new_group_prompt: None,
                     links: links::LinkState::default(),
+                    search_ctx: None,
                 });
                 self.active_tab = self.sessions.len() - 1;
             }
@@ -1424,7 +1442,7 @@ impl RustPassApp {
                     }
                     sess.selected_entry = Some(new_id);
                     vault_view::show_in_list(sess, new_id);
-                    sess.dirty = true;
+                    sess.mark_dirty();
                     self.status_message = t.st_cloned.to_string();
                 }
             }
@@ -1443,7 +1461,7 @@ impl RustPassApp {
                         self.pending_entry_delete = Some(sel);
                     } else if db.delete_entry_by_uuid(sel, false).is_ok() {
                         sess.select_entry(None, false);
-                        sess.dirty = true;
+                        sess.mark_dirty();
                         self.status_message = texts(self.settings.language).st_trashed.to_string();
                     }
                 }
@@ -1500,7 +1518,7 @@ impl RustPassApp {
                                 // after a code is used, otherwise the next code repeats.
                                 entry.otp = Some(ProtectedString::new(next_uri));
                                 entry.times.touch_modified();
-                                sess.dirty = true;
+                                sess.mark_dirty();
                                 self.status_message =
                                     texts(self.settings.language).st_hotp.to_string();
                             }
@@ -1820,7 +1838,7 @@ impl RustPassApp {
                 && let Some(ref mut db) = sess.db
                 && apply_saved_entry(db, saved, &mut sess.selected_entry)
             {
-                sess.dirty = true;
+                sess.mark_dirty();
                 sess.inspector_qr_cache = None;
                 if let Some(id) = created {
                     vault_view::show_in_list(sess, id);
@@ -1861,7 +1879,7 @@ impl RustPassApp {
                     .db_settings_modal
                     .ui(&ctx, db, &palette, texts(self.settings.language))
             {
-                sess.dirty = true;
+                sess.mark_dirty();
                 self.status_message = texts(self.settings.language)
                     .st_settings_updated
                     .to_string();

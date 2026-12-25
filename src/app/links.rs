@@ -386,7 +386,7 @@ impl RustPassApp {
     fn links_changed(&mut self, message: &str) {
         self.status_message = message.to_string();
         if let Some(sess) = self.sessions.get_mut(self.active_tab) {
-            sess.dirty = true;
+            sess.mark_dirty();
             if self.settings.auto_save_on_change && sess.path.is_some() {
                 self.save_active_vault(false);
             }
