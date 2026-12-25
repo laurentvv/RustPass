@@ -171,6 +171,9 @@ impl RustPassApp {
             if toggled {
                 self.welcome_show_pw = !self.welcome_show_pw;
             }
+            if has_path {
+                focus_when_shown(ui, &field, &self.welcome_db_path);
+            }
             let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             ui.add_space(6.0);
             self.render_key_file(ui, false);
@@ -358,6 +361,7 @@ impl RustPassApp {
                     if toggled {
                         show_pw = !show_pw;
                     }
+                    focus_when_shown(ui, &field, &path.display().to_string());
                     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     if let Some(ref key_file) = sess.credentials.keyfile_path {
                         ui.add_space(6.0);
@@ -471,6 +475,23 @@ fn error_line(ui: &mut egui::Ui, error: &str, palette: &VaultPalette) {
 }
 
 /// Password input with its own visibility toggle; returns whether the toggle was clicked.
+/// Gives the keyboard to the master password when the unlock screen of `vault` appears.
+///
+/// Only then: a text box the user is typing in, such as the path, keeps the keyboard.
+fn focus_when_shown(ui: &egui::Ui, field: &egui::Response, vault: &str) {
+    let (key, vault) = (egui::Id::unique("unlock_shown"), egui::Id::unique(vault));
+    let now = ui.ctx().cumulative_pass_nr();
+    let last = ui.data_mut(|d| {
+        let last: Option<(egui::Id, u64)> = d.get_temp(key);
+        d.insert_temp(key, (vault, now));
+        last
+    });
+    let appeared = last.is_none_or(|(shown, pass)| shown != vault || pass + 1 < now);
+    if appeared && ui.memory(|m| m.focused().is_none()) {
+        field.request_focus();
+    }
+}
+
 fn password_field(
     ui: &mut egui::Ui,
     value: &mut String,

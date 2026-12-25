@@ -1341,3 +1341,21 @@ fn inject_writes_a_whole_file_or_nothing() {
     let mut left = left.map(|e| e.unwrap().file_name().into_string().unwrap());
     assert!(!left.any(|name| name.ends_with(".tmp")));
 }
+
+/// Windows PowerShell on a UTF-8 console puts a byte order mark before what it pipes.
+#[test]
+fn piped_password_may_start_with_a_byte_order_mark() {
+    let dir = temp_test_dir("bom");
+    let vault = dir.join("bom.kdbx");
+    let vault_str = vault.to_str().expect("utf8 path");
+    let bin = rustpass_cli_bin();
+    let create = ["db-create", "-q", "-p", "-t", "100", vault_str];
+    let (ok, _, stderr) = run_bin(&bin, None, &create, b"dummy-master\ndummy-master\n");
+    assert!(ok, "db-create failed: {stderr}");
+    let open = |stdin: &str| run_bin(&bin, None, &["ls", "-q", vault_str], stdin.as_bytes());
+    let (ok, _, stderr) = open("\u{feff}dummy-master\r\n");
+    assert!(ok, "the mark is not part of the password: {stderr}");
+    let (ok, _, stderr) = open("\u{feff}\u{feff}dummy-master\r\n");
+    assert!(!ok, "only one mark is dropped: {stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

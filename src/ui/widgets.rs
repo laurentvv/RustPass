@@ -489,6 +489,16 @@ pub fn input_field(
     (response, clicked)
 }
 
+/// Gives the keyboard to a text box and selects its `text`, so typing replaces it.
+pub fn focus_selected(ui: &Ui, field: &Response, text: &str) {
+    field.request_focus();
+    let mut state = egui::text_edit::TextEditState::load(ui.ctx(), field.id).unwrap_or_default();
+    let end = egui::text::CCursor::new(text.chars().count());
+    let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
+    state.cursor.set_char_range(Some(all));
+    state.store(ui.ctx(), field.id);
+}
+
 /// Centered modal with a title and a close button, shared by every dialog.
 ///
 /// Returns the content result and whether the user dismissed the dialog (close button, `Escape`

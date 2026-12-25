@@ -3398,6 +3398,14 @@ mod tests {
         frame_with_labels(ctx, app, vec![event(false)]);
     }
 
+    /// Types `text` wherever the keyboard is, once the screen has settled.
+    fn type_text(ctx: &egui::Context, app: &mut RustPassApp, text: &str) {
+        for _ in 0..4 {
+            frame_with_labels(ctx, app, Vec::new());
+        }
+        frame_with_labels(ctx, app, vec![egui::Event::Text(text.to_string())]);
+    }
+
     /// Clicks the button named `label`; dialogs are centered, so theirs wins over one behind.
     fn click_label(ctx: &egui::Context, app: &mut RustPassApp, label: &str) {
         // A tall dialog needs more frames than a small one to stop moving.
@@ -3434,6 +3442,36 @@ mod tests {
         let mut app = RustPassApp::new_for_test(ctx, args);
         app.settings.language = Language::English;
         app
+    }
+
+    #[test]
+    fn test_gui_unlock_screens_take_the_keyboard() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
+        app.settings.recent_databases = vec![PathBuf::from("Homelab.kdbx")];
+        app.welcome_mode = WelcomeMode::UnlockExisting;
+        type_text(&ctx, &mut app, "lost");
+        assert_eq!(app.welcome_pw, "", "no vault is chosen yet");
+        click_label(&ctx, &mut app, "Homelab.kdbx");
+        type_text(&ctx, &mut app, "first");
+        assert_eq!(app.welcome_pw, "first");
+
+        // Each time a vault gets locked, and only then.
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        for _ in 0..2 {
+            frame_with_labels(&ctx, &mut app, Vec::new());
+            let sess = app.active_session_mut().unwrap();
+            let db = sess.db.clone();
+            sess.path = Some(PathBuf::from("Homelab.kdbx"));
+            sess.lock();
+            type_text(&ctx, &mut app, "again");
+            let sess = app.active_session_mut().unwrap();
+            assert_eq!(sess.unlock_pw_buf, "again");
+            sess.unlock_pw_buf.clear();
+            sess.db = db;
+        }
     }
 
     #[test]
@@ -3932,6 +3970,8 @@ mod tests {
         // The view shows the broken variable of this vault only, and repairs it.
         app.trigger_action(PaletteAction::OpenProjects);
         click_label(&ctx, &mut app, "Choose the field for TOKEN");
+        // The keyboard is in the search, which leaves a single field.
+        type_text(&ctx, &mut app, "read_token");
         click_label(&ctx, &mut app, "rp://Monitoring/Grafana/READ_TOKEN");
         click_label(&ctx, &mut app, "Use this field");
         let env = std::fs::read_to_string(&env_file).unwrap();
@@ -3969,6 +4009,16 @@ mod tests {
         app.trigger_action(PaletteAction::AddEntry);
         press_key(&ctx, &mut app, Key::ArrowDown);
         let click = |app: &mut RustPassApp, label: &str| click_label(&ctx, app, label);
+
+        // The suggested name is there to be replaced.
+        click(&mut app, "New template");
+        type_text(&ctx, &mut app, "Camera");
+        click(&mut app, "Save");
+        assert_eq!(app.settings.templates.custom[0].name, "Camera");
+        app.settings.templates.custom.clear();
+        app.template_picker.open = false;
+        app.trigger_action(PaletteAction::AddEntry);
+        press_key(&ctx, &mut app, Key::ArrowDown);
 
         // A copy joins the list only once saved.
         click(&mut app, "Template options: Physical server");

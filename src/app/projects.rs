@@ -51,6 +51,8 @@ struct Rebind {
     variable: String,
     current: String,
     query: String,
+    /// The search takes the keyboard when the dialog opens.
+    focus: bool,
     selected: Option<String>,
     error: Option<String>,
 }
@@ -220,6 +222,9 @@ impl Rebind {
         t: &'static Texts,
     ) -> (bool, bool) {
         let (field, _) = input_field(ui, &mut self.query, false, t.prj_search, None, palette);
+        if std::mem::take(&mut self.focus) {
+            field.request_focus();
+        }
         if field.changed() {
             self.selected = None;
         }
@@ -364,6 +369,7 @@ impl RustPassApp {
                     variable: variable.name.clone(),
                     current: variable.reference.clone(),
                     query: String::new(),
+                    focus: true,
                     selected: None,
                     error: None,
                 });
