@@ -12,7 +12,7 @@ use crate::model::{Database, Entry, Group};
 use crate::reference::{
     CheckStatus, EntryLocator, EnvBinding, FieldSelector, Reference, StandardField,
     check_reference, custom_key_is_addressable, locate_entry, parse_env_file, parse_reference,
-    resolve, valid_name,
+    valid_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -317,29 +317,36 @@ pub fn project_dir(env_file: &Path) -> Result<PathBuf> {
 }
 
 impl Profile {
-    /// Resolves an approved binding. Callers must treat the value as a secret.
+    /// Entry of an approved binding.
     ///
     /// An entry that moved is followed by its identifier; another entry found at the approved
     /// path is never used.
-    pub(super) fn resolve<'a>(
+    pub(super) fn locate<'a>(
         &self,
         db: &'a Database,
         name: &str,
         raw: &str,
         reference: &Reference,
-    ) -> std::result::Result<&'a str, CheckStatus> {
+    ) -> std::result::Result<&'a Entry, CheckStatus> {
         let approved = self
             .bindings
             .get(name)
             .filter(|b| b.reference == raw)
             .ok_or(CheckStatus::Unapproved)?;
+        approved.locate(db, reference)
+    }
+}
+
+impl ApprovedBinding {
+    fn locate<'a>(
+        &self,
+        db: &'a Database,
+        reference: &Reference,
+    ) -> std::result::Result<&'a Entry, CheckStatus> {
         match locate_entry(db, &reference.entry) {
-            Ok(entry) if entry.uuid == approved.entry => resolve(db, reference),
+            Ok(entry) if entry.uuid == self.entry => Ok(entry),
             Ok(_) => Err(CheckStatus::EntryChanged),
-            Err(CheckStatus::MissingEntry) => {
-                let moved = Reference::uuid_to(approved.entry, reference.field.clone());
-                resolve(db, &moved)
-            }
+            Err(CheckStatus::MissingEntry) => locate_entry(db, &EntryLocator::Uuid(self.entry)),
             Err(status) => Err(status),
         }
     }

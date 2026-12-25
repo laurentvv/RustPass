@@ -341,7 +341,7 @@ pub enum CliCommand {
         database: Option<PathBuf>,
     },
 
-    /// Open a session, so that `read`, `check` and `init` stop asking for the password.
+    /// Open a session, so that `read`, `check`, `init` and `run` stop asking for the password.
     ///
     /// Prints a token to keep in the RUSTPASS_SESSION variable of the shell. Treat it as a secret.
     #[command(name = "unlock")]
@@ -363,6 +363,35 @@ pub enum CliCommand {
         /// Path to the `.kdbx` database (default: the one recorded in the profile).
         #[arg(required_unless_present = "profile")]
         database: Option<PathBuf>,
+    },
+
+    /// Run a program with the approved variables of a profile in its environment.
+    ///
+    /// Everything is checked first: if one variable is not ready, nothing starts. The program is
+    /// run directly, without a shell. Exit code: the one of the program, or 125 when RustPass
+    /// refuses, 126 when the program cannot start and 127 when it is not found.
+    #[command(name = "run")]
+    Run {
+        #[command(flatten)]
+        open: VaultOpenArgs,
+        /// Env file of `NAME=rp://...` assignments; its directory is the project.
+        #[arg(short = 'e', long = "env-file", default_value = crate::reference::DEFAULT_ENV_FILE)]
+        env_file: PathBuf,
+        /// Optional shared TOML manifest, for typed and optional variables.
+        #[arg(short = 'm', long = "manifest")]
+        manifest: Option<PathBuf>,
+        /// Profile approved with `init`; it also selects the database.
+        #[arg(long = "profile", default_value = crate::reference::profile::DEFAULT_PROFILE)]
+        profile: String,
+        /// Alternative location of the local profiles.
+        #[arg(long = "profile-store")]
+        profile_store: Option<PathBuf>,
+        /// Do not hide protected values in the output, and give the terminal to the program.
+        #[arg(long = "no-masking")]
+        no_masking: bool,
+        /// The program and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<std::ffi::OsString>,
     },
 
     /// End every session opened with `unlock`, from any shell.
