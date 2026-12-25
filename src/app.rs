@@ -3382,6 +3382,26 @@ mod tests {
         named.collect()
     }
 
+    /// All the text on screen, once it has settled.
+    fn painted_text(ctx: &egui::Context, app: &mut RustPassApp) -> String {
+        fn texts_of(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(text) => out.push_str(text.galley.text()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts_of(s, out)),
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        for _ in 0..4 {
+            text.clear();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
+            output.textures_delta.clear();
+            let shapes = output.shapes.iter();
+            shapes.for_each(|s| texts_of(&s.shape, &mut text));
+        }
+        text
+    }
+
     fn press_key(ctx: &egui::Context, app: &mut RustPassApp, key: Key) {
         let event = |pressed| egui::Event::Key {
             key,
@@ -3396,6 +3416,14 @@ mod tests {
         }
         frame_with_labels(ctx, app, vec![event(true)]);
         frame_with_labels(ctx, app, vec![event(false)]);
+    }
+
+    /// Types `text` wherever the keyboard is, once the screen has settled.
+    fn type_text(ctx: &egui::Context, app: &mut RustPassApp, text: &str) {
+        for _ in 0..4 {
+            frame_with_labels(ctx, app, Vec::new());
+        }
+        frame_with_labels(ctx, app, vec![egui::Event::Text(text.to_string())]);
     }
 
     /// Clicks the button named `label`; dialogs are centered, so theirs wins over one behind.
@@ -3434,6 +3462,36 @@ mod tests {
         let mut app = RustPassApp::new_for_test(ctx, args);
         app.settings.language = Language::English;
         app
+    }
+
+    #[test]
+    fn test_gui_unlock_screens_take_the_keyboard() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
+        app.settings.recent_databases = vec![PathBuf::from("Homelab.kdbx")];
+        app.welcome_mode = WelcomeMode::UnlockExisting;
+        type_text(&ctx, &mut app, "lost");
+        assert_eq!(app.welcome_pw, "", "no vault is chosen yet");
+        click_label(&ctx, &mut app, "Homelab.kdbx");
+        type_text(&ctx, &mut app, "first");
+        assert_eq!(app.welcome_pw, "first");
+
+        // Each time a vault gets locked, and only then.
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        for _ in 0..2 {
+            frame_with_labels(&ctx, &mut app, Vec::new());
+            let sess = app.active_session_mut().unwrap();
+            let db = sess.db.clone();
+            sess.path = Some(PathBuf::from("Homelab.kdbx"));
+            sess.lock();
+            type_text(&ctx, &mut app, "again");
+            let sess = app.active_session_mut().unwrap();
+            assert_eq!(sess.unlock_pw_buf, "again");
+            sess.unlock_pw_buf.clear();
+            sess.db = db;
+        }
     }
 
     #[test]
@@ -3628,13 +3686,6 @@ mod tests {
 
     #[test]
     fn test_gui_new_protected_field_is_masked_while_typed() {
-        fn texts_of(shape: &egui::Shape, out: &mut String) {
-            match shape {
-                egui::Shape::Text(text) => out.push_str(text.galley.text()),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts_of(s, out)),
-                _ => {}
-            }
-        }
         let ctx = egui::Context::default();
         let mut app = accessible_showcase(&ctx);
         app.trigger_action(PaletteAction::EditEntry);
@@ -3642,17 +3693,7 @@ mod tests {
         app.entry_editor.new_attr_val = "dummy-new-secret".to_string();
         let mut painted = |protected| {
             app.entry_editor.new_attr_protected = protected;
-            let mut text = String::new();
-            for _ in 0..4 {
-                text.clear();
-                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
-                output.textures_delta.clear();
-                output
-                    .shapes
-                    .iter()
-                    .for_each(|s| texts_of(&s.shape, &mut text));
-            }
-            text
+            painted_text(&ctx, &mut app)
         };
         assert!(!painted(true).contains("dummy-new-secret"));
         assert!(painted(false).contains("dummy-new-secret"));
@@ -3932,6 +3973,8 @@ mod tests {
         // The view shows the broken variable of this vault only, and repairs it.
         app.trigger_action(PaletteAction::OpenProjects);
         click_label(&ctx, &mut app, "Choose the field for TOKEN");
+        // The keyboard is in the search, which leaves a single field.
+        type_text(&ctx, &mut app, "read_token");
         click_label(&ctx, &mut app, "rp://Monitoring/Grafana/READ_TOKEN");
         click_label(&ctx, &mut app, "Use this field");
         let env = std::fs::read_to_string(&env_file).unwrap();
@@ -3951,6 +3994,39 @@ mod tests {
         assert!(app.project_view.is_none());
         assert_eq!(app.active_session().unwrap().selected_entry, Some(id));
 
+        // An entry written in the env file but not approved is the one that opens, and is guarded.
+        let other = {
+            let db = app.active_session_mut().unwrap().db.as_mut().unwrap();
+            let mut entry = Entry::new("Loki");
+            entry.password = ProtectedString::new("dummy-loki");
+            let other = entry.uuid;
+            db.add_entry_at_path("Monitoring/Loki", entry).unwrap();
+            other
+        };
+        let edited = "TOKEN=rp://Monitoring/Loki/password\nLITERAL=dummy-literal\n";
+        std::fs::write(&env_file, edited).unwrap();
+        assert_eq!(app.usages_of(&[other]).len(), 1);
+        assert_eq!(app.usages_of(&[id]).len(), 1);
+        app.trigger_action(PaletteAction::OpenProjects);
+        let shown = painted_text(&ctx, &mut app);
+        assert!(shown.contains("rp://Monitoring/Loki/password"));
+        assert!(shown.contains("value hidden") && !shown.contains("dummy-literal"));
+        click_label(&ctx, &mut app, "Open the entry of TOKEN");
+        assert_eq!(app.active_session().unwrap().selected_entry, Some(other));
+
+        // The warning about an entry does not follow into a new one.
+        app.trigger_action(PaletteAction::EditEntry);
+        let options = AppSettings::default().password_generator;
+        app.entry_editor
+            .open_new(Uuid::nil(), "", &options, KdbxVersion::default());
+        app.entry_editor.draft.title = "Fresh".to_string();
+        app.entry_editor.password_plain.clear();
+        click_label(&ctx, &mut app, "Save");
+        assert!(!app.entry_editor.open, "a new entry breaks no project");
+
+        app.active_session_mut()
+            .unwrap()
+            .select_entry(Some(id), false);
         app.trigger_action(PaletteAction::DeleteEntry);
         click_label(&ctx, &mut app, "Move to trash");
         assert!(trashed(&app));
@@ -3969,6 +4045,16 @@ mod tests {
         app.trigger_action(PaletteAction::AddEntry);
         press_key(&ctx, &mut app, Key::ArrowDown);
         let click = |app: &mut RustPassApp, label: &str| click_label(&ctx, app, label);
+
+        // The suggested name is there to be replaced.
+        click(&mut app, "New template");
+        type_text(&ctx, &mut app, "Camera");
+        click(&mut app, "Save");
+        assert_eq!(app.settings.templates.custom[0].name, "Camera");
+        app.settings.templates.custom.clear();
+        app.template_picker.open = false;
+        app.trigger_action(PaletteAction::AddEntry);
+        press_key(&ctx, &mut app, Key::ArrowDown);
 
         // A copy joins the list only once saved.
         click(&mut app, "Template options: Physical server");

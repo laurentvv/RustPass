@@ -190,6 +190,9 @@ impl EntryEditorModal {
             .map_or_else(|_| String::new(), |p| p.as_str().to_string());
         self.open = true;
         self.is_new = true;
+        // No project relies on an entry that does not exist yet.
+        self.used_by.clear();
+        self.confirm_broken = None;
         self.target_group_uuid = group_uuid;
         self.draft = entry;
         self.password_plain = initial_pw;

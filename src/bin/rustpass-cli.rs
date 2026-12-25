@@ -108,7 +108,7 @@ impl PromptReader {
             let pw = rpassword::read_password().map_err(RustPassError::Io)?;
             Ok(Zeroizing::new(pw))
         } else {
-            self.read_from_pipe = true;
+            let first = !std::mem::replace(&mut self.read_from_pipe, true);
             let mut line = Zeroizing::new(String::new());
             let n = self.reader.read_line(&mut line)?;
             if n == 0 && line.is_empty() {
@@ -120,6 +120,10 @@ impl PromptReader {
             }
             while line.ends_with('\n') || line.ends_with('\r') {
                 line.pop();
+            }
+            // Windows PowerShell on a UTF-8 console starts what it pipes with a byte order mark.
+            if first && line.starts_with('\u{feff}') {
+                line.drain(..'\u{feff}'.len_utf8());
             }
             Ok(line)
         }
@@ -182,14 +186,14 @@ impl PromptReader {
         let pw_opt = if open.no_password {
             None
         } else {
-            let prompt = format!("Enter password to unlock {}: ", db_path.display());
+            let prompt = format!("Enter password to unlock {}: ", plain_path(db_path));
             let secret = self.read_secret(&prompt, open.quiet)?;
             Some(secret.as_str().to_string())
         };
 
         let creds = MasterCredentials::new(pw_opt, open.key_file.as_deref())?;
         let db = Database::open(db_path, &creds)
-            .map_err(|e| e.with_context(format!("opening {}", db_path.display())))?;
+            .map_err(|e| e.with_context(format!("opening {}", plain_path(db_path))))?;
         Ok((db, creds))
     }
 }

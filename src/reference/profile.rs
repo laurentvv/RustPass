@@ -136,28 +136,6 @@ impl ProfileStore {
         self.profiles.iter().filter(move |p| p.database_id == id)
     }
 
-    /// Approved variables that rely on one of `entries` of the database `id`.
-    #[must_use]
-    pub fn usages(&self, id: Uuid, entries: &[Uuid]) -> Vec<Usage> {
-        let mut out = Vec::new();
-        for profile in self.of_database(id) {
-            for (variable, approved) in &profile.bindings {
-                if entries.contains(&approved.entry)
-                    && let Ok(reference) = parse_reference(&approved.reference)
-                {
-                    out.push(Usage {
-                        project: profile.project.clone(),
-                        profile: profile.name.clone(),
-                        variable: variable.clone(),
-                        entry: approved.entry,
-                        field: reference.field,
-                    });
-                }
-            }
-        }
-        out
-    }
-
     /// Adds `profile`, replacing the one with the same project and name.
     pub fn insert(&mut self, profile: Profile) {
         self.profiles
@@ -201,6 +179,46 @@ pub struct ProjectStatus {
 }
 
 impl Profile {
+    /// Entry behind the assignment `name=raw`: the approved one when this exact reference is
+    /// approved, else the one the reference points to. `None` when there is none in `db`.
+    #[must_use]
+    pub fn entry_of(&self, db: &Database, name: &str, raw: &str) -> Option<Uuid> {
+        let locator = match self.bindings.get(name).filter(|b| b.reference == raw) {
+            Some(approved) => EntryLocator::Uuid(approved.entry),
+            None => parse_reference(raw).ok()?.entry,
+        };
+        match locator {
+            EntryLocator::Uuid(id) => db.root.find_entry_by_uuid(id).map(|e| e.uuid),
+            path @ EntryLocator::Path { .. } => locate_entry(db, &path).ok().map(|e| e.uuid),
+        }
+    }
+
+    /// Variables that rely on one of `entries`, by their approval or by what the env file, read
+    /// into `env`, says today.
+    #[must_use]
+    pub fn usages(&self, db: &Database, env: &[EnvBinding], entries: &[Uuid]) -> Vec<Usage> {
+        let approved = self.bindings.iter().map(|(name, b)| (name, &b.reference));
+        let written = env.iter().map(|b| (&b.name, &b.value));
+        let mut out: Vec<Usage> = Vec::new();
+        for (name, raw) in approved.chain(written) {
+            if let Some(entry) = self.entry_of(db, name, raw).filter(|e| entries.contains(e))
+                && let Ok(reference) = parse_reference(raw)
+            {
+                let usage = Usage {
+                    project: self.project.clone(),
+                    profile: self.name.clone(),
+                    variable: name.clone(),
+                    entry,
+                    field: reference.field,
+                };
+                if !out.contains(&usage) {
+                    out.push(usage);
+                }
+            }
+        }
+        out
+    }
+
     /// Compares the env file with the approvals; `expected` holds the names of the example file.
     #[must_use]
     pub fn status(&self, bindings: &[EnvBinding], expected: &[String]) -> ProfileStatus {
@@ -246,7 +264,7 @@ pub struct Usage {
     pub profile: String,
     /// Variable name.
     pub variable: String,
-    /// Entry approved for the variable.
+    /// Entry the variable takes its value from.
     pub entry: Uuid,
     field: FieldSelector,
 }
@@ -270,7 +288,12 @@ impl Usage {
     #[must_use]
     pub fn list<'a>(usages: impl IntoIterator<Item = &'a Self>) -> String {
         const SHOWN: usize = 8;
-        let mut labels: Vec<String> = usages.into_iter().map(Self::label).collect();
+        let mut labels: Vec<String> = Vec::new();
+        for label in usages.into_iter().map(Self::label) {
+            if !labels.contains(&label) {
+                labels.push(label);
+            }
+        }
         if labels.len() > SHOWN {
             let more = labels.len() - SHOWN;
             labels.truncate(SHOWN);

@@ -5,7 +5,7 @@ use crate::layout::{Field, Layout, LineKind, Section, move_item};
 use crate::template::{attribute_label, section_label};
 use crate::ui::themes::VaultPalette;
 use crate::ui::vectors::Icon;
-use crate::ui::widgets::{accent_button, icon_button, semibold_text};
+use crate::ui::widgets::{accent_button, focus_selected, icon_button, semibold_text};
 use eframe::egui::{self, Align, FontId, RichText, vec2};
 
 /// Something that can be renamed in place.
@@ -330,17 +330,12 @@ impl LayoutEditor {
     fn rename_field(&mut self, ui: &mut egui::Ui, width: f32) -> Option<Change> {
         let rename = self.rename.as_mut()?;
         let field = egui::TextEdit::singleline(&mut rename.text).desired_width(width);
-        let mut output = field.show(ui);
+        let response = ui.add(field);
         if std::mem::take(&mut rename.focus) {
-            output.response.request_focus();
-            output.response.scroll_to_me(None);
-            // The whole name is selected: typing replaces it.
-            let end = egui::text::CCursor::new(rename.text.chars().count());
-            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), end);
-            output.state.cursor.set_char_range(Some(all));
-            output.state.store(ui.ctx(), output.response.id);
+            focus_selected(ui, &response, &rename.text);
+            response.scroll_to_me(None);
         }
-        output.response.lost_focus().then_some(Change::FinishRename)
+        response.lost_focus().then_some(Change::FinishRename)
     }
 
     fn start_rename(&mut self, layout: &Layout, target: Target, lang: Language) {

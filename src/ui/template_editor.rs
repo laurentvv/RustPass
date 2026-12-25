@@ -6,8 +6,8 @@ use crate::ui::layout_editor::{Change, LayoutEditor, Target, kinds};
 use crate::ui::themes::VaultPalette;
 use crate::ui::vectors::{Icon, keepass_icon};
 use crate::ui::widgets::{
-    DialogResult, accent_button, confirm_dialog, dialog_buttons, form_dialog, form_row,
-    icon_button, input_field, primary_button, semibold_text,
+    DialogResult, accent_button, confirm_dialog, dialog_buttons, focus_selected, form_dialog,
+    form_row, icon_button, input_field, primary_button, semibold_text,
 };
 use eframe::egui::{self, RichText};
 
@@ -140,7 +140,7 @@ impl TemplateEditor {
         form_row(ui, t.tpl_name, palette, |ui| {
             let (field, _) = input_field(ui, &mut self.draft.name, false, "", None, palette);
             if std::mem::take(&mut self.focus_name) {
-                field.request_focus();
+                focus_selected(ui, &field, &self.draft.name);
             }
         });
         form_row(ui, t.tpl_icon, palette, |ui| {
