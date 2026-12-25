@@ -2,6 +2,7 @@
 
 mod header;
 mod links;
+mod privacy;
 mod projects;
 mod vault_view;
 mod welcome;
@@ -17,7 +18,7 @@ use crate::search::SearchContext;
 use crate::settings::{AppSettings, ThemeChoice};
 use crate::template::{CustomTemplate, TEMPLATES, Template};
 use crate::totp::TotpConfig;
-use crate::ui::appearance::show_appearance_dialog;
+use crate::ui::appearance::{Page as PreferencesPage, Preferences, show_preferences};
 use crate::ui::fonts::configure_fonts;
 use crate::ui::modals::{
     DbSettingsModal, EntryEditorModal, GeneratorModal, SavedEntryPayload, SecurityAuditModal,
@@ -355,6 +356,8 @@ pub struct RustPassApp {
     show_shortcuts: bool,
     show_about: bool,
     show_appearance: bool,
+    preferences: Preferences,
+    privacy: privacy::Privacy,
     pending_close: Option<PendingClose>,
     pending_export: Option<(ExportFormat, &'static str)>,
     close_viewport_requested: bool,
@@ -375,6 +378,9 @@ impl RustPassApp {
     pub fn new(cc: &eframe::CreationContext<'_>, cli_args: GuiCliArgs) -> Self {
         configure_fonts(&cc.egui_ctx);
         let mut settings = AppSettings::load_for(cli_args.config.clone());
+        if settings.follow_system_language {
+            settings.language = Language::system_default();
+        }
         if let Some(ref raw_theme) = cli_args.theme
             && let Some(parsed) = ThemeChoice::from_cli_str(raw_theme)
         {
@@ -424,6 +430,8 @@ impl RustPassApp {
             show_shortcuts: false,
             show_about: false,
             show_appearance: false,
+            preferences: Preferences::default(),
+            privacy: privacy::Privacy::default(),
             pending_close: None,
             pending_export: None,
             close_viewport_requested: false,
@@ -483,7 +491,11 @@ impl RustPassApp {
                 "editor" => app.start_new_entry(Template::BuiltIn(&TEMPLATES[0]).duplicate("")),
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
-                "appearance" => app.trigger_action(PaletteAction::OpenAppearance),
+                "appearance" => {
+                    app.preferences.page = PreferencesPage::Appearance;
+                    app.trigger_action(PaletteAction::OpenAppearance);
+                }
+                "preferences" => app.trigger_action(PaletteAction::OpenAppearance),
                 "palette" => app.cmd_palette.show(),
                 _ => {}
             }
@@ -549,6 +561,8 @@ impl RustPassApp {
             show_shortcuts: false,
             show_about: false,
             show_appearance: false,
+            preferences: Preferences::default(),
+            privacy: privacy::Privacy::default(),
             pending_close: None,
             pending_export: None,
             close_viewport_requested: false,
@@ -587,7 +601,11 @@ impl RustPassApp {
                 "editor" => app.start_new_entry(Template::BuiltIn(&TEMPLATES[0]).duplicate("")),
                 "shortcuts" => app.show_shortcuts = true,
                 "settings" => app.trigger_action(PaletteAction::OpenDbSettings),
-                "appearance" => app.trigger_action(PaletteAction::OpenAppearance),
+                "appearance" => {
+                    app.preferences.page = PreferencesPage::Appearance;
+                    app.trigger_action(PaletteAction::OpenAppearance);
+                }
+                "preferences" => app.trigger_action(PaletteAction::OpenAppearance),
                 "palette" => app.cmd_palette.show(),
                 _ => {}
             }
@@ -1187,6 +1205,27 @@ impl RustPassApp {
         let ctrl_shift = Modifiers::COMMAND | Modifiers::SHIFT;
         let ctrl = Modifiers::COMMAND;
 
+        if self.show_appearance {
+            if consume(ctx, ctrl, Key::L) {
+                self.show_appearance = false;
+                self.lock_active_vault();
+            }
+            return;
+        }
+        if !self.generator_modal.open
+            && !self.audit_modal.open
+            && !self.db_settings_modal.open
+            && !self.show_shortcuts
+            && !self.show_about
+            && !self.group_dialog_open()
+            && self.pending_close.is_none()
+            && self.pending_export.is_none()
+            && consume(ctx, ctrl, Key::Comma)
+        {
+            self.trigger_action(PaletteAction::OpenAppearance);
+            return;
+        }
+
         if consume(ctx, ctrl_shift, Key::P) {
             self.cmd_palette.show();
             return;
@@ -1589,13 +1628,6 @@ impl RustPassApp {
                 self.pending_export = Some((ExportFormat::Html, "html"));
             }
             PaletteAction::OpenAppearance => self.show_appearance = true,
-            PaletteAction::ToggleLanguage => {
-                self.settings.language = match self.settings.language {
-                    Language::English => Language::French,
-                    Language::French => Language::English,
-                };
-                self.settings.save();
-            }
             PaletteAction::ShowShortcuts => {
                 self.show_shortcuts = true;
             }
@@ -1902,14 +1934,30 @@ impl RustPassApp {
             self.settings.language,
         );
         let t = texts(self.settings.language);
-        if show_appearance_dialog(
+        let masked = self.settings.mask_passwords_by_default;
+        let unlocked = self.active_session().is_some_and(|s| s.db.is_some());
+        let (changed, open_vault_settings) = show_preferences(
             &ctx,
             &mut self.show_appearance,
+            &mut self.preferences,
+            unlocked,
             &mut self.settings,
             &self.palette,
             t,
-        ) {
+        );
+        if open_vault_settings {
+            self.trigger_action(PaletteAction::OpenDbSettings);
+            ctx.request_repaint();
+        }
+        if changed {
+            if !masked && self.settings.mask_passwords_by_default {
+                for session in &mut self.sessions {
+                    session.reveal_inspector_pw = false;
+                    session.toggled_attrs.clear();
+                }
+            }
             self.apply_and_save_appearance(&ctx);
+            ctx.request_repaint();
         }
 
         if self.close_viewport_requested {
@@ -1925,7 +1973,10 @@ impl eframe::App for RustPassApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.poll_clipboard_and_autolock(ctx);
-        self.handle_shortcuts(ctx);
+        self.poll_privacy(ctx);
+        if !self.privacy.hidden {
+            self.handle_shortcuts(ctx);
+        }
 
         if self.settings.theme == ThemeChoice::FollowSystem {
             // One registry read + restyle at most every 5 s, never per frame.
@@ -1944,6 +1995,14 @@ impl eframe::App for RustPassApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.privacy.hidden {
+            // Skip the entire vault, including floating dialogs and search.
+            self.render_privacy(ui);
+            if self.close_viewport_requested {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
         self.render_frame(ui);
     }
 }

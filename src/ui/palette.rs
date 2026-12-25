@@ -31,7 +31,6 @@ pub enum PaletteAction {
     ExportXml,
     ExportHtml,
     OpenAppearance,
-    ToggleLanguage,
     ShowShortcuts,
 }
 
@@ -177,15 +176,9 @@ const ITEMS: &[PaletteItem] = &[
     },
     PaletteItem {
         action: PaletteAction::OpenAppearance,
-        label_en: "View: Appearance (theme, density, text size)",
-        label_fr: "Affichage : Apparence (thème, densité, taille du texte)",
-        shortcut: "",
-    },
-    PaletteItem {
-        action: PaletteAction::ToggleLanguage,
-        label_en: "View: Switch Language (English / Français)",
-        label_fr: "Affichage : Changer de langue (Français / English)",
-        shortcut: "",
+        label_en: "Preferences (language, appearance, security, privacy)",
+        label_fr: "Préférences (langue, apparence, sécurité, confidentialité)",
+        shortcut: if cfg!(target_os = "macos") { "Cmd+," } else { "Ctrl+," },
     },
     PaletteItem {
         action: PaletteAction::ShowShortcuts,
