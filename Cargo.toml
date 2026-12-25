@@ -1,6 +1,6 @@
 [package]
 name = "rustpass"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 authors = ["laurentvv"]
 description = "Clean-room high-security KDBX 3.1/4.0 password manager in pure Rust (GUI, CLI & Browser Proxy)"
