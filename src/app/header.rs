@@ -323,6 +323,7 @@ impl RustPassApp {
 
     fn render_view_menu(&mut self, ui: &mut egui::Ui) {
         let t = texts(self.settings.language);
+        self.privacy_menu(ui);
         if menu_item(ui, true, t.appearance_menu) {
             self.trigger_action(PaletteAction::OpenAppearance);
         }
