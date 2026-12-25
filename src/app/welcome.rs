@@ -474,7 +474,6 @@ fn error_line(ui: &mut egui::Ui, error: &str, palette: &VaultPalette) {
     });
 }
 
-/// Password input with its own visibility toggle; returns whether the toggle was clicked.
 /// Gives the keyboard to the master password when the unlock screen of `vault` appears.
 ///
 /// Only then: a text box the user is typing in, such as the path, keeps the keyboard.
@@ -492,6 +491,7 @@ fn focus_when_shown(ui: &egui::Ui, field: &egui::Response, vault: &str) {
     }
 }
 
+/// Password input with its own visibility toggle; returns whether the toggle was clicked.
 fn password_field(
     ui: &mut egui::Ui,
     value: &mut String,
