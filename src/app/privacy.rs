@@ -73,6 +73,12 @@ impl RustPassApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(palette.bg_canvas))
             .show(root, |ui| {
+                #[cfg(target_os = "macos")]
+                if !ui.ctx().input(|i| i.viewport().fullscreen == Some(true)) {
+                    let mut row = ui.max_rect();
+                    row.max.y = row.min.y + 34.0 / ui.ctx().zoom_factor();
+                    self.paint_mac_title(ui, row);
+                }
                 ui.vertical_centered(|ui| {
                     ui.add_space((ui.available_height() * 0.5 - 104.0).max(0.0));
                     let (logo, _) = ui.allocate_exact_size(vec2(54.0, 64.0), egui::Sense::hover());
