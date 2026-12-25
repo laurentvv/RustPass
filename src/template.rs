@@ -1,4 +1,4 @@
-//! Built-in entry templates: which fields a new entry starts with.
+//! Entry templates, built-in or made by the user: which fields a new entry starts with.
 //!
 //! Templates live in the application only. An entry created from one is an ordinary `KDBX` entry:
 //! extra fields are plain custom attributes, so `KeePass` and `KeePassXC` read them as usual, and
@@ -7,6 +7,7 @@
 
 use crate::i18n::Language;
 use crate::layout::{Field, Layout, LineKind, Section};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Text available in both interface languages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,6 +395,181 @@ pub const TEMPLATES: &[EntryTemplate] = &[
     },
 ];
 
+/// Template made by the user, kept in the local settings. It names fields and never holds a value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomTemplate {
+    pub id: String,
+    pub name: String,
+    /// Standard `KeePass` icon number given to the entry.
+    #[serde(default)]
+    pub icon_id: u32,
+    /// See [`EntryTemplate::suggest_credentials`].
+    #[serde(default)]
+    pub suggest_credentials: bool,
+    #[serde(default)]
+    pub layout: Layout,
+}
+
+impl CustomTemplate {
+    #[must_use]
+    pub fn new(name: &str) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            icon_id: 0,
+            suggest_credentials: false,
+            layout: Layout::default(),
+        }
+    }
+}
+
+/// One template of the list, whoever made it.
+#[derive(Debug, Clone, Copy)]
+pub enum Template<'a> {
+    BuiltIn(&'static EntryTemplate),
+    Custom(&'a CustomTemplate),
+}
+
+impl<'a> Template<'a> {
+    /// Stable name used by the settings: the English one for a built-in template.
+    #[must_use]
+    pub fn id(&self) -> &'a str {
+        match self {
+            Self::BuiltIn(t) => t.name.en,
+            Self::Custom(t) => &t.id,
+        }
+    }
+
+    #[must_use]
+    pub fn name(&self, lang: Language) -> &'a str {
+        match self {
+            Self::BuiltIn(t) => t.name.get(lang),
+            Self::Custom(t) => &t.name,
+        }
+    }
+
+    #[must_use]
+    pub const fn icon_id(&self) -> u32 {
+        match self {
+            Self::BuiltIn(t) => t.icon_id,
+            Self::Custom(t) => t.icon_id,
+        }
+    }
+
+    /// Editable copy with its own identity.
+    #[must_use]
+    pub fn duplicate(&self, name: &str) -> CustomTemplate {
+        let copy = CustomTemplate::new(name);
+        match self {
+            Self::BuiltIn(t) => CustomTemplate {
+                icon_id: t.icon_id,
+                suggest_credentials: t.suggest_credentials,
+                layout: t.layout(),
+                ..copy
+            },
+            Self::Custom(t) => CustomTemplate {
+                id: copy.id,
+                name: copy.name,
+                ..(*t).clone()
+            },
+        }
+    }
+}
+
+/// The user's templates and the way the list is arranged.
+///
+/// Built-in templates are part of the application: they can be hidden, never lost.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TemplateSettings {
+    #[serde(deserialize_with = "readable_templates")]
+    pub custom: Vec<CustomTemplate>,
+    /// Identifiers in display order; templates missing from it come last.
+    pub order: Vec<String>,
+    pub hidden: Vec<String>,
+}
+
+/// Skips the templates that cannot be read, so that one of them never costs all preferences.
+fn readable_templates<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<CustomTemplate>, D::Error> {
+    let items = Vec::<serde_json::Value>::deserialize(d)?;
+    let read = |item| match serde_json::from_value(item) {
+        Ok(template) => Some(template),
+        Err(e) => {
+            eprintln!("warning: an entry template of the settings was skipped ({e})");
+            None
+        }
+    };
+    Ok(items.into_iter().filter_map(read).collect())
+}
+
+impl TemplateSettings {
+    /// Every template in display order, hidden ones included.
+    #[must_use]
+    pub fn all(&self) -> Vec<Template<'_>> {
+        let mut list: Vec<Template<'_>> = TEMPLATES.iter().map(Template::BuiltIn).collect();
+        list.extend(self.custom.iter().map(Template::Custom));
+        let rank = |t: &Template<'_>| {
+            let place = self.order.iter().position(|id| id == t.id());
+            place.unwrap_or(usize::MAX)
+        };
+        list.sort_by_key(rank);
+        list
+    }
+
+    /// The templates offered by the picker, in display order.
+    #[must_use]
+    pub fn shown(&self, with_hidden: bool) -> Vec<Template<'_>> {
+        let mut list = self.all();
+        list.retain(|t| with_hidden || !self.is_hidden(t.id()));
+        list
+    }
+
+    #[must_use]
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.hidden.iter().any(|h| h == id)
+    }
+
+    /// Hides or shows a template. The last visible one stays: the list is never empty.
+    pub fn set_hidden(&mut self, id: &str, hidden: bool) {
+        self.hidden.retain(|h| h != id);
+        if hidden && self.shown(false).len() > 1 {
+            self.hidden.push(id.to_string());
+        }
+    }
+
+    /// Puts the template `id` right after, or right before, the template `other`.
+    pub fn place(&mut self, id: &str, other: &str, after: bool) {
+        let all = self.all();
+        let mut order: Vec<String> = all.iter().map(|t| t.id().to_string()).collect();
+        order.retain(|o| o != id);
+        if let Some(index) = order.iter().position(|o| o == other) {
+            order.insert(index + usize::from(after), id.to_string());
+            self.order = order;
+        }
+    }
+
+    /// Adds `template`, or replaces the one with the same identity.
+    pub fn save(&mut self, template: CustomTemplate) {
+        match self.custom.iter_mut().find(|t| t.id == template.id) {
+            Some(existing) => *existing = template,
+            None => self.custom.push(template),
+        }
+    }
+
+    /// Deletes a template made by the user; built-in ones are left alone.
+    pub fn delete(&mut self, id: &str) {
+        let before = self.custom.len();
+        self.custom.retain(|t| t.id != id);
+        if self.custom.len() < before {
+            self.order.retain(|o| o != id);
+            self.hidden.retain(|h| h != id);
+            if self.shown(false).is_empty() {
+                self.hidden.clear();
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,5 +615,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn arranging_the_list_never_loses_a_template() {
+        let mut settings = TemplateSettings::default();
+        let ids = |s: &TemplateSettings, hidden: bool| -> Vec<String> {
+            let list = s.shown(hidden);
+            list.iter().map(|t| t.id().to_string()).collect()
+        };
+        let built_in = ids(&settings, true);
+        let mine = Template::BuiltIn(&TEMPLATES[1]).duplicate("Mine");
+        let id = mine.id.clone();
+        settings.save(mine);
+        assert_eq!(ids(&settings, true).last(), Some(&id));
+
+        settings.place(&id, "Login", false);
+        assert_eq!(
+            ids(&settings, false)[..2],
+            [id.clone(), "Login".to_string()]
+        );
+        settings.place(&id, "Physical server", true);
+        assert_eq!(ids(&settings, false)[2], id);
+
+        for hidden in &built_in {
+            settings.set_hidden(hidden, true);
+        }
+        assert_eq!(ids(&settings, false), std::slice::from_ref(&id));
+        settings.set_hidden(&id, true);
+        assert_eq!(
+            ids(&settings, false),
+            std::slice::from_ref(&id),
+            "the last one stays"
+        );
+        settings.delete("Login");
+        settings.delete(&id);
+        assert_eq!(
+            ids(&settings, false),
+            built_in,
+            "built-in templates come back"
+        );
+    }
+
+    #[test]
+    fn unreadable_templates_do_not_cost_the_others() {
+        let mine = CustomTemplate::new("Mine");
+        let json = serde_json::json!({
+            "custom": [{"name": 3}, mine, {"id": "x", "name": "x", "layout": {"later": 1}}],
+        });
+        let settings: TemplateSettings = serde_json::from_value(json).expect("readable");
+        assert_eq!(settings.custom, [mine]);
     }
 }

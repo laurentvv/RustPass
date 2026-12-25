@@ -55,6 +55,18 @@ pub fn is_reserved(name: &str) -> bool {
         || name.starts_with(crate::model::ADDITIONAL_URL_PREFIX)
 }
 
+/// Every kind of field with its name.
+#[must_use]
+pub const fn kinds(t: &'static Texts) -> [(LineKind, &'static str); 5] {
+    [
+        (LineKind::Text, t.lay_kind_text),
+        (LineKind::Secret, t.lay_kind_secret),
+        (LineKind::Website, t.lay_kind_website),
+        (LineKind::Multiline, t.lay_kind_multiline),
+        (LineKind::SecretMultiline, t.lay_kind_secret_multiline),
+    ]
+}
+
 struct Rename {
     target: Target,
     text: String,
@@ -65,9 +77,19 @@ struct Rename {
 #[derive(Default)]
 pub struct LayoutEditor {
     rename: Option<Rename>,
+    /// Edits a template: fields have no value, and none stays outside of a section.
+    template: bool,
 }
 
 impl LayoutEditor {
+    #[must_use]
+    pub fn for_template() -> Self {
+        Self {
+            rename: None,
+            template: true,
+        }
+    }
+
     #[must_use]
     pub const fn is_renaming(&self) -> bool {
         self.rename.is_some()
@@ -118,7 +140,12 @@ impl LayoutEditor {
                         item(ui, down, t.lay_down, Change::MoveSection(index, true));
                         ui.separator();
                         let remove = Change::RemoveSection(index);
-                        item(ui, true, t.lay_remove_section, remove);
+                        let label = if self.template {
+                            t.lay_delete_section
+                        } else {
+                            t.lay_remove_section
+                        };
+                        item(ui, true, label, remove);
                     }
                 });
             });
@@ -199,9 +226,11 @@ impl LayoutEditor {
                         let asked = Change::MoveFieldTo(name(), Some(index));
                         ui.push_id(index, |ui| item(ui, elsewhere, label, asked));
                     }
-                    ui.separator();
-                    let asked = Change::MoveFieldTo(name(), None);
-                    item(ui, place.is_some(), t.lay_no_section, asked);
+                    if !self.template {
+                        ui.separator();
+                        let asked = Change::MoveFieldTo(name(), None);
+                        item(ui, place.is_some(), t.lay_no_section, asked);
+                    }
                 });
             }
             ui.separator();
@@ -221,13 +250,7 @@ impl LayoutEditor {
         let mut change = None;
         let add = accent_button(ui, Some(Icon::Plus), t.lay_add_field, palette);
         egui::Popup::menu(&add).show(|ui| {
-            for (kind, label) in [
-                (LineKind::Text, t.lay_kind_text),
-                (LineKind::Secret, t.lay_kind_secret),
-                (LineKind::Website, t.lay_kind_website),
-                (LineKind::Multiline, t.lay_kind_multiline),
-                (LineKind::SecretMultiline, t.lay_kind_secret_multiline),
-            ] {
+            for (kind, label) in kinds(t) {
                 if ui.button(label).clicked() {
                     change = Some(Change::AddField(index, kind));
                 }
