@@ -499,6 +499,215 @@ pub fn focus_selected(ui: &Ui, field: &Response, text: &str) {
     state.store(ui.ctx(), field.id);
 }
 
+/// Shared settings navigation and fixed footer. The body scrolls independently per page.
+pub(super) fn settings_panes<P: Copy + PartialEq, R>(
+    ui: &mut Ui,
+    palette: &VaultPalette,
+    pages: &[(P, Icon, &str)],
+    current: P,
+    body: impl FnOnce(&mut Ui, P) -> R,
+    footer: impl FnOnce(&mut Ui, R),
+) {
+    let height = (ui.ctx().content_rect().height() - 144.0).clamp(200.0, 488.0);
+    let width = ui.available_width();
+    let side = (width * 0.24).clamp(158.0, 192.0);
+    let gap = 16.0;
+    let main = (width - side - gap).max(300.0);
+    let mut index = pages.iter().position(|item| item.0 == current).unwrap_or(0);
+    ui.spacing_mut().item_spacing.x = gap;
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(vec2(side, height), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(side);
+            ui.set_height(height);
+            egui::ScrollArea::vertical()
+                .id_salt("settings_nav")
+                .show(ui, |ui| {
+                    for (i, &(_, icon, title)) in pages.iter().enumerate() {
+                        if nav_row(ui, icon, title, i == index, None, palette).clicked() {
+                            index = i;
+                        }
+                    }
+                });
+        });
+        let (page, _, title) = pages[index];
+        ui.allocate_ui_with_layout(vec2(main, height), Layout::top_down(Align::Min), |ui| {
+            egui::Frame::NONE
+                .fill(palette.bg_canvas)
+                .corner_radius(10.0)
+                .inner_margin(16.0)
+                .show(ui, |ui| {
+                    ui.set_width(main - 32.0);
+                    ui.set_height(height - 32.0);
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    ui.label(semibold_text(title, 19.0).color(palette.text_primary));
+                    card_divider(ui, palette);
+                    let body_height = (ui.available_height() - 48.0).max(70.0);
+                    let result = egui::ScrollArea::vertical()
+                        .id_salt(("settings_body", index))
+                        .auto_shrink([false, false])
+                        .max_height(body_height)
+                        .show(ui, |ui| ui.push_id(index, |ui| body(ui, page)).inner);
+                    footer(ui, result.inner);
+                });
+        });
+    });
+}
+
+/// Keep the native button's sizing, keyboard input and accessibility. Paint
+/// the background behind its label once the current pointer state is known.
+fn settings_action(
+    ui: &mut Ui,
+    button: egui::Button<'_>,
+    palette: &VaultPalette,
+    primary: bool,
+    enabled: bool,
+) -> bool {
+    let background = ui.painter().add(Shape::Noop);
+    let button = button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE);
+    let response = ui.add_enabled(enabled, button);
+    let (fill, stroke) = if !response.enabled() {
+        (mix(palette.bg_canvas, palette.accent, 0.32), Stroke::NONE)
+    } else {
+        let down = response.is_pointer_button_down_on();
+        let hot = response.hovered() || response.has_focus() || down;
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if primary {
+            let shade = if palette.dark {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            };
+            let fill = if down {
+                mix(palette.accent, shade, 0.48)
+            } else if hot {
+                mix(palette.accent, shade, 0.32)
+            } else {
+                palette.accent
+            };
+            (fill, Stroke::NONE)
+        } else if hot {
+            let weight = if down { 0.24 } else { 0.13 };
+            let fill = mix(palette.bg_canvas, palette.accent, weight);
+            (fill, Stroke::new(1.0, palette.accent))
+        } else {
+            (Color32::TRANSPARENT, Stroke::new(1.0, palette.border))
+        }
+    };
+    ui.painter().set(
+        background,
+        egui::epaint::RectShape::new(
+            response.rect,
+            CornerRadius::same(9),
+            fill,
+            stroke,
+            StrokeKind::Inside,
+        ),
+    );
+    focus_ring(ui, &response, response.rect.expand(2.0), 11.0, palette);
+    response.clicked()
+}
+
+pub(super) fn settings_secondary(ui: &mut Ui, label: &str, palette: &VaultPalette) -> bool {
+    settings_action(ui, secondary_button(label, palette), palette, false, true)
+}
+
+/// Reserve the actions first so long translations cannot push them off screen.
+pub(super) fn settings_footer(
+    ui: &mut Ui,
+    palette: &VaultPalette,
+    hint: &str,
+    confirm: &str,
+    cancel: Option<&str>,
+    enabled: bool,
+) -> (bool, bool) {
+    let size = vec2(ui.available_width(), 40.0);
+    ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+        let ok = settings_action(ui, primary_button(confirm, palette), palette, true, enabled);
+        let cancelled = cancel.is_some_and(|label| settings_secondary(ui, label, palette));
+        if !hint.is_empty() {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let text = RichText::new(hint).size(13.0).color(palette.text_muted);
+                ui.add(egui::Label::new(text).truncate())
+                    .on_hover_text(hint);
+            });
+        }
+        (ok, cancelled)
+    })
+    .inner
+}
+
+pub(super) fn setting(
+    ui: &mut Ui,
+    title: &str,
+    hint: &str,
+    control_width: f32,
+    palette: &VaultPalette,
+    control: impl FnOnce(&mut Ui),
+) {
+    ui.add_space(5.0);
+    let width = ui.available_width();
+    let label_width = (width - control_width - ui.spacing().item_spacing.x).max(80.0);
+    ui.horizontal_top(|ui| {
+        let layout = if hint.is_empty() {
+            Layout::left_to_right(Align::Center)
+        } else {
+            Layout::top_down(Align::Min)
+        };
+        let labels = ui.allocate_ui_with_layout(vec2(label_width, 32.0), layout, |ui| {
+            ui.set_width(label_width);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let label = semibold_text(title, 15.0).color(palette.text_primary);
+            ui.add(egui::Label::new(label).selectable(false).wrap());
+            if !hint.is_empty() {
+                let text = RichText::new(hint).size(13.0).color(palette.text_muted);
+                ui.add(egui::Label::new(text).selectable(false).wrap());
+            }
+        });
+        let size = vec2(control_width, labels.response.rect.height().max(32.0));
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), control);
+    });
+    ui.add_space(5.0);
+}
+
+pub(super) fn switch(
+    ui: &mut Ui,
+    value: &mut bool,
+    title: &str,
+    hint: &str,
+    palette: &VaultPalette,
+) {
+    // A single accessible target covers both the caption and the switch.
+    let row = ui.scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+        setting(ui, title, hint, 46.0, palette, |ui| {
+            ui.allocate_space(vec2(42.0, 24.0));
+        });
+    });
+    let mut response = row.response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        *value = !*value;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), *value, title));
+    let center = response.rect.right_center() - vec2(21.0, 0.0);
+    let rect = Rect::from_center_size(center, vec2(42.0, 24.0));
+    let t = ui.ctx().animate_bool_with_time(response.id, *value, 0.12);
+    let track = mix(palette.border, palette.accent, t);
+    let thumb = mix(palette.text_primary, palette.on_accent, t);
+    let x = rect.left() + 12.0 + t * 18.0;
+    ui.painter().rect_filled(rect, 12.0, track);
+    ui.painter().circle_filled(pos2(x, center.y), 9.0, thumb);
+    if response.has_focus() || response.hovered() {
+        ui.painter().rect_stroke(
+            rect.expand(2.0),
+            14.0,
+            Stroke::new(1.0, palette.accent),
+            StrokeKind::Outside,
+        );
+    }
+}
+
 /// Centered modal with a title and a close button, shared by every dialog.
 ///
 /// Returns the content result and whether the user dismissed the dialog (close button, `Escape`
@@ -764,6 +973,34 @@ mod tests {
     use super::*;
     use crate::settings::ThemeChoice;
     use crate::ui::themes::resolve_palette;
+
+    #[test]
+    fn clicking_the_switch_caption_toggles_exactly_once() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::configure_fonts(&ctx);
+        let palette = resolve_palette(ThemeChoice::RelayDark);
+        let mut value = false;
+        let mut pos = egui::Pos2::ZERO;
+        for pressed in [None, Some(true), Some(false), None] {
+            let mut input = egui::RawInput::default();
+            if let Some(pressed) = pressed {
+                input.events.push(egui::Event::PointerMoved(pos));
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.set_width(360.0);
+                pos = ui.next_widget_position() + vec2(12.0, 18.0);
+                switch(ui, &mut value, "Auto-save", "", &palette);
+            });
+            output.textures_delta.clear();
+        }
+        assert!(value);
+    }
 
     /// WCAG relative-luminance contrast ratio.
     fn contrast(a: Color32, b: Color32) -> f32 {
