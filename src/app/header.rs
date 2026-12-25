@@ -4,7 +4,6 @@ use super::{BackgroundVaultOp, PendingClose, RustPassApp, SidebarFilter};
 use crate::i18n::{Language, fill, texts};
 use crate::io::{ExportFormat, import_csv_into, import_keepass_xml};
 use crate::model::Database;
-use crate::settings::ThemeChoice;
 use crate::ui::palette::PaletteAction;
 use crate::ui::themes::{apply_appearance, mix};
 use crate::ui::vectors::{Icon, paint_icon, paint_logo};
@@ -67,6 +66,8 @@ impl RustPassApp {
 
     /// Header plus, when several vaults are open, the vault tab strip.
     pub(super) fn render_top_bars(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
+        #[cfg(not(target_os = "macos"))]
+        let _ = ctx;
         let palette = self.palette;
         // AppKit keeps the title and traffic lights at native scale. Reserve
         // their row independently of RustPass text zoom, except in full screen.
@@ -94,7 +95,7 @@ impl RustPassApp {
                 let toolbar = Rect::from_min_max(rect.min + vec2(0.0, title_inset), rect.max);
                 #[cfg(target_os = "macos")]
                 self.paint_mac_title(ui, Rect::from_min_max(rect.min, toolbar.right_top()));
-                self.render_header(ui, ctx, toolbar.shrink2(vec2(16.0, 0.0)));
+                self.render_header(ui, toolbar.shrink2(vec2(16.0, 0.0)));
             });
 
         if self.sessions.len() > 1 {
@@ -108,7 +109,7 @@ impl RustPassApp {
         }
     }
 
-    fn render_header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect) {
+    fn render_header(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let t = texts(self.settings.language);
         let palette = self.palette;
         let unlocked = self.active_session().is_some_and(|s| s.db.is_some());
@@ -152,14 +153,12 @@ impl RustPassApp {
         if unlocked && icon_button(&mut right, Icon::Lock, &palette, t.lock_vault).clicked() {
             self.lock_active_vault();
         }
-        let (theme_icon, theme_tip, next_theme) = if palette.dark {
-            (Icon::Sun, t.switch_to_light, ThemeChoice::WorkspaceLight)
-        } else {
-            (Icon::Moon, t.switch_to_dark, ThemeChoice::RelayDark)
+        let tip = match self.settings.language {
+            Language::English => "Preferences",
+            Language::French => "Préférences",
         };
-        if icon_button(&mut right, theme_icon, &palette, theme_tip).clicked() {
-            self.settings.theme = next_theme;
-            self.apply_and_save_appearance(ctx);
+        if icon_button(&mut right, Icon::Settings, &palette, tip).clicked() {
+            self.trigger_action(PaletteAction::OpenAppearance);
         }
         if unlocked {
             if accent_button(&mut right, Some(Icon::Plus), t.tb_add_entry, &palette)
@@ -372,21 +371,18 @@ impl RustPassApp {
     }
 
     fn render_view_menu(&mut self, ui: &mut egui::Ui) {
-        let t = texts(self.settings.language);
-        self.privacy_menu(ui);
-        if menu_item(ui, true, t.appearance_menu) {
+        let (prefs, hide) = match self.settings.language {
+            Language::English => ("Preferences…", "Hide now"),
+            Language::French => ("Préférences…", "Masquer maintenant"),
+        };
+        let key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        if menu_item(ui, true, &format!("{prefs}    {key}+,")) {
             self.trigger_action(PaletteAction::OpenAppearance);
         }
-        ui.menu_button(t.language_menu, |ui| {
-            for l in [Language::French, Language::English] {
-                if ui
-                    .radio_value(&mut self.settings.language, l, l.label())
-                    .clicked()
-                {
-                    self.settings.save();
-                }
-            }
-        });
+        if menu_item(ui, true, &format!("{hide}    {key}+Shift+Y")) {
+            self.privacy.hidden = true;
+            ui.ctx().request_repaint();
+        }
     }
 
     fn render_database_menu(&mut self, ui: &mut egui::Ui, unlocked: bool) {

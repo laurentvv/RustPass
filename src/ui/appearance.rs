@@ -1,6 +1,6 @@
-//! Appearance dialog: theme previews, system theme, density and text size, applied live.
+//! Application preferences. Vault-specific options stay in the database dialog.
 
-use crate::i18n::Texts;
+use crate::i18n::{Language, Texts};
 use crate::settings::{AppSettings, ThemeChoice, UiDensity};
 use crate::ui::themes::{VaultPalette, concrete_theme, resolve_palette};
 use crate::ui::vectors::{Icon, paint_icon};
@@ -17,10 +17,19 @@ const COLUMNS: usize = 4;
 const TEXT_SIZES: std::ops::RangeInclusive<u16> = 90..=120;
 const TEXT_SIZE_STEP: u16 = 10;
 
-/// Shows the dialog and returns `true` when a preference changed and must be applied and saved.
-pub fn show_appearance_dialog(
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    General,
+    Appearance,
+    Security,
+    Privacy,
+}
+
+pub fn show_preferences(
     ctx: &egui::Context,
     open: &mut bool,
+    page: &mut Page,
     settings: &mut AppSettings,
     palette: &VaultPalette,
     t: &Texts,
@@ -28,55 +37,185 @@ pub fn show_appearance_dialog(
     if !*open {
         return false;
     }
-    let before = (settings.theme, settings.density, settings.font_scale_pct);
+    let snapshot = |s: &AppSettings| {
+        (
+            s.theme, s.density, s.font_scale_pct, s.language, s.auto_save_on_change,
+            s.auto_lock_idle_seconds, s.clipboard_clear_seconds, s.mask_passwords_by_default,
+            s.screen_privacy,
+        )
+    };
+    let before = snapshot(settings);
+    let tr = |en: &'static str, fr: &'static str| {
+        if t.lang == Language::French { fr } else { en }
+    };
+    let pages = [
+        (Page::General, tr("General", "Général")),
+        (Page::Appearance, t.appearance_title),
+        (Page::Security, tr("Security", "Sécurité")),
+        (Page::Privacy, tr("Privacy", "Confidentialité")),
+    ];
     let (done, dismissed) = modal_dialog(
         ctx,
-        "appearance",
-        t.appearance_title,
-        640.0,
+        "preferences",
+        tr("Preferences", "Préférences"),
+        650.0,
         palette,
         |ui| {
-            // Scoped: the card spacing must not reach the rows below.
-            ui.scope(|ui| theme_grid(ui, &mut settings.theme, palette));
-            ui.add_space(8.0);
-            card_divider(ui, palette);
-            form_row(ui, t.appearance_follow_system, palette, |ui| {
-                let mut follow = settings.theme == ThemeChoice::FollowSystem;
-                if ui.checkbox(&mut follow, t.appearance_follow_hint).changed() {
-                    settings.theme = with_system_theme(settings.theme, follow);
-                }
-            });
-            form_row(ui, t.density_menu, palette, |ui| {
-                let choices = [
-                    (UiDensity::Compact, t.density_compact),
-                    (UiDensity::Standard, t.density_standard),
-                    (UiDensity::Comfortable, t.density_comfortable),
-                ];
-                if let Some(density) = segmented(ui, settings.density, &choices, palette) {
-                    settings.density = density;
-                }
-            });
-            form_row(ui, t.font_size_menu, palette, |ui| {
-                text_size_stepper(ui, &mut settings.font_scale_pct, palette, t);
-            });
+            if let Some(next) = segmented(ui, *page, &pages, palette) {
+                *page = next;
+            }
+            ui.add_space(12.0);
+            let height = (ctx.content_rect().height() - 205.0).clamp(120.0, 366.0);
+            egui::ScrollArea::vertical()
+                .id_salt(("preferences", *page as u8))
+                .auto_shrink([false, false])
+                .max_height(height)
+                .show(ui, |ui| {
+                    let hint = |ui: &mut Ui, label: &str| {
+                        ui.label(RichText::new(label).small().color(palette.text_muted));
+                    };
+                    let heading = |ui: &mut Ui, label: &str| {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(label).strong().size(16.0).color(palette.text_primary));
+                        ui.add_space(4.0);
+                    };
+                    match *page {
+                        Page::General => {
+                            heading(ui, tr("Interface language", "Langue de l’interface"));
+                            let languages = [
+                                (Language::English, "English"),
+                                (Language::French, "Français"),
+                            ];
+                            if let Some(lang) = segmented(ui, settings.language, &languages, palette) {
+                                settings.language = lang;
+                            }
+                            ui.add_space(16.0);
+                            heading(ui, tr("Saving entries", "Enregistrement des entrées"));
+                            ui.checkbox(&mut settings.auto_save_on_change, tr(
+                                "Save the vault automatically after entry changes",
+                                "Enregistrer le coffre après chaque modification d’entrée",
+                            ));
+                            hint(ui, tr(
+                                "Applies to entry edits in a vault that already has a file.",
+                                "S’applique aux modifications dans un coffre déjà enregistré.",
+                            ));
+                            ui.add_space(16.0);
+                            heading(ui, tr("Vault settings", "Paramètres du coffre"));
+                            hint(ui, tr(
+                                "To change encryption or the master password, open Vault settings in the sidebar of the unlocked vault.",
+                                "Pour modifier le chiffrement ou le mot de passe maître, ouvrez les paramètres du coffre déverrouillé dans la barre latérale.",
+                            ));
+                        }
+                        Page::Appearance => appearance_page(ui, settings, palette, t),
+                        Page::Security => {
+                            let off = tr("Off", "Désactivé");
+                            heading(ui, tr("Lock after inactivity", "Verrouiller après inactivité"));
+                            timer(ui, &mut settings.auto_lock_idle_seconds, &[
+                                (60, "1 min"), (300, "5 min"), (600, "10 min"),
+                                (900, "15 min"), (1800, "30 min"), (0, off),
+                            ], palette);
+                            if settings.auto_lock_idle_seconds == 0 {
+                                hint(ui, tr("Remember to lock the vault manually.", "Pensez à verrouiller le coffre manuellement."));
+                            }
+                            ui.add_space(12.0);
+                            heading(ui, tr("Clear copied secrets", "Effacer les secrets copiés"));
+                            timer(ui, &mut settings.clipboard_clear_seconds, &[
+                                (10, "10 s"), (12, "12 s"), (30, "30 s"), (60, "60 s"), (0, off),
+                            ], palette);
+                            hint(ui, if settings.clipboard_clear_seconds == 0 {
+                                tr("Copied secrets may stay on the clipboard.", "Les secrets peuvent rester dans le presse-papiers.")
+                            } else {
+                                tr("Applies to the next secret you copy.", "S’applique au prochain secret copié.")
+                            });
+                            ui.add_space(12.0);
+                            heading(ui, tr("Entry details", "Détails de l’entrée"));
+                            ui.checkbox(&mut settings.mask_passwords_by_default, tr(
+                                "Hide passwords by default", "Masquer les mots de passe par défaut",
+                            ));
+                        }
+                        Page::Privacy => {
+                            heading(ui, tr("Screen privacy", "Confidentialité de l’écran"));
+                            ui.checkbox(&mut settings.screen_privacy, tr(
+                                "Hide RustPass when it loses focus",
+                                "Masquer RustPass quand la fenêtre perd le focus",
+                            ));
+                            hint(ui, tr(
+                                "Also requests capture protection from the OS. Screenshots and recordings may still show the window.",
+                                "Demande aussi au système de bloquer les captures. Les captures et enregistrements restent possibles.",
+                            ));
+                            ui.add_space(14.0);
+                            egui::Frame::NONE.fill(palette.bg_canvas).corner_radius(12.0)
+                                .inner_margin(14.0).show(ui, |ui| {
+                                    ui.vertical_centered(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(vec2(28.0, 34.0), Sense::hover());
+                                        crate::ui::vectors::paint_logo(ui.painter(), rect, palette.accent, palette.bg_canvas);
+                                        ui.label(RichText::new("RustPass").strong().size(18.0));
+                                        ui.label(RichText::new(tr("Protected", "Protégé")).color(palette.accent));
+                                    });
+                                });
+                            ui.add_space(12.0);
+                            let keys = if cfg!(target_os = "macos") { "Cmd+Shift+Y" } else { "Ctrl+Shift+Y" };
+                            ui.label(format!("{}   {keys}", tr("Hide now", "Masquer maintenant")));
+                            hint(ui, tr(
+                                "Hide the window before sharing your screen. The cover does not lock the vault.",
+                                "Masquez la fenêtre avant de partager votre écran. Le coffre reste déverrouillé.",
+                            ));
+                        }
+                    }
+                });
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let done = ui.add(primary_button(t.btn_done, palette)).clicked();
-                if ui
-                    .add(secondary_button(t.appearance_reset, palette))
-                    .clicked()
-                {
+                if *page == Page::Appearance && ui.add(secondary_button(
+                    tr("Reset appearance", "Réinitialiser l’apparence"), palette,
+                )).clicked() {
                     restore_defaults(settings);
                 }
+                ui.label(RichText::new(tr("Changes apply immediately", "Application immédiate")).small().color(palette.text_muted));
                 done
-            })
-            .inner
+            }).inner
         },
     );
     if done || dismissed {
         *open = false;
     }
-    before != (settings.theme, settings.density, settings.font_scale_pct)
+    before != snapshot(settings)
+}
+
+fn timer(ui: &mut Ui, value: &mut u64, choices: &[(u64, &str)], palette: &VaultPalette) {
+    if let Some(seconds) = segmented(ui, *value, choices, palette) {
+        *value = seconds;
+    }
+    // Keep non-preset durations from settings.json untouched until explicitly changed.
+    if !choices.iter().any(|(seconds, _)| *seconds == *value) {
+        ui.label(format!("{} s", *value));
+    }
+}
+
+fn appearance_page(ui: &mut Ui, settings: &mut AppSettings, palette: &VaultPalette, t: &Texts) {
+    // Scoped: the card spacing must not reach the rows below.
+    ui.scope(|ui| theme_grid(ui, &mut settings.theme, palette));
+    ui.add_space(8.0);
+    card_divider(ui, palette);
+    form_row(ui, t.appearance_follow_system, palette, |ui| {
+        let mut follow = settings.theme == ThemeChoice::FollowSystem;
+        if ui.checkbox(&mut follow, t.appearance_follow_hint).changed() {
+            settings.theme = with_system_theme(settings.theme, follow);
+        }
+    });
+    form_row(ui, t.density_menu, palette, |ui| {
+        let choices = [
+            (UiDensity::Compact, t.density_compact),
+            (UiDensity::Standard, t.density_standard),
+            (UiDensity::Comfortable, t.density_comfortable),
+        ];
+        if let Some(density) = segmented(ui, settings.density, &choices, palette) {
+            settings.density = density;
+        }
+    });
+    form_row(ui, t.font_size_menu, palette, |ui| {
+        text_size_stepper(ui, &mut settings.font_scale_pct, palette, t);
+    });
 }
 
 /// Turning the system theme off keeps the theme currently on screen.
@@ -88,7 +227,7 @@ fn with_system_theme(current: ThemeChoice, follow: bool) -> ThemeChoice {
     }
 }
 
-/// Resets the preferences of this dialog and leaves every other one alone.
+/// Restore only the visual preferences.
 fn restore_defaults(settings: &mut AppSettings) {
     let defaults = AppSettings::default();
     settings.theme = defaults.theme;
@@ -265,16 +404,21 @@ mod tests {
             let mut settings = AppSettings {
                 theme: choice,
                 font_scale_pct: 95,
+                clipboard_clear_seconds: 42,
+                auto_lock_idle_seconds: 777,
                 in_memory: true,
                 ..AppSettings::default()
             };
             let (mut open, palette) = (true, resolve_palette(choice));
-            for language in [Language::English, Language::French] {
+            for (language, mut page) in [Language::English, Language::French].into_iter().flat_map(|lang| {
+                [Page::General, Page::Appearance, Page::Security, Page::Privacy].map(|p| (lang, p))
+            }) {
                 let mut changed = false;
                 let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                    changed |= show_appearance_dialog(
+                    changed |= show_preferences(
                         &ui.ctx().clone(),
                         &mut open,
+                        &mut page,
                         &mut settings,
                         &palette,
                         texts(language),
@@ -282,6 +426,8 @@ mod tests {
                 });
                 output.textures_delta.clear();
                 assert!(!changed && open);
+                assert_eq!(settings.clipboard_clear_seconds, 42);
+                assert_eq!(settings.auto_lock_idle_seconds, 777);
             }
             assert_eq!((settings.theme, settings.font_scale_pct), (choice, 95));
         }

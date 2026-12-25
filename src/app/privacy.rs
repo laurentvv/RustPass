@@ -36,34 +36,6 @@ impl RustPassApp {
         }
     }
 
-    pub(super) fn privacy_menu(&mut self, ui: &mut egui::Ui) {
-        let fr = matches!(self.settings.language, Language::French);
-        let (menu, option, help, hide) = if fr {
-            ("Confidentialité", "Masquer la fenêtre quand elle perd le focus",
-             "Les captures restent possibles. Masquez la fenêtre avant de partager votre écran.",
-             "Masquer maintenant")
-        } else {
-            ("Privacy", "Hide when RustPass loses focus",
-             "Screen capture may still work. Hide the window before sharing your screen.",
-             "Hide now")
-        };
-        ui.menu_button(menu, |ui| {
-            ui.set_max_width(300.0);
-            if ui.checkbox(&mut self.settings.screen_privacy, option).changed() {
-                self.settings.save();
-                ui.ctx().request_repaint();
-            }
-            ui.label(RichText::new(help).small().color(self.palette.text_muted));
-            ui.separator();
-            let keys = if cfg!(target_os = "macos") { "Cmd+Shift+Y" } else { "Ctrl+Shift+Y" };
-            if ui.button(format!("{hide}    {keys}")).clicked() {
-                self.privacy.hidden = true;
-                ui.close();
-                ui.ctx().request_repaint();
-            }
-        });
-    }
-
     pub(super) fn render_privacy(&mut self, root: &mut egui::Ui) {
         let palette = self.palette;
         let (title, hint, show) = match self.settings.language {
