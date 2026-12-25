@@ -226,7 +226,7 @@ On Linux the names have no `.exe`.
 
 ## CLI Cheatsheet (`rustpass-cli`)
 
-`rustpass-cli` provides 34 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check`, `status`, `read`, `unlock`, `lock`, `run` and `docs`) for automated vault operations. `rp` is the same program under a shorter name.
+`rustpass-cli` provides 35 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check`, `status`, `read`, `unlock`, `lock`, `run`, `inject` and `docs`) for automated vault operations. `rp` is the same program under a shorter name.
 
 ```powershell
 # 1. Create a new KDBX v4.1 vault with Argon2id and a generated XML v2.0 keyfile
@@ -354,7 +354,7 @@ $env:RUSTPASS_SESSION = rustpass-cli unlock --profile dev         # PowerShell
 rustpass-cli lock                                                 # ends every session
 ```
 
-`read`, `check`, `init` and `run` then work without the password; commands that save a database still ask
+`read`, `check`, `init`, `run` and `inject` then work without the password; commands that save a database still ask
 for it. The token alone opens nothing, and neither does the file RustPass keeps: that file holds
 the database key encrypted under the token, never the password. Programs started from the same
 shell inherit the token, so close the session when you are done. The
@@ -389,6 +389,27 @@ environment, never in its arguments or in a file.
 **The program can read, log and send what it gets.** Approving a variable does not make a repository,
 a Compose file or a script trustworthy, and Docker keeps environment values in the configuration of
 its containers. The [security review](docs/security-run-inject.md) has the details.
+
+#### Fill a configuration file: `inject`
+
+For tools that only read files, `inject` copies a template and replaces each `{{ rp://... }}` that
+the profile approves for one of its variables. Other braces stay as they are.
+
+```yaml
+# app.yml.tpl
+grafana:
+  url: https://grafana.example
+  token: "{{ rp://Monitoring/Grafana/API_TOKEN }}"
+```
+
+```sh
+rp inject app.yml.tpl | kubectl apply -f -   # preferred: nothing on disk
+rp inject app.yml.tpl --out app.yml          # plaintext file, on request
+```
+
+`--out` refuses a file that exists unless you add `--force`, and it never replaces the template. If
+one reference is not ready, `inject` gives its line and writes nothing. Values are inserted as they
+are: a quote or a line break in a value can change the meaning of the file.
 
 #### See the projects in the desktop app
 

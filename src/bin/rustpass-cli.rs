@@ -14,7 +14,7 @@ use rustpass::model::{
 use rustpass::reference::profile::{
     self, ApprovedBinding, Profile, ProfileStore, ProjectStatus, plain_path,
 };
-use rustpass::reference::{self, CheckStatus};
+use rustpass::reference::{self, CheckStatus, inject};
 use rustpass::runner;
 use rustpass::search::search_database;
 use rustpass::session::{self, Refusal, Session};
@@ -438,6 +438,44 @@ fn approved_variables(
     })
 }
 
+/// Refuses an output that would replace the template, or any file without `--force`.
+fn check_new_file(out: &Path, template: &Path, force: bool) -> Result<()> {
+    let refused = |why: &str| {
+        let message = format!("{} {why}", out.display());
+        Err(RustPassError::InvalidArgument(message))
+    };
+    // A broken symbolic link does not "exist", but it is there.
+    if out.symlink_metadata().is_err() {
+        return Ok(());
+    }
+    if out.is_dir() {
+        return refused("is a directory");
+    }
+    if out.canonicalize().ok() == template.canonicalize().ok() {
+        return refused("is the template itself");
+    }
+    if !force {
+        return refused("already exists; use --force to replace it");
+    }
+    Ok(())
+}
+
+/// Writes `bytes` for the owner only, whole or not at all.
+fn write_plaintext(out: &Path, bytes: &[u8], force: bool) -> Result<()> {
+    let writing = |e: RustPassError| e.with_context(format!("writing {}", out.display()));
+    if !force {
+        return session::write_private(out, bytes).map_err(writing);
+    }
+    let mut name = out.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+    let temporary = out.with_file_name(name);
+    session::write_private(&temporary, bytes).map_err(writing)?;
+    std::fs::rename(&temporary, out).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        writing(RustPassError::Io(e))
+    })
+}
+
 fn read_manifest(path: &Path) -> Result<reference::manifest::ProjectManifest> {
     reference::manifest::parse_manifest(&read_text(path)?)
         .map_err(|e| RustPassError::InvalidArgument(format!("{}: {e}", path.display())))
@@ -676,13 +714,7 @@ fn run(command: CliCommand) -> Result<()> {
                     status.code()
                 ))
             };
-            match reference::parse_reference(&reference) {
-                Ok(_) => {}
-                Err(reference::ParseError::UnsupportedField) => {
-                    return Err(refused(CheckStatus::UnsupportedField));
-                }
-                Err(_) => return Err(refused(CheckStatus::InvalidReference)),
-            }
+            reference::parse_reference(&reference).map_err(|e| refused(e.into()))?;
             let profile = profile
                 .map(|name| load_profile(profile_store, &env_file, &name))
                 .transpose()?;
@@ -698,6 +730,49 @@ fn run(command: CliCommand) -> Result<()> {
                 stdout.write_all(b"\n")?;
             }
             stdout.flush()?;
+            Ok(())
+        }
+
+        CliCommand::Inject {
+            open,
+            env_file,
+            profile,
+            profile_store,
+            out,
+            force,
+            template,
+        } => {
+            let text = read_text(&template)?;
+            if let Some(ref out) = out {
+                check_new_file(out, &template, force)?;
+            }
+            let profile = load_profile(profile_store, &env_file, &profile)?;
+            let db = prompts.unlock_for_reading(&open, &profile.database)?;
+            ensure_approved_database(&profile, &db, &profile.database)?;
+            let rendered = inject::render(&db, &profile, &text).map_err(|problems| {
+                let lines: Vec<String> = problems
+                    .iter()
+                    .map(|p| format!("\n  line {}  {}", p.line, p.status.code()))
+                    .collect();
+                RustPassError::InvalidArgument(format!(
+                    "references not ready, nothing was written:{}",
+                    lines.concat()
+                ))
+            })?;
+            drop(db);
+            let Some(out) = out else {
+                let mut stdout = std::io::stdout().lock();
+                stdout.write_all(rendered.as_bytes())?;
+                stdout.flush()?;
+                return Ok(());
+            };
+            write_plaintext(&out, rendered.as_bytes(), force)?;
+            if !open.quiet {
+                eprintln!(
+                    "{} holds secrets in plaintext: keep it out of Git and delete it after use",
+                    out.display()
+                );
+            }
             Ok(())
         }
 
