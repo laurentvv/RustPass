@@ -333,6 +333,8 @@ pub struct RustPassApp {
     profile_store: Option<PathBuf>,
     generator_modal: GeneratorModal,
     audit_modal: SecurityAuditModal,
+    /// Tab the security report was made from.
+    audit_session: Option<Uuid>,
     db_settings_modal: DbSettingsModal,
     show_shortcuts: bool,
     show_about: bool,
@@ -400,6 +402,7 @@ impl RustPassApp {
             profile_store: crate::reference::profile::ProfileStore::default_path(),
             generator_modal: gen_modal,
             audit_modal: SecurityAuditModal::default(),
+            audit_session: None,
             db_settings_modal: DbSettingsModal::default(),
             show_shortcuts: false,
             show_about: false,
@@ -523,6 +526,7 @@ impl RustPassApp {
             profile_store: None,
             generator_modal: gen_modal,
             audit_modal: SecurityAuditModal::default(),
+            audit_session: None,
             db_settings_modal: DbSettingsModal::default(),
             show_shortcuts: false,
             show_about: false,
@@ -938,11 +942,28 @@ impl RustPassApp {
     /// Whether the open entry editor must stay off the screen, because its vault is locked or
     /// another tab is in front. Its draft waits in memory until that vault is back.
     fn editor_hidden(&self) -> bool {
-        let shown = |id| {
-            self.active_session()
-                .is_some_and(|s| s.id == id && (s.db.is_some() || s.saving))
-        };
-        self.entry_editor.open && self.editor_session.is_some_and(|id| !shown(id))
+        self.entry_editor.open
+            && self
+                .editor_session
+                .is_some_and(|id| !self.vault_in_front(id))
+    }
+
+    /// Whether this tab is the one on screen, with its vault unlocked.
+    fn vault_in_front(&self, id: Uuid) -> bool {
+        self.active_session()
+            .is_some_and(|s| s.id == id && (s.db.is_some() || s.saving))
+    }
+
+    /// Forgets the security report once its vault is locked, closed or behind another tab: it
+    /// names entries, and its findings lead to that vault only.
+    fn drop_stale_audit(&mut self) {
+        if self
+            .audit_session
+            .is_some_and(|id| !self.vault_in_front(id))
+        {
+            self.audit_modal = SecurityAuditModal::default();
+            self.audit_session = None;
+        }
     }
 
     /// Whether the entry editor, or its question about a hidden draft, owns the keyboard.
@@ -1523,6 +1544,7 @@ impl RustPassApp {
                     && let Some(ref db) = sess.db
                     && let Ok(rep) = analyze_database(db, None)
                 {
+                    self.audit_session = Some(sess.id);
                     self.audit_modal.report = Some(rep);
                     self.audit_modal.open = true;
                 }
@@ -1811,6 +1833,7 @@ impl RustPassApp {
             self.copy_with_auto_clear(texts(self.settings.language).st_generated_password, &secret);
         }
 
+        self.drop_stale_audit();
         if let Some(jump_id) = self
             .audit_modal
             .ui(&ctx, &self.palette, self.settings.language)
@@ -3667,6 +3690,53 @@ mod tests {
         let db = app.active_session().unwrap().db.as_ref().unwrap();
         let saved = db.root.find_entry_by_uuid(id).expect("entry");
         assert_eq!(saved.notes, "Typed before lunch");
+    }
+
+    #[test]
+    fn test_gui_audit_report_leaves_the_screen_with_its_vault() {
+        const WEAK: &str = "Legacy Lab Switch";
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        let audit = |app: &mut RustPassApp| {
+            app.trigger_action(PaletteAction::OpenSecurityAudit);
+            assert!(painted_text(&ctx, app).contains("Security audit"));
+            assert!(app.audit_modal.open, "shown while its vault is open");
+        };
+        let assert_gone = |app: &mut RustPassApp, case: &str| {
+            let text = painted_text(&ctx, app);
+            assert!(!text.contains(WEAK), "{case}: {text}");
+            assert!(!app.audit_modal.open, "{case}: shortcuts work again");
+            assert!(app.audit_modal.report.is_none(), "{case}: forgotten");
+        };
+
+        audit(&mut app);
+        let db = lock_by_inactivity(&ctx, &mut app);
+        assert_gone(&mut app, "idle lock");
+
+        // Unlocking does not bring an old report back.
+        app.active_session_mut().unwrap().db = Some(db.clone());
+        painted_text(&ctx, &mut app);
+        assert!(!app.audit_modal.open);
+
+        audit(&mut app);
+        app.lock_active_vault();
+        assert_gone(&mut app, "lock command");
+
+        // Closed by hand, the report does not outlive the vault in memory either.
+        app.active_session_mut().unwrap().db = Some(db.clone());
+        audit(&mut app);
+        app.audit_modal.open = false;
+        app.lock_active_vault();
+        assert_gone(&mut app, "closed before the lock");
+
+        // A finding must never be looked up in another vault.
+        app.active_session_mut().unwrap().db = Some(db);
+        audit(&mut app);
+        let other = accessible_showcase(&egui::Context::default());
+        app.sessions.extend(other.sessions);
+        app.active_tab = 1;
+        painted_text(&ctx, &mut app);
+        assert!(!app.audit_modal.open && app.audit_modal.report.is_none());
     }
 
     #[test]
