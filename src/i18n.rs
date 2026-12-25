@@ -419,6 +419,8 @@ pub struct Texts {
     /// Placeholder: file path.
     pub prj_no_env: &'static str,
     pub prj_refresh: &'static str,
+    /// Shown instead of an env file value that is not a reference.
+    pub prj_not_reference: &'static str,
     /// Placeholder: variable name.
     pub prj_open: &'static str,
     /// Placeholder: variable name.
@@ -822,6 +824,7 @@ const EN: Texts = Texts {
     prj_none: "No project on this computer uses this vault. Run “rp init” in a project folder to add one.",
     prj_no_env: "{} was not found.",
     prj_refresh: "Check again",
+    prj_not_reference: "Not an rp:// reference (value hidden)",
     prj_open: "Open the entry of {}",
     prj_rebind: "Choose the field for {}",
     prj_search: "Entry, folder or field",
@@ -1218,6 +1221,7 @@ const FR: Texts = Texts {
     prj_none: "Aucun projet de cet ordinateur n’utilise ce coffre. Lancez « rp init » dans le dossier d’un projet pour en ajouter un.",
     prj_no_env: "{} est introuvable.",
     prj_refresh: "Vérifier de nouveau",
+    prj_not_reference: "Ce n’est pas une référence rp:// (valeur masquée)",
     prj_open: "Ouvrir l’entrée de {}",
     prj_rebind: "Choisir le champ de {}",
     prj_search: "Entrée, dossier ou champ",

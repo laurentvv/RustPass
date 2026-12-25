@@ -3382,6 +3382,26 @@ mod tests {
         named.collect()
     }
 
+    /// All the text on screen, once it has settled.
+    fn painted_text(ctx: &egui::Context, app: &mut RustPassApp) -> String {
+        fn texts_of(shape: &egui::Shape, out: &mut String) {
+            match shape {
+                egui::Shape::Text(text) => out.push_str(text.galley.text()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts_of(s, out)),
+                _ => {}
+            }
+        }
+        let mut text = String::new();
+        for _ in 0..4 {
+            text.clear();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
+            output.textures_delta.clear();
+            let shapes = output.shapes.iter();
+            shapes.for_each(|s| texts_of(&s.shape, &mut text));
+        }
+        text
+    }
+
     fn press_key(ctx: &egui::Context, app: &mut RustPassApp, key: Key) {
         let event = |pressed| egui::Event::Key {
             key,
@@ -3666,13 +3686,6 @@ mod tests {
 
     #[test]
     fn test_gui_new_protected_field_is_masked_while_typed() {
-        fn texts_of(shape: &egui::Shape, out: &mut String) {
-            match shape {
-                egui::Shape::Text(text) => out.push_str(text.galley.text()),
-                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts_of(s, out)),
-                _ => {}
-            }
-        }
         let ctx = egui::Context::default();
         let mut app = accessible_showcase(&ctx);
         app.trigger_action(PaletteAction::EditEntry);
@@ -3680,17 +3693,7 @@ mod tests {
         app.entry_editor.new_attr_val = "dummy-new-secret".to_string();
         let mut painted = |protected| {
             app.entry_editor.new_attr_protected = protected;
-            let mut text = String::new();
-            for _ in 0..4 {
-                text.clear();
-                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_frame(ui));
-                output.textures_delta.clear();
-                output
-                    .shapes
-                    .iter()
-                    .for_each(|s| texts_of(&s.shape, &mut text));
-            }
-            text
+            painted_text(&ctx, &mut app)
         };
         assert!(!painted(true).contains("dummy-new-secret"));
         assert!(painted(false).contains("dummy-new-secret"));
@@ -3991,6 +3994,39 @@ mod tests {
         assert!(app.project_view.is_none());
         assert_eq!(app.active_session().unwrap().selected_entry, Some(id));
 
+        // An entry written in the env file but not approved is the one that opens, and is guarded.
+        let other = {
+            let db = app.active_session_mut().unwrap().db.as_mut().unwrap();
+            let mut entry = Entry::new("Loki");
+            entry.password = ProtectedString::new("dummy-loki");
+            let other = entry.uuid;
+            db.add_entry_at_path("Monitoring/Loki", entry).unwrap();
+            other
+        };
+        let edited = "TOKEN=rp://Monitoring/Loki/password\nLITERAL=dummy-literal\n";
+        std::fs::write(&env_file, edited).unwrap();
+        assert_eq!(app.usages_of(&[other]).len(), 1);
+        assert_eq!(app.usages_of(&[id]).len(), 1);
+        app.trigger_action(PaletteAction::OpenProjects);
+        let shown = painted_text(&ctx, &mut app);
+        assert!(shown.contains("rp://Monitoring/Loki/password"));
+        assert!(shown.contains("value hidden") && !shown.contains("dummy-literal"));
+        click_label(&ctx, &mut app, "Open the entry of TOKEN");
+        assert_eq!(app.active_session().unwrap().selected_entry, Some(other));
+
+        // The warning about an entry does not follow into a new one.
+        app.trigger_action(PaletteAction::EditEntry);
+        let options = AppSettings::default().password_generator;
+        app.entry_editor
+            .open_new(Uuid::nil(), "", &options, KdbxVersion::default());
+        app.entry_editor.draft.title = "Fresh".to_string();
+        app.entry_editor.password_plain.clear();
+        click_label(&ctx, &mut app, "Save");
+        assert!(!app.entry_editor.open, "a new entry breaks no project");
+
+        app.active_session_mut()
+            .unwrap()
+            .select_entry(Some(id), false);
         app.trigger_action(PaletteAction::DeleteEntry);
         click_label(&ctx, &mut app, "Move to trash");
         assert!(trashed(&app));

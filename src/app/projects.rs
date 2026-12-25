@@ -12,7 +12,8 @@ use crate::reference::profile::{
     update_env_text, write_atomic,
 };
 use crate::reference::{
-    CheckStatus, DEFAULT_ENV_FILE, EnvBinding, check_bindings, check_reference, parse_env_file,
+    CheckStatus, DEFAULT_ENV_FILE, EnvBinding, ParseError, check_bindings, check_reference,
+    parse_env_file, parse_reference,
 };
 use crate::ui::themes::VaultPalette;
 use crate::ui::vectors::Icon;
@@ -30,9 +31,10 @@ const MAX_OFFERED: usize = 30;
 /// One variable of a project.
 struct Variable {
     name: String,
-    reference: String,
+    /// `None` when the env file holds something else, which may be a secret typed in clear.
+    reference: Option<String>,
     status: CheckStatus,
-    /// Entry approved for it, when it is still in the vault.
+    /// Entry it takes its value from, when it is in the vault.
     entry: Option<Uuid>,
 }
 
@@ -84,18 +86,17 @@ impl Project {
             ),
         };
         let report = check_bindings(db, &bindings, Some(profile));
-        let entry_of = |name: &str| {
-            let id = profile.bindings.get(name)?.entry;
-            db.root.find_entry_by_uuid(id).map(|e| e.uuid)
-        };
         let mut variables: Vec<Variable> = bindings
             .iter()
             .zip(report.results)
             .map(|(b, result)| Variable {
                 name: b.name.clone(),
-                reference: b.value.clone(),
+                reference: match parse_reference(&b.value) {
+                    Err(ParseError::NotAReference) => None,
+                    _ => Some(b.value.clone()),
+                },
                 status: result.status,
-                entry: entry_of(&b.name),
+                entry: profile.entry_of(db, &b.name, &b.value),
             })
             .collect();
         let assigned = |name: &str| bindings.iter().any(|b: &EnvBinding| b.name == name);
@@ -103,9 +104,9 @@ impl Project {
             if !assigned(name) {
                 variables.push(Variable {
                     name: name.clone(),
-                    reference: approved.reference.clone(),
+                    reference: Some(approved.reference.clone()),
                     status: CheckStatus::Unbound,
-                    entry: entry_of(name),
+                    entry: profile.entry_of(db, name, &approved.reference),
                 });
             }
         }
@@ -186,7 +187,11 @@ impl ProjectView {
                                 });
                             },
                             |ui| {
-                                ui.add(egui::Label::new(&variable.reference).truncate());
+                                let text = match variable.reference {
+                                    Some(ref reference) => RichText::new(reference),
+                                    None => muted(t.prj_not_reference),
+                                };
+                                ui.add(egui::Label::new(text).truncate());
                             },
                             |ui| {
                                 let tip = fill(t.prj_rebind, &[&variable.name]);
@@ -367,7 +372,7 @@ impl RustPassApp {
                     project: project.path.clone(),
                     profile: project.profile.clone(),
                     variable: variable.name.clone(),
-                    current: variable.reference.clone(),
+                    current: variable.reference.clone().unwrap_or_default(),
                     query: String::new(),
                     focus: true,
                     selected: None,
@@ -387,7 +392,17 @@ impl RustPassApp {
         let db = self.active_session().and_then(|s| s.db.as_ref());
         let store = self.profile_store.as_deref().map(ProfileStore::load);
         match (db, store) {
-            (Some(db), Some(Ok(store))) => store.usages(db.root.uuid, entries),
+            (Some(db), Some(Ok(store))) => {
+                let profiles = store.of_database(db.root.uuid);
+                let usages = profiles.flat_map(|profile| {
+                    // Without a readable env file, the approvals still tell.
+                    let env_file = profile.project.join(DEFAULT_ENV_FILE);
+                    let text = std::fs::read_to_string(env_file).unwrap_or_default();
+                    let env = parse_env_file(&text).unwrap_or_default();
+                    profile.usages(db, &env, entries)
+                });
+                usages.collect()
+            }
             _ => Vec::new(),
         }
     }
