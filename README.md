@@ -141,6 +141,8 @@
 - **Nothing Lost by Accident:** Closing the entry editor, or the window behind it, asks before discarding a changed draft. If the vault locks by inactivity meanwhile, the draft leaves the screen and comes back once that vault is unlocked. A search or filter that hides the selected entry selects the first match, so shortcuts never act on an entry you cannot see.
 - **Group Management:** Rename and delete groups (with tombstoned subtree semantics safe for merges) directly from the sidebar.
 - **Several Websites per Entry:** The main URL stays first; the others use the same fields as KeePassXC and Keepass2Android, and are searchable (`url:`). RustPass fills browsers for the main URL only.
+- **Room for Notes:** One click gives the notes the whole editor, with the Markdown preview beside the text.
+- **One-Time Code Secrets Hidden:** The editor masks the TOTP secret and shows its QR code only when asked.
 - **Sections:** Group the fields of an entry under titles, such as "iDRAC / IPMI" and "SSH access"; templates create them for you. Add, rename, reorder or remove them in the editor: removing a section keeps its fields. Every field stays an ordinary custom field for other KeePass applications. Sections need KDBX 4; a KDBX 3.1 vault keeps the fields without them, and RustPass says so.
 - **Tags:** The sidebar lists every tag with its entry count. Click a tag there, or on an entry, to show matching entries from all groups; search works inside the result.
 - **Appearance:** **View → Appearance** previews the eight themes and sets the system theme, density and text size. Every change applies immediately.
