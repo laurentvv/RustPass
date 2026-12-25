@@ -19,6 +19,10 @@ name = "rustpass-cli"
 path = "src/bin/rustpass-cli.rs"
 
 [[bin]]
+name = "rp"
+path = "src/bin/rp.rs"
+
+[[bin]]
 name = "rustpass-proxy"
 path = "src/bin/rustpass-proxy.rs"
 

@@ -395,6 +395,17 @@ fn presence(resolved: Result<&str, CheckStatus>) -> CheckStatus {
     }
 }
 
+/// Reads the value behind one raw reference. Callers must treat it as a secret.
+///
+/// # Errors
+/// Returns why there is no value to read, [`CheckStatus::Empty`] included.
+pub fn read_reference<'a>(db: &'a Database, raw: &str) -> Result<&'a str, CheckStatus> {
+    match resolve_binding(db, "", raw, None)? {
+        "" => Err(CheckStatus::Empty),
+        value => Ok(value),
+    }
+}
+
 /// Checks one raw reference string against `db`. Never returns the value.
 #[must_use]
 pub fn check_reference(db: &Database, raw: &str) -> CheckStatus {
