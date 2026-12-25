@@ -24,6 +24,7 @@ pub enum Page {
     General,
     Appearance,
     Security,
+    Privacy,
     Shortcuts,
     About,
 }
@@ -58,6 +59,7 @@ pub fn show_preferences(
             s.auto_lock_idle_seconds,
             s.clipboard_clear_seconds,
             s.mask_passwords_by_default,
+            s.screen_privacy,
         )
     };
     let before = snapshot(settings);
@@ -65,6 +67,7 @@ pub fn show_preferences(
         (Page::General, Icon::Sliders, t.prefs_general),
         (Page::Appearance, Icon::Palette, t.appearance_title),
         (Page::Security, Icon::Shield, t.prefs_security),
+        (Page::Privacy, Icon::EyeOff, t.privacy_title),
         (Page::Shortcuts, Icon::Keyboard, t.prefs_shortcuts),
         (Page::About, Icon::Info, t.prefs_about),
     ];
@@ -178,6 +181,19 @@ fn show_page(
                 "",
                 palette,
             );
+        }
+        Page::Privacy => {
+            switch(
+                ui,
+                &mut settings.screen_privacy,
+                t.privacy_request,
+                t.privacy_warning,
+                palette,
+            );
+            card_divider(ui, palette);
+            setting(ui, t.privacy_hide, t.privacy_hint, 128.0, palette, |ui| {
+                ui.monospace(crate::i18n::shortcut_label("Ctrl+Shift+Y"));
+            });
         }
         Page::Shortcuts => super::modals::shortcuts_content(ui, t.lang),
         Page::About => super::modals::about_content(ui, palette, t),
@@ -571,6 +587,7 @@ mod tests {
                             Page::General,
                             Page::Appearance,
                             Page::Security,
+                            Page::Privacy,
                             Page::Shortcuts,
                             Page::About,
                         ]

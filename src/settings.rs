@@ -115,6 +115,9 @@ pub struct AppSettings {
     pub auto_save_on_change: bool,
     /// Hide passwords behind `••••••••` in the Entry Inspector by default.
     pub mask_passwords_by_default: bool,
+    /// Request OS capture exclusion where supported. The live window stays visible.
+    #[serde(default)]
+    pub screen_privacy: bool,
     /// Recently opened `.kdbx` file paths (most recent first, max 10).
     pub recent_databases: Vec<PathBuf>,
     /// Saved character generator options.
@@ -144,6 +147,7 @@ impl Default for AppSettings {
             auto_lock_idle_seconds: 300,
             auto_save_on_change: false,
             mask_passwords_by_default: true,
+            screen_privacy: false,
             recent_databases: Vec::new(),
             password_generator: PasswordGeneratorOptions::default(),
             diceware_generator: DicewareOptions {
@@ -294,9 +298,13 @@ mod tests {
         json.as_object_mut()
             .expect("object")
             .remove("follow_system_language");
+        json.as_object_mut()
+            .expect("object")
+            .remove("screen_privacy");
         let read: AppSettings = serde_json::from_value(json).expect("older settings");
         assert_eq!(read.templates, TemplateSettings::default());
         assert!(!read.follow_system_language);
+        assert!(!read.screen_privacy);
     }
 
     #[test]
