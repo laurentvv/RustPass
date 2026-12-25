@@ -226,7 +226,7 @@ On Linux the names have no `.exe`.
 
 ## CLI Cheatsheet (`rustpass-cli`)
 
-`rustpass-cli` provides 31 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check`, `status`, `read` and `docs`) for automated vault operations. `rp` is the same program under a shorter name.
+`rustpass-cli` provides 33 subcommands (the 25 `keepassxc-cli` ones plus `otp-import`, `init`, `check`, `status`, `read`, `unlock`, `lock` and `docs`) for automated vault operations. `rp` is the same program under a shorter name.
 
 ```powershell
 # 1. Create a new KDBX v4.1 vault with Argon2id and a generated XML v2.0 keyfile
@@ -343,6 +343,28 @@ reveal entry names. RustPass does not start programs with these values: there is
 The check makes no network requests: `OK` means the field exists and is non-empty, not that the
 remote service still accepts it.
 
+#### Type the password once: `unlock` and `lock`
+
+`unlock` opens a session for one database, 30 minutes by default and 12 hours at most
+(`--minutes`). It prints a token for the shell to keep:
+
+```sh
+export RUSTPASS_SESSION="$(rustpass-cli unlock --profile dev)"    # sh, bash, zsh
+$env:RUSTPASS_SESSION = rustpass-cli unlock --profile dev         # PowerShell
+rustpass-cli lock                                                 # ends every session
+```
+
+`read`, `check` and `init` then work without the password; commands that save a database still ask
+for it. The token alone opens nothing, and neither does the file RustPass keeps: that file holds
+the database key encrypted under the token, never the password. Programs started from the same
+shell inherit the token, so close the session when you are done. The
+[security review](docs/security-run-inject.md) lists every rule and limit.
+
+Paths in `rp://` references start below the root group. Other commands also accept the name of the
+root group as an optional first segment: in a database whose root is `Lab`, `show lab.kdbx
+/Lab/Server` and `show lab.kdbx /Server` are the same entry, but the reference is
+`rp://Server/password`.
+
 #### See the projects in the desktop app
 
 **Tools → Projects using this vault** lists the variables that local projects take from the open
@@ -357,9 +379,10 @@ deletes an entry or a folder. It knows only the projects set up on this computer
 $ rp status                                        # opens no database, asks for no password
 Project   D:\work\shop
 Env file  .env.rp (variables: 3)
+Session   open until 2026-12-25T14:30:00Z
 
 Profile dev
-  Database  D:\vaults\team.kdbx
+  Database  D:\vaults\team.kdbx (unlocked)
   2 approved, 1 unapproved, 0 unbound
   UNAPPROVED  GRAFANA_TOKEN
 $ rp read --profile dev rp://Monitoring/Grafana/API_TOKEN
@@ -407,7 +430,7 @@ RustPass/
 │   ├── app/                 # Header and vault views (sidebar, list, detail) and start screens
 │   ├── audit.rs             # Security health audit scanner
 │   ├── autotype.rs          # Unicode Auto-Type sequence parser
-│   ├── cli.rs               # 29-subcommand CLI router & argument parsing
+│   ├── cli.rs               # CLI commands & argument parsing
 │   ├── crypto/              # Argon2id, AES, ChaCha20, and XML v2.0 KeyFiles
 │   ├── generator.rs         # CSPRNG & EFF Diceware passphrase generators
 │   ├── io.rs                # CSV & XML import/export engines
@@ -416,6 +439,7 @@ RustPass/
 │   ├── search.rs            # Structured search query parser
 │   ├── layout.rs            # Sections of an entry, stored in its CustomData
 │   ├── links.rs             # Links between entries, stored in their CustomData
+│   ├── session.rs           # Unlock sessions of the command line
 │   ├── template.rs          # Entry templates, built-in or made by the user
 │   ├── totp/                # RFC 6238 TOTP, Steam Guard & QR code encoder
 │   └── ui/                  # 3-pane layout, modals, command palette, themes

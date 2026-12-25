@@ -16,6 +16,7 @@ use rustpass::reference::profile::{
 };
 use rustpass::reference::{self, CheckStatus};
 use rustpass::search::search_database;
+use rustpass::session::{self, Refusal, Session};
 use rustpass::timestamp::Timestamp;
 use rustpass::totp::TotpConfig;
 use rustpass::totp::migration as otp_migration;
@@ -161,6 +162,58 @@ impl PromptReader {
     }
 }
 
+/// Valid session of this shell, or why the one it names cannot be used.
+fn current_session() -> Option<std::result::Result<Session, Refusal>> {
+    let token = Zeroizing::new(std::env::var(session::TOKEN_VARIABLE).ok()?);
+    if token.trim().is_empty() {
+        return None;
+    }
+    let dir = session::default_directory()?;
+    Some(session::open(&dir, &token, Timestamp::now().unix_seconds()))
+}
+
+/// Opens `path` with the session, when there is one for it.
+fn open_with_session(path: &Path) -> Option<std::result::Result<Database, String>> {
+    let opened = current_session()?.and_then(|session| {
+        if session.is_for(path) {
+            Ok(session)
+        } else {
+            Err(Refusal::OtherDatabase)
+        }
+    });
+    let session = match opened {
+        Ok(session) => session,
+        Err(refusal) => return Some(Err(refusal.to_string())),
+    };
+    let credentials = MasterCredentials::from_composite_key(session.composite_key());
+    Some(match Database::open(path, &credentials) {
+        Ok(db) if db.root.uuid == session.database_id() => Ok(db),
+        Ok(_) => Err(Refusal::OtherDatabase.to_string()),
+        Err(e) => Err(format!("the session no longer opens the database: {e}")),
+    })
+}
+
+impl PromptReader {
+    /// Opens a database that will not be saved: with the session of this shell, or by asking.
+    fn unlock_for_reading(&mut self, open: &VaultOpenArgs, path: &Path) -> Result<Database> {
+        // What is typed on the command line wins over the session.
+        let typed = open.no_password || open.key_file.is_some() || open.yubikey.is_some();
+        match (!typed).then(|| open_with_session(path)).flatten() {
+            Some(Ok(db)) => return Ok(db),
+            Some(Err(reason)) if !open.quiet => eprintln!("Note: {reason}"),
+            _ => {}
+        }
+        Ok(self.unlock_vault(open, path)?.0)
+    }
+}
+
+/// Database given on the command line, or else the one of the profile.
+fn database_or_profile(database: Option<PathBuf>, profile: Option<&Profile>) -> Result<PathBuf> {
+    database
+        .or_else(|| profile.map(|p| p.database.clone()))
+        .ok_or_else(|| RustPassError::InvalidArgument("missing database".into()))
+}
+
 /// Number of matches offered for one variable.
 const MAX_SUGGESTIONS: usize = 5;
 
@@ -226,10 +279,17 @@ fn project_status(
     };
     let store = ProfileStore::load(&profile_store_path(store)?)?;
     let assigned = bindings.as_deref().unwrap_or_default();
+    let session = current_session().and_then(std::result::Result::ok);
     let profiles: Vec<_> = store
         .of_project(&project)
         .filter(|p| only.is_none_or(|name| p.name == name))
-        .map(|p| p.status(assigned, &expected))
+        .map(|p| {
+            let mut status = p.status(assigned, &expected);
+            status.unlocked = session
+                .as_ref()
+                .is_some_and(|s| s.is_for(&p.database) && s.database_id() == p.database_id);
+            status
+        })
         .collect();
     if let Some(name) = only
         && profiles.is_empty()
@@ -241,6 +301,9 @@ fn project_status(
     Ok(ProjectStatus {
         version: 1,
         variables: bindings.map(|b| b.len()),
+        session_expires: session
+            .and_then(|s| Timestamp::from_unix_seconds(s.expires()))
+            .map(Timestamp::iso8601),
         profiles,
         project,
     })
@@ -252,17 +315,21 @@ fn print_status(status: &ProjectStatus, env_file: &Path) {
         Some(count) => println!("Env file  {} (variables: {count})", env_file.display()),
         None => println!("Env file  {} (not found)", env_file.display()),
     }
+    match status.session_expires {
+        Some(ref end) => println!("Session   open until {end}"),
+        None => println!("Session   none"),
+    }
     if status.profiles.is_empty() {
         println!("No profile yet; run: rustpass-cli init <database>");
     }
     for profile in &status.profiles {
-        let missing = if profile.database_found {
-            ""
-        } else {
-            " (not found)"
+        let state = match (profile.database_found, profile.unlocked) {
+            (false, _) => " (not found)",
+            (true, true) => " (unlocked)",
+            (true, false) => " (locked)",
         };
         println!("\nProfile {}", profile.name);
-        println!("  Database  {}{missing}", plain_path(&profile.database));
+        println!("  Database  {}{state}", plain_path(&profile.database));
         println!(
             "  {} approved, {} unapproved, {} unbound",
             profile.approved,
@@ -356,7 +423,7 @@ fn run_init(prompts: &mut PromptReader, options: InitOptions) -> Result<()> {
         RustPassError::Io(e).with_context(format!("locating {}", database.display()))
     })?;
 
-    let (db, _) = prompts.unlock_vault(&open, &database)?;
+    let db = prompts.unlock_for_reading(&open, &database)?;
     let previous = store
         .find(&project, &profile_name)
         .filter(|p| p.database_id == db.root.uuid);
@@ -515,10 +582,8 @@ fn run(command: CliCommand) -> Result<()> {
             let profile = profile
                 .map(|name| load_profile(profile_store, &env_file, &name))
                 .transpose()?;
-            let database = database
-                .or_else(|| profile.as_ref().map(|p| p.database.clone()))
-                .ok_or_else(|| RustPassError::InvalidArgument("missing database".into()))?;
-            let (db, _) = prompts.unlock_vault(&open, &database)?;
+            let database = database_or_profile(database, profile.as_ref())?;
+            let db = prompts.unlock_for_reading(&open, &database)?;
             if let Some(ref profile) = profile {
                 ensure_approved_database(profile, &db, &database)?;
             }
@@ -529,6 +594,52 @@ fn run(command: CliCommand) -> Result<()> {
                 stdout.write_all(b"\n")?;
             }
             stdout.flush()?;
+            Ok(())
+        }
+
+        CliCommand::Unlock {
+            open,
+            profile,
+            env_file,
+            profile_store,
+            minutes,
+            database,
+        } => {
+            if std::io::stdout().is_terminal() {
+                return Err(RustPassError::InvalidArgument(format!(
+                    "the token must go to the shell, not to the screen:\n  \
+                     sh, bash, zsh   export {0}=\"$(rustpass-cli unlock vault.kdbx)\"\n  \
+                     PowerShell      $env:{0} = rustpass-cli unlock vault.kdbx",
+                    session::TOKEN_VARIABLE
+                )));
+            }
+            let profile = profile
+                .map(|name| load_profile(profile_store, &env_file, &name))
+                .transpose()?;
+            let database = database_or_profile(database, profile.as_ref())?;
+            let (db, credentials) = prompts.unlock_vault(&open, &database)?;
+            if let Some(ref profile) = profile {
+                ensure_approved_database(profile, &db, &database)?;
+            }
+            let dir = session::default_directory().ok_or_else(|| {
+                RustPassError::InvalidArgument("no private directory for the session".into())
+            })?;
+            let key = credentials.composite_key()?;
+            let now = Timestamp::now().unix_seconds();
+            let token = session::create(&dir, &database, db.root.uuid, &key, minutes, now)?;
+            println!("{}", *token);
+            if !open.quiet {
+                eprintln!("Session open for {minutes} min; end it with: rustpass-cli lock");
+            }
+            Ok(())
+        }
+
+        CliCommand::Lock => {
+            let ended = session::default_directory()
+                .map(|dir| session::end_all(&dir))
+                .transpose()?
+                .unwrap_or_default();
+            println!("Sessions ended: {ended}");
             Ok(())
         }
 
@@ -579,10 +690,8 @@ fn run(command: CliCommand) -> Result<()> {
             let profile = profile
                 .map(|name| load_profile(profile_store, &env_file, &name))
                 .transpose()?;
-            let database = database
-                .or_else(|| profile.as_ref().map(|p| p.database.clone()))
-                .ok_or_else(|| RustPassError::InvalidArgument("missing database".into()))?;
-            let (db, _) = prompts.unlock_vault(&open, &database)?;
+            let database = database_or_profile(database, profile.as_ref())?;
+            let db = prompts.unlock_for_reading(&open, &database)?;
             if let Some(ref profile) = profile {
                 ensure_approved_database(profile, &db, &database)?;
             }

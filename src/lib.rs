@@ -23,6 +23,7 @@ pub mod model;
 pub mod proxy;
 pub mod reference;
 pub mod search;
+pub mod session;
 pub mod settings;
 pub mod template;
 pub mod timestamp;

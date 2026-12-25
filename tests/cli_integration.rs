@@ -1000,3 +1000,168 @@ fn read_status_and_rp_reveal_only_what_was_asked() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Temporary project with an approved `TOKEN`, away from the real settings of the user.
+struct ProjectFixture {
+    dir: PathBuf,
+    env_file: PathBuf,
+    store: PathBuf,
+    vault: PathBuf,
+}
+
+const PROJECT_MASTER: &str = "ProjectMaster#2026";
+const PROJECT_SECRET: &str = "Unique-Dummy-Secret-77c1e0";
+
+impl ProjectFixture {
+    fn new(tag: &str) -> Self {
+        use rustpass::crypto::kdf::MasterCredentials;
+        use rustpass::model::{Database, Entry, KdfConfig};
+
+        let dir = temp_test_dir(tag);
+        let project = dir.join("project");
+        std::fs::create_dir_all(&project).expect("project dir");
+        let fixture = Self {
+            env_file: project.join(".env.rp"),
+            store: dir.join("profiles.json"),
+            vault: dir.join("team.kdbx"),
+            dir,
+        };
+        let mut db = Database::new("Team");
+        // These tests open it many times; the cost of a real database is measured elsewhere.
+        db.kdf = KdfConfig::AesKdf {
+            rounds: 1_000,
+            seed: [7; 32],
+        };
+        let mut entry = Entry::new("API");
+        entry.password = PROJECT_SECRET.into();
+        entry.url = "https://api.example".to_string();
+        db.add_entry_at_path("Lab/API", entry).expect("add entry");
+        let creds = MasterCredentials::with_password(PROJECT_MASTER);
+        db.save_atomic(&fixture.vault, &creds).expect("save vault");
+        fixture.approve("TOKEN=rp://Lab/API/password\nAPI_URL=rp://Lab/API/url\n");
+        fixture
+    }
+
+    /// Writes the env file and approves all of it under `dev`.
+    fn approve(&self, env: &str) {
+        std::fs::write(&self.env_file, env).expect("env file");
+        let names: String = env
+            .lines()
+            .map(|l| format!("{}=\n", l.split('=').next().unwrap()))
+            .collect();
+        std::fs::write(self.env_file.with_file_name(".env.example"), &names).expect("example");
+        let enters = "\n".repeat(env.lines().count());
+        let answers = format!("{PROJECT_MASTER}\n{enters}y\n");
+        let vault = self.vault.to_str().unwrap();
+        let out = self.run("", "init", &["-q", vault], &answers);
+        assert_eq!(out.code, Some(0), "{} {}", out.stdout, out.stderr);
+    }
+
+    /// Runs `rustpass-cli <command>` on this project with the session `token`.
+    fn run(&self, token: &str, command: &str, args: &[&str], stdin: &str) -> Output {
+        let mut cmd = Command::new(rustpass_cli_bin());
+        cmd.arg(command)
+            .args(["-e", self.env_file.to_str().unwrap()])
+            .args(["--profile-store", self.store.to_str().unwrap()])
+            .args(args);
+        self.finish(cmd, token, stdin)
+    }
+
+    fn finish(&self, mut cmd: Command, token: &str, stdin: &str) -> Output {
+        cmd.env("RUSTPASS_SESSION", token)
+            .env("RUSTPASS_SESSION_DIR", self.dir.join("sessions"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().expect("spawn binary");
+        let mut input = child.stdin.take().unwrap();
+        let _ = input.write_all(stdin.as_bytes());
+        drop(input);
+        let out = child.wait_with_output().expect("wait binary");
+        Output {
+            code: out.status.code(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        }
+    }
+
+    fn unlock(&self) -> String {
+        let args = ["--profile", "dev"];
+        let out = self.run("", "unlock", &args, &format!("{PROJECT_MASTER}\n"));
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+        assert!(!out.stderr.contains(out.stdout.trim()), "{}", out.stderr);
+        out.stdout.trim().to_string()
+    }
+}
+
+impl Drop for ProjectFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Output {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+#[test]
+fn a_session_replaces_the_password_until_lock() {
+    let project = ProjectFixture::new("session");
+    let read = |token: &str, stdin: &str| {
+        let args = ["--profile", "dev", "rp://Lab/API/password"];
+        project.run(token, "read", &args, stdin)
+    };
+    assert_ne!(read("", "").code, Some(0), "no session yet");
+
+    let token = project.unlock();
+    assert_eq!(read(&token, "").stdout.trim(), PROJECT_SECRET);
+    assert_eq!(
+        project.run(&token, "check", &["--profile", "dev"], "").code,
+        Some(0)
+    );
+    let status = project.run(&token, "status", &["--json"], "").stdout;
+    assert!(status.contains("\"unlocked\": true"), "{status}");
+    assert!(!status.contains(&token) && !status.contains("\"session_expires\": null"));
+
+    // Another database is asked for its own password, and commands that save always ask.
+    let copy = project.dir.join("copy.kdbx");
+    std::fs::copy(&project.vault, &copy).expect("copy vault");
+    let copy = copy.to_str().unwrap();
+    let mut other = Command::new(rustpass_cli_bin());
+    other.args(["read", "rp://Lab/API/password", copy]);
+    let out = project.finish(other, &token, "");
+    assert!(
+        out.code != Some(0) && out.stderr.contains("for another database"),
+        "{}",
+        out.stderr
+    );
+    let mut remove = Command::new(rustpass_cli_bin());
+    remove.args(["rm", project.vault.to_str().unwrap(), "/Lab/API"]);
+    assert_ne!(project.finish(remove, &token, "").code, Some(0));
+
+    // A wrong token never opens anything, and the password still works.
+    let mut wrong = token.clone();
+    let last = if wrong.pop() == Some('0') { '1' } else { '0' };
+    wrong.push(last);
+    let out = read(&wrong, "");
+    assert!(out.code != Some(0) && !out.stdout.contains(PROJECT_SECRET));
+    assert!(!out.stderr.contains(&wrong), "{}", out.stderr);
+    let out = read(&wrong, &format!("{PROJECT_MASTER}\n"));
+    assert_eq!(out.stdout.trim(), PROJECT_SECRET);
+
+    // `lock` needs no token.
+    let mut lock = Command::new(rustpass_cli_bin());
+    lock.arg("lock");
+    assert_eq!(
+        project.finish(lock, "", "").stdout.trim(),
+        "Sessions ended: 1"
+    );
+    let out = read(&token, "");
+    assert!(
+        out.code != Some(0) && out.stderr.contains("has ended"),
+        "{}",
+        out.stderr
+    );
+}
