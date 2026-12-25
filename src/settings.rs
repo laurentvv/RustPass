@@ -104,6 +104,9 @@ pub struct AppSettings {
     pub font_scale_pct: u16,
     /// Selected interface language.
     pub language: Language,
+    /// Resolve the interface language from the OS when starting the desktop app.
+    #[serde(default)]
+    pub follow_system_language: bool,
     /// Seconds before copied secrets are automatically wiped from the OS clipboard (`0` = disabled).
     pub clipboard_clear_seconds: u64,
     /// Seconds of UI inactivity before locking open vaults automatically (`0` = disabled).
@@ -136,6 +139,7 @@ impl Default for AppSettings {
             density: UiDensity::Standard,
             font_scale_pct: 100,
             language: Language::English,
+            follow_system_language: false,
             clipboard_clear_seconds: 12,
             auto_lock_idle_seconds: 300,
             auto_save_on_change: false,
@@ -287,8 +291,10 @@ mod tests {
     fn settings_written_before_custom_templates_still_load() {
         let mut json = serde_json::to_value(AppSettings::default()).expect("serialize");
         json.as_object_mut().expect("object").remove("templates");
+        json.as_object_mut().expect("object").remove("follow_system_language");
         let read: AppSettings = serde_json::from_value(json).expect("older settings");
         assert_eq!(read.templates, TemplateSettings::default());
+        assert!(!read.follow_system_language);
     }
 
     #[test]
@@ -321,6 +327,7 @@ mod tests {
         let mut settings = AppSettings::load_for(Some(custom_path.clone()));
         assert_eq!(settings.effective_path(), Some(custom_path.clone()));
         settings.language = Language::French;
+        settings.follow_system_language = true;
         settings.clipboard_clear_seconds = 25;
         settings.save();
 
@@ -329,6 +336,7 @@ mod tests {
 
         let reloaded = AppSettings::load_for(Some(custom_path.clone()));
         assert_eq!(reloaded.language, Language::French);
+        assert!(reloaded.follow_system_language);
         assert_eq!(reloaded.clipboard_clear_seconds, 25);
         assert_eq!(reloaded.effective_path(), Some(custom_path));
 
