@@ -124,7 +124,7 @@ impl RustPassApp {
         left.spacing_mut().item_spacing.x = 8.0;
         let menu = icon_button(&mut left, Icon::Menu, &palette, t.main_menu);
         egui::Popup::menu(&menu).show(|ui| {
-            ui.set_min_width(190.0);
+            ui.set_min_width(212.0);
             self.render_main_menu(ui);
         });
         let (logo, _) = left.allocate_exact_size(vec2(24.0, 30.0), Sense::hover());
@@ -324,93 +324,99 @@ impl RustPassApp {
         let t = texts(self.settings.language);
         let unlocked = self.active_session().is_some_and(|s| s.db.is_some());
 
-        ui.menu_button(t.menu_database, |ui| {
+        let selected = unlocked && self.active_session().is_some_and(|s| s.selected_entry.is_some());
+        menu_spacing(ui);
+        submenu(ui, Icon::Database, t.menu_database, |ui| {
             self.render_database_menu(ui, unlocked)
         });
-        ui.menu_button(t.menu_entries, |ui| {
-            for (label, action) in [
-                (t.add_entry, PaletteAction::AddEntry),
-                (t.edit_entry, PaletteAction::EditEntry),
-                (t.clone_entry, PaletteAction::CloneEntry),
-                (t.lnk_menu, PaletteAction::LinkEntry),
-                (t.delete_entry, PaletteAction::DeleteEntry),
-                (t.copy_username, PaletteAction::CopyUsername),
-                (t.copy_password, PaletteAction::CopyPassword),
-                (t.copy_totp, PaletteAction::CopyTotp),
-                (t.open_url, PaletteAction::OpenUrl),
-                (t.perform_autotype, PaletteAction::PerformAutoType),
+        submenu(ui, Icon::Key, t.menu_entries, |ui| {
+            if menu_item(ui, unlocked, Icon::Plus, t.add_entry) {
+                self.trigger_action(PaletteAction::AddEntry);
+            }
+            for (icon, label, action) in [
+                (Icon::Edit, t.edit_entry, PaletteAction::EditEntry),
+                (Icon::Copy, t.clone_entry, PaletteAction::CloneEntry),
+                (Icon::Attachment, t.lnk_menu, PaletteAction::LinkEntry),
+                (Icon::Trash, t.delete_entry, PaletteAction::DeleteEntry),
             ] {
-                if menu_item(ui, unlocked, label) {
+                if menu_item(ui, selected, icon, label) {
+                    self.trigger_action(action);
+                }
+            }
+            ui.separator();
+            for (icon, label, action) in [
+                (Icon::User, t.copy_username, PaletteAction::CopyUsername),
+                (Icon::Key, t.copy_password, PaletteAction::CopyPassword),
+                (Icon::Clock, t.copy_totp, PaletteAction::CopyTotp),
+                (Icon::ExternalLink, t.open_url, PaletteAction::OpenUrl),
+                (Icon::Keyboard, t.perform_autotype, PaletteAction::PerformAutoType),
+            ] {
+                if menu_item(ui, selected, icon, label) {
                     self.trigger_action(action);
                 }
             }
         });
-        ui.menu_button(t.menu_tools, |ui| {
-            if menu_item(ui, true, t.password_generator) {
+        submenu(ui, Icon::Terminal, t.menu_tools, |ui| {
+            if menu_item(ui, true, Icon::Dice, t.password_generator) {
                 self.generator_modal.open = true;
             }
-            if menu_item(ui, unlocked, t.security_audit) {
+            if menu_item(ui, unlocked, Icon::Shield, t.security_audit) {
                 self.trigger_action(PaletteAction::OpenSecurityAudit);
             }
-            if menu_item(ui, unlocked, t.prj_menu) {
+            if menu_item(ui, unlocked, Icon::Layers, t.prj_menu) {
                 self.trigger_action(PaletteAction::OpenProjects);
             }
-            if menu_item(ui, true, t.command_palette) {
+            if menu_item(ui, true, Icon::Search, t.command_palette) {
                 self.cmd_palette.show();
             }
         });
-        ui.menu_button(t.menu_view, |ui| self.render_view_menu(ui));
-        ui.menu_button(t.menu_help, |ui| {
-            if menu_item(ui, true, t.shortcuts_help) {
+        ui.separator();
+        let preferences = match self.settings.language {
+            Language::English => "Preferences… (Ctrl+,)",
+            Language::French => "Préférences… (Ctrl+,)",
+        };
+        if menu_item(ui, true, Icon::Settings, preferences) {
+            self.trigger_action(PaletteAction::OpenAppearance);
+        }
+        submenu(ui, Icon::Help, t.menu_help, |ui| {
+            if menu_item(ui, true, Icon::Keyboard, t.shortcuts_help) {
                 self.show_shortcuts = true;
             }
-            if menu_item(ui, true, t.about) {
+            if menu_item(ui, true, Icon::Info, t.about) {
                 self.show_about = true;
             }
         });
-    }
-
-    fn render_view_menu(&mut self, ui: &mut egui::Ui) {
-        let (prefs, hide) = match self.settings.language {
-            Language::English => ("Preferences…", "Hide now"),
-            Language::French => ("Préférences…", "Masquer maintenant"),
-        };
-        let key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
-        if menu_item(ui, true, &format!("{prefs}    {key}+,")) {
-            self.trigger_action(PaletteAction::OpenAppearance);
-        }
-        if menu_item(ui, true, &format!("{hide}    {key}+Shift+Y")) {
-            self.privacy.hidden = true;
-            ui.ctx().request_repaint();
+        if menu_item(ui, true, Icon::Exit, t.quit) {
+            self.request_close(PendingClose::Quit);
         }
     }
 
     fn render_database_menu(&mut self, ui: &mut egui::Ui, unlocked: bool) {
         let t = texts(self.settings.language);
-        if menu_item(ui, true, t.new_database) {
+        if menu_item(ui, true, Icon::Plus, t.new_database) {
             self.request_close(PendingClose::NewVault);
         }
-        if menu_item(ui, true, t.open_database) {
+        if menu_item(ui, true, Icon::Folder, t.open_database) {
             self.prompt_open_file_dialog();
         }
-        if menu_item(ui, unlocked, t.save_database) {
+        if menu_item(ui, unlocked, Icon::Save, t.save_database) {
             self.save_active_vault(false);
         }
-        if menu_item(ui, unlocked, t.save_as) {
+        if menu_item(ui, unlocked, Icon::Edit, t.save_as) {
             self.save_active_vault(true);
         }
         ui.separator();
-        if menu_item(ui, unlocked, t.db_settings) {
+        if menu_item(ui, unlocked, Icon::Settings, t.db_settings) {
             self.trigger_action(PaletteAction::OpenDbSettings);
         }
-        if menu_item(ui, unlocked, t.merge_kdbx) {
+        if menu_item(ui, unlocked, Icon::Merge, t.merge_kdbx) {
             self.merge_from_dialog();
         }
         ui.separator();
-        if menu_item(ui, unlocked, t.import_csv) {
+        if menu_item(ui, unlocked, Icon::Download, t.import_csv) {
             self.import_csv_dialog();
         }
-        if menu_item(ui, unlocked, t.import_xml) {
+        if menu_item(ui, unlocked, Icon::Download, t.import_xml) {
             self.import_xml_dialog();
         }
         for (label, format, ext) in [
@@ -418,19 +424,16 @@ impl RustPassApp {
             (t.export_xml, ExportFormat::Xml, "xml"),
             (t.export_html, ExportFormat::Html, "html"),
         ] {
-            if menu_item(ui, unlocked, label) {
+            if menu_item(ui, unlocked, Icon::Upload, label) {
                 self.pending_export = Some((format, ext));
             }
         }
         ui.separator();
-        if menu_item(ui, unlocked, t.lock_vault) {
+        if menu_item(ui, unlocked, Icon::Lock, t.lock_vault) {
             self.lock_active_vault();
         }
-        if menu_item(ui, !self.sessions.is_empty(), t.close_vault) {
+        if menu_item(ui, !self.sessions.is_empty(), Icon::Close, t.close_vault) {
             self.request_close(PendingClose::Tab(self.active_tab));
-        }
-        if menu_item(ui, true, t.quit) {
-            self.request_close(PendingClose::Quit);
         }
     }
 
@@ -577,11 +580,55 @@ impl RustPassApp {
     }
 }
 
-/// Menu entry that closes the menu when activated.
-fn menu_item(ui: &mut egui::Ui, enabled: bool, label: &str) -> bool {
-    let clicked = ui.add_enabled(enabled, egui::Button::new(label)).clicked();
-    if clicked {
+fn menu_spacing(ui: &mut egui::Ui) {
+    ui.spacing_mut().button_padding.y = 5.0;
+}
+
+// Reserve a fixed icon column without depending on spaces or a symbol font.
+fn menu_label(ui: &egui::Ui, label: &str) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let label = if cfg!(target_os = "macos") {
+        label.replace("Ctrl+", "Cmd+")
+    } else {
+        label.to_owned()
+    };
+    let mut job = LayoutJob::default();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    job.append(&label, 23.0, TextFormat::simple(font, ui.visuals().text_color()));
+    job
+}
+
+fn menu_icon(ui: &egui::Ui, row: &egui::Response, icon: Icon) {
+    let center = row.rect.left_center() + vec2(ui.spacing().button_padding.x + 8.0, 0.0);
+    let color = if row.hovered() || row.has_focus() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let opacity = if row.enabled() { 0.85 } else { 0.35 };
+    paint_icon(
+        ui.painter(),
+        Rect::from_center_size(center, vec2(16.0, 16.0)),
+        icon,
+        color.gamma_multiply(opacity),
+    );
+}
+
+fn submenu(ui: &mut egui::Ui, icon: Icon, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let title = menu_label(ui, label);
+    let row = ui.menu_button(title, |ui| {
+        menu_spacing(ui);
+        add(ui);
+    });
+    menu_icon(ui, &row.response, icon);
+}
+
+fn menu_item(ui: &mut egui::Ui, enabled: bool, icon: Icon, label: &str) -> bool {
+    let button = egui::Button::new(menu_label(ui, label));
+    let row = ui.add_enabled(enabled, button);
+    menu_icon(ui, &row, icon);
+    if row.clicked() {
         ui.close();
     }
-    clicked
+    row.clicked()
 }
