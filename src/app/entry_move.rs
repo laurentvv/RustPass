@@ -56,7 +56,20 @@ pub(super) struct Drag {
     entry: Uuid,
     source: Uuid,
     hover: Option<(Uuid, f64)>,
-    target: Option<Uuid>,
+    // Only a hit in the current UI pass can authorize a drop.
+    target: Option<(u64, Uuid)>,
+}
+
+fn grab_position(row: egui::Rect, press: egui::Pos2) -> Option<egui::Vec2> {
+    if !row.is_positive() || !row.is_finite() {
+        return None;
+    }
+    Some((row.clamp(press) - row.min) / row.size())
+}
+
+fn scroll_impulse(clip: egui::Rect, y: f32) -> f32 {
+    let edge = 28.0_f32.min(clip.height() * 0.5);
+    (edge - (y - clip.top())).max(0.0) - (edge - (clip.bottom() - y)).max(0.0)
 }
 
 impl Drag {
@@ -74,8 +87,7 @@ impl Drag {
         }
         // Drag recognition happens after the pointer has moved away from the press.
         let press = response.ctx.input(|i| i.pointer.press_origin())?;
-        let row = response.rect;
-        let grab = (row.clamp(press) - row.min) / row.size();
+        let grab = grab_position(response.rect, press)?;
         Some(Self {
             widget: response.id,
             grab,
@@ -101,7 +113,7 @@ impl Drag {
         if self.hover.map(|h| h.0) != Some(group.uuid) {
             self.hover = Some((group.uuid, now));
         }
-        self.target = Some(group.uuid);
+        self.target = Some((ui.ctx().cumulative_pass_nr(), group.uuid));
         if self.source != group.uuid {
             ui.painter().rect_stroke(
                 response.rect,
@@ -130,9 +142,7 @@ impl Drag {
         let Some(p) = ui.ctx().pointer_hover_pos() else {
             return;
         };
-        let edge = 28.0;
-        let velocity =
-            (edge - (p.y - clip.top())).max(0.0) - (edge - (clip.bottom() - p.y)).max(0.0);
+        let velocity = scroll_impulse(clip, p.y);
         if velocity != 0.0 {
             ui.scroll_with_delta(vec2(
                 0.0,
@@ -149,11 +159,13 @@ impl Drag {
         ) else {
             return;
         };
-        ctx.set_cursor_icon(if self.target == Some(self.source) {
-            CursorIcon::NotAllowed
-        } else {
-            CursorIcon::Grabbing
-        });
+        ctx.set_cursor_icon(
+            if self.target == Some((ctx.cumulative_pass_nr(), self.source)) {
+                CursorIcon::NotAllowed
+            } else {
+                CursorIcon::Grabbing
+            },
+        );
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, self.widget));
         let title = entry.title.lines().next().unwrap_or_default();
         let mut text: String = title.chars().take(30).collect();
@@ -193,16 +205,30 @@ impl Drag {
 impl VaultSession {
     pub(super) fn finish_drag(&mut self, ctx: &Context, palette: &VaultPalette) -> Option<Move> {
         let mut drag = self.drag.take()?;
-        let target = drag.target;
-        if ctx.input(|i| !i.focused || i.key_pressed(egui::Key::Escape)) {
+        // Cancel permanently on focus loss, Escape or lock. Never resume a
+        // previous gesture when the window regains focus or the vault reopens.
+        let Some(db) = self
+            .db
+            .as_ref()
+            .filter(|_| ctx.input(|i| i.focused && !i.key_pressed(egui::Key::Escape)))
+        else {
+            if ctx.is_being_dragged(drag.widget) {
+                ctx.stop_dragging();
+            }
             return None;
-        }
+        };
+        let target = drag
+            .target
+            .filter(|(pass, _)| *pass == ctx.cumulative_pass_nr())
+            .map(|(_, id)| id);
         if ctx.input(|i| i.pointer.primary_released()) && ctx.drag_stopped_id() == Some(drag.widget)
         {
+            // Releasing over empty space or the recycle bin cancels quietly.
+            let to = target?;
             return Some(Move {
                 entry: drag.entry,
                 from: drag.source,
-                to: target?,
+                to,
                 index: usize::MAX,
             });
         }
@@ -210,8 +236,7 @@ impl VaultSession {
             if target.is_none() {
                 drag.hover = None;
             }
-            drag.preview(ctx, self.db.as_ref()?, palette);
-            drag.target = None;
+            drag.preview(ctx, db, palette);
             self.drag = Some(drag);
         }
         None
@@ -230,6 +255,9 @@ impl RustPassApp {
         };
         let saved = sess.path.is_some();
         sess.mark_dirty();
+        if !undo {
+            sess.select_after_drop = Some(action.entry);
+        }
         sess.undo_move = (!undo).then_some(reverse);
         self.status_message = if undo { t.st_move_undone } else { t.st_moved }.to_string();
         if saved && self.settings.auto_save_on_change {
@@ -242,6 +270,18 @@ impl RustPassApp {
 mod tests {
     use super::*;
     use crate::model::Entry;
+
+    #[test]
+    fn drag_geometry_handles_empty_rows_and_short_lists() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(100., 20.));
+        for size in [vec2(0., 20.), vec2(100., 0.)] {
+            assert!(grab_position(egui::Rect::from_min_size(rect.min, size), rect.min).is_none());
+        }
+        assert_eq!(grab_position(rect, rect.center()), Some(vec2(0.5, 0.5)));
+        assert_eq!(scroll_impulse(rect, 1.), 9.);
+        assert_eq!(scroll_impulse(rect, 10.), 0.);
+        assert_eq!(scroll_impulse(rect, 19.), -9.);
+    }
 
     #[test]
     fn move_by_id_preserves_duplicate_titles_history_and_order() {

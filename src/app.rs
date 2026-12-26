@@ -99,6 +99,7 @@ pub struct VaultSession {
     pub dirty: bool,
     drag: Option<entry_move::Drag>,
     undo_move: Option<entry_move::Move>,
+    select_after_drop: Option<Uuid>,
     pub unlock_pw_buf: String,
     pub unlock_error: Option<String>,
     pub sidebar_filter: SidebarFilter,
@@ -151,6 +152,7 @@ impl VaultSession {
             sidebar_filter: SidebarFilter::AllEntries,
             drag: None,
             undo_move: None,
+            select_after_drop: None,
             collapsed_groups,
             tags_expanded: false,
             sidebar_collapsed: false,
@@ -177,6 +179,7 @@ impl VaultSession {
     pub(crate) fn mark_dirty(&mut self) {
         self.drag = None;
         self.undo_move = None;
+        self.select_after_drop = None;
         self.dirty = true;
         self.search_ctx = None;
     }
@@ -208,6 +211,7 @@ impl VaultSession {
     fn lock(&mut self) {
         self.drag = None;
         self.undo_move = None;
+        self.select_after_drop = None;
         self.db = None;
         self.credentials.password = None;
         // The keyfile key is a composite-key component: drop it while locked too
@@ -1411,6 +1415,7 @@ impl RustPassApp {
                     sidebar_filter: SidebarFilter::AllEntries,
                     drag: None,
                     undo_move: None,
+                    select_after_drop: None,
                     collapsed_groups: HashSet::new(),
                     tags_expanded: false,
                     sidebar_collapsed: false,
@@ -2171,6 +2176,11 @@ mod tests {
         let entry = Entry::new("Movable");
         let id = entry.uuid;
         db.root.entries.push(entry);
+        let other = Entry::new("Other Movable");
+        let previous = other.uuid;
+        db.root.entries.push(other);
+        let bin = db.ensure_recycle_bin();
+        db.root.find_group_by_uuid_mut(bin).unwrap().name = "Bin".into();
         let mut dest = Group::new("Destination");
         dest.children.push(Group::new("Nested"));
         let folder = dest.uuid;
@@ -2193,6 +2203,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {name}: {labels:?}"))
                 .1
         };
+        app.sessions[0].select_entry(Some(previous), false);
         let from = point("Movable,");
         let to = point("Destination");
         let button = |pos, pressed| PointerButton {
@@ -2201,7 +2212,8 @@ mod tests {
             pressed,
             modifiers: Modifiers::NONE,
         };
-        for cancel in [true, false] {
+        for (escape, release) in [(true, to), (false, point("Bin")), (false, to)] {
+            let cancel = escape || release != to;
             for event in [
                 PointerMoved(from),
                 button(from, true),
@@ -2211,15 +2223,23 @@ mod tests {
                 frame_with_labels(&ctx, &mut app, vec![event]);
             }
             assert!(app.sessions[0].drag.is_some());
-            if cancel {
+            if escape {
                 press_key(&ctx, &mut app, Key::Escape);
+            } else if cancel {
+                frame_with_labels(&ctx, &mut app, vec![PointerMoved(release)]);
             } else {
                 for _ in 0..40 {
                     frame_with_labels(&ctx, &mut app, vec![]);
                 }
                 assert!(!app.sessions[0].collapsed_groups.contains(&folder));
             }
-            frame_with_labels(&ctx, &mut app, vec![button(to, false)]);
+            frame_with_labels(&ctx, &mut app, vec![button(release, false)]);
+            frame_with_labels(&ctx, &mut app, vec![]);
+            assert!(app.sessions[0].drag.is_none());
+            assert_eq!(
+                app.sessions[0].selected_entry,
+                Some(if cancel { previous } else { id })
+            );
             let session = &app.sessions[0];
             assert_eq!(session.search_query, "Movable");
             assert_eq!(session.dirty, !cancel);
