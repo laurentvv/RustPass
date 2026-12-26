@@ -52,6 +52,7 @@ impl Move {
 
 pub(super) struct Drag {
     widget: Id,
+    grab: egui::Vec2,
     entry: Uuid,
     source: Uuid,
     hover: Option<(Uuid, f64)>,
@@ -71,8 +72,13 @@ impl Drag {
         if in_bin(db, source) {
             return None;
         }
+        // Drag recognition happens after the pointer has moved away from the press.
+        let press = response.ctx.input(|i| i.pointer.press_origin())?;
+        let row = response.rect;
+        let grab = (row.clamp(press) - row.min) / row.size();
         Some(Self {
             widget: response.id,
+            grab,
             entry,
             source,
             hover: None,
@@ -156,16 +162,13 @@ impl Drag {
         }
         let galley =
             painter.layout_no_wrap(text, egui::FontId::proportional(14.0), palette.text_primary);
-        // Anchor the top edge under the pointer, just above the icon.
+        // Keep the same relative grip when the row shrinks to a preview.
         let bounds = ctx.content_rect();
         let size = vec2(galley.size().x + 46.0, 34.0);
-        let x = (p.x - 17.0).min(bounds.right() - size.x).max(bounds.left());
-        let y = if p.y + size.y > bounds.bottom() {
-            p.y - size.y
-        } else {
-            p.y
-        };
-        let rect = egui::Rect::from_min_size(egui::pos2(x, y), size);
+        let origin = (p - self.grab * size)
+            .min(bounds.max - size)
+            .max(bounds.min);
+        let rect = egui::Rect::from_min_size(origin, size);
         painter.rect_filled(rect, 8.0, palette.bg_elevated);
         painter.rect_stroke(
             rect,
