@@ -1,5 +1,6 @@
 //! Main `RustPassApp` desktop application state and 3-pane `egui`/`eframe` layout.
 
+mod entry_move;
 mod header;
 mod links;
 mod projects;
@@ -96,6 +97,8 @@ pub struct VaultSession {
     pub credentials: MasterCredentials,
     pub db: Option<Database>,
     pub dirty: bool,
+    drag: Option<entry_move::Drag>,
+    undo_move: Option<entry_move::Move>,
     pub unlock_pw_buf: String,
     pub unlock_error: Option<String>,
     pub sidebar_filter: SidebarFilter,
@@ -146,6 +149,8 @@ impl VaultSession {
             unlock_pw_buf: String::new(),
             unlock_error: None,
             sidebar_filter: SidebarFilter::AllEntries,
+            drag: None,
+            undo_move: None,
             collapsed_groups,
             tags_expanded: false,
             sidebar_collapsed: false,
@@ -170,6 +175,8 @@ impl VaultSession {
     }
 
     pub(crate) fn mark_dirty(&mut self) {
+        self.drag = None;
+        self.undo_move = None;
         self.dirty = true;
         self.search_ctx = None;
     }
@@ -199,6 +206,8 @@ impl VaultSession {
     }
 
     fn lock(&mut self) {
+        self.drag = None;
+        self.undo_move = None;
         self.db = None;
         self.credentials.password = None;
         // The keyfile key is a composite-key component: drop it while locked too
@@ -1188,6 +1197,14 @@ impl RustPassApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(Key::Escape))
+            && self
+                .active_session_mut()
+                .is_some_and(|s| s.drag.take().is_some())
+        {
+            ctx.stop_dragging();
+            return;
+        }
         let linking =
             self.project_view.is_some() || self.active_session().is_some_and(|s| s.links.picking());
         if self.cmd_palette.open || self.editor_in_front() || self.template_picker.open || linking {
@@ -1392,6 +1409,8 @@ impl RustPassApp {
                     unlock_pw_buf: String::new(),
                     unlock_error: None,
                     sidebar_filter: SidebarFilter::AllEntries,
+                    drag: None,
+                    undo_move: None,
                     collapsed_groups: HashSet::new(),
                     tags_expanded: false,
                     sidebar_collapsed: false,
@@ -1814,6 +1833,11 @@ impl RustPassApp {
         }
 
         self.render_top_bars(ui, &ctx);
+        for (index, session) in self.sessions.iter_mut().enumerate() {
+            if index != self.active_tab || session.saving || session.sidebar_collapsed {
+                session.drag = None;
+            }
+        }
         self.render_status_bar(ui);
 
         if self.sessions.is_empty() {
@@ -2135,6 +2159,88 @@ mod tests {
     use crate::generator::estimate_password;
     use crate::model::KdbxVersion;
     use crate::model::{CipherAlgorithm, CustomAttribute};
+
+    #[test]
+    fn drag_entry_and_undo_through_the_sidebar() {
+        use egui::Event::{PointerButton, PointerMoved};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
+        app.settings.language = Language::English;
+        let mut db = Database::new("Example");
+        let entry = Entry::new("Movable");
+        let id = entry.uuid;
+        db.root.entries.push(entry);
+        let mut dest = Group::new("Destination");
+        dest.children.push(Group::new("Nested"));
+        let folder = dest.uuid;
+        db.root.children.push(dest);
+        app.sessions.push(VaultSession::from_unlocked(
+            None,
+            MasterCredentials::default(),
+            db,
+        ));
+        app.sessions[0].search_query = "Movable".into();
+        app.sessions[0].collapsed_groups.insert(folder);
+        for _ in 0..4 {
+            frame_with_labels(&ctx, &mut app, vec![]);
+        }
+        let labels = frame_with_labels(&ctx, &mut app, vec![]);
+        let point = |name: &str| {
+            labels
+                .iter()
+                .find(|(l, _)| l.starts_with(name))
+                .unwrap_or_else(|| panic!("missing {name}: {labels:?}"))
+                .1
+        };
+        let from = point("Movable,");
+        let to = point("Destination");
+        let button = |pos, pressed| PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for cancel in [true, false] {
+            for event in [
+                PointerMoved(from),
+                button(from, true),
+                PointerMoved(from - egui::vec2(35., 0.)),
+                PointerMoved(to),
+            ] {
+                frame_with_labels(&ctx, &mut app, vec![event]);
+            }
+            assert!(app.sessions[0].drag.is_some());
+            if cancel {
+                press_key(&ctx, &mut app, Key::Escape);
+            } else {
+                for _ in 0..40 {
+                    frame_with_labels(&ctx, &mut app, vec![]);
+                }
+                assert!(!app.sessions[0].collapsed_groups.contains(&folder));
+            }
+            frame_with_labels(&ctx, &mut app, vec![button(to, false)]);
+            let session = &app.sessions[0];
+            assert_eq!(session.search_query, "Movable");
+            assert_eq!(session.dirty, !cancel);
+            assert_eq!(
+                session
+                    .db
+                    .as_ref()
+                    .unwrap()
+                    .root
+                    .find_group_by_uuid(folder)
+                    .unwrap()
+                    .find_entry_by_uuid(id)
+                    .is_some(),
+                !cancel
+            );
+        }
+        click_label(&ctx, &mut app, "Undo move");
+        let session = &app.sessions[0];
+        assert_eq!(session.db.as_ref().unwrap().root.entries[0].uuid, id);
+        assert!(session.undo_move.is_none());
+    }
 
     fn temp_test_file(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
@@ -3485,9 +3591,9 @@ mod tests {
         output.textures_delta.clear();
         use egui::accesskit::Role;
         let nodes = output.platform_output.accesskit_update.unwrap().nodes;
-        let buttons = nodes
-            .into_iter()
-            .filter(|(_, node)| matches!(node.role(), Role::Button | Role::CheckBox));
+        let buttons = nodes.into_iter().filter(|(_, node)| {
+            matches!(node.role(), Role::Button | Role::CheckBox | Role::ListItem)
+        });
         let named = buttons.filter_map(|(_, node)| {
             let (bounds, label) = (node.bounds()?, node.label()?.to_string());
             let (x, y) = (bounds.x0 + bounds.x1, bounds.y0 + bounds.y1);

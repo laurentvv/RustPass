@@ -536,7 +536,8 @@ impl RustPassApp {
     }
 
     /// Slim status line: last action, clipboard countdown, vault format.
-    pub(super) fn render_status_bar(&self, root_ui: &mut egui::Ui) {
+    pub(super) fn render_status_bar(&mut self, root_ui: &mut egui::Ui) {
+        let mut undo = None;
         let t = texts(self.settings.language);
         let palette = self.palette;
         let muted = |s: String| RichText::new(s).size(12.0).color(palette.text_muted);
@@ -580,6 +581,14 @@ impl RustPassApp {
                         );
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        if let Some(session) = self.active_session()
+                            && !session.saving
+                            && session.db.is_some()
+                            && let Some(action) = session.undo_move
+                            && ui.small_button(t.undo_move).clicked()
+                        {
+                            undo = Some(action);
+                        }
                         let status = if self.status_message.is_empty() {
                             t.st_ready
                         } else {
@@ -589,6 +598,9 @@ impl RustPassApp {
                     });
                 });
             });
+        if let Some(action) = undo {
+            self.move_entry(action, true);
+        }
     }
 }
 
