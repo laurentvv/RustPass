@@ -1,5 +1,6 @@
 //! Unlocked vault layout: navigation sidebar, two-line entry list and entry detail pane.
 
+use super::entry_move::Drag;
 use super::links::{self, LinkAction, ListScroll};
 use super::{RustPassApp, SidebarFilter, SortColumn, VaultDbAction, VaultSession};
 use crate::generator::{StrengthLevel, estimate_password};
@@ -137,6 +138,13 @@ impl RustPassApp {
         self.render_group_dialogs(ctx, &mut deferred);
         self.render_link_picker(ctx);
         self.render_project_view(ctx);
+        if let Some(action) = self
+            .active_session_mut()
+            .and_then(|s| s.finish_drag(ctx, &palette))
+        {
+            self.move_entry(action, false);
+            ctx.request_repaint();
+        }
         self.apply_deferred(deferred);
     }
 
@@ -337,6 +345,9 @@ impl RustPassApp {
                     .id_salt("group_tree")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if sess.drag.is_some() {
+                            Drag::scroll(ui);
+                        }
                         for child in &db.root.children {
                             render_group(
                                 ui,
@@ -345,6 +356,7 @@ impl RustPassApp {
                                 0,
                                 &mut sess.sidebar_filter,
                                 &mut sess.collapsed_groups,
+                                sess.drag.as_mut(),
                                 &palette,
                                 t,
                                 &mut request,
@@ -715,6 +727,16 @@ impl RustPassApp {
                         )
                     })
                     .inner;
+                let response = if !in_trash && !sess.sidebar_collapsed {
+                    let response = response.interact(Sense::drag());
+                    if let Some(drag) = Drag::start(&response, &db, entry.uuid) {
+                        sess.drag = Some(drag);
+                        ui.ctx().request_repaint();
+                    }
+                    response
+                } else {
+                    response
+                };
                 // egui pairs any two quick clicks: a click elsewhere followed by one here
                 // must select the entry, not open it.
                 let was_selected = sess.selected_entry == Some(entry.uuid);
@@ -1355,6 +1377,7 @@ fn render_group(
     depth: usize,
     filter: &mut SidebarFilter,
     collapsed: &mut HashSet<Uuid>,
+    mut drag: Option<&mut Drag>,
     palette: &VaultPalette,
     t: &Texts,
     request: &mut Option<GroupRequest>,
@@ -1373,6 +1396,14 @@ fn render_group(
         },
         palette,
     );
+    if is_trash {
+        drag = None;
+    }
+    if let Some(active) = drag.as_mut()
+        && active.row(ui, &out.row, group, !expanded, palette)
+    {
+        collapsed.remove(&group.uuid);
+    }
     if out.toggled {
         // Toggles the branch without changing the selection or marking the vault dirty.
         if expanded {
@@ -1409,6 +1440,7 @@ fn render_group(
                 depth + 1,
                 filter,
                 collapsed,
+                drag.as_deref_mut(),
                 palette,
                 t,
                 request,
@@ -1541,6 +1573,13 @@ fn sync_selection(sess: &mut VaultSession, rows: &[(String, &Entry)], reveal: bo
     let view = Some((sess.sidebar_filter.clone(), sess.search_query.clone()));
     let new_view = sess.synced_view != view;
     sess.synced_view = view;
+    // Wait for the rebuilt list so a drop outside this filter never selects a hidden entry.
+    if let Some(id) = sess.select_after_drop.take()
+        && !new_view
+        && rows.iter().any(|(_, e)| e.uuid == id)
+    {
+        sess.select_entry(Some(id), reveal);
+    }
     let selected = sess.selected_entry;
     if selected.is_some_and(|id| rows.iter().any(|(_, e)| e.uuid == id)) {
         sess.selection_lost = false;
@@ -2044,6 +2083,11 @@ mod tests {
         assert!(rows.iter().any(|(_, e)| e.uuid == two) && rows.iter().all(|(_, e)| e.uuid != one));
         assert_eq!(selected, Some(rows[0].1.uuid));
         assert!(!app.active_session().unwrap().reveal_inspector_pw);
+
+        // A move outside the current results must not steal the selection.
+        app.active_session_mut().unwrap().select_after_drop = Some(one);
+        assert_eq!(search(&mut app, "two"), selected);
+        assert!(app.active_session().unwrap().select_after_drop.is_none());
 
         // Nothing listed: copy, edit and delete have no target.
         assert_eq!(search(&mut app, "no such entry"), None);
