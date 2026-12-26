@@ -154,6 +154,8 @@
 - **Recycle Bin Management:** Per-entry and bulk **Restore / Empty Trash** from the sidebar and inspector. Every permanent deletion asks first, with Cancel as the default answer.
 - **Nothing Lost by Accident:** Closing the entry editor, or the window behind it, asks before discarding a changed draft. If the vault locks by inactivity meanwhile, the draft leaves the screen and comes back once that vault is unlocked. A search or filter that hides the selected entry selects the first match, so shortcuts never act on an entry you cannot see.
 - **Group Management:** Rename and delete groups (with tombstoned subtree semantics safe for merges) directly from the sidebar.
+- **Move a group.** Drag a folder onto another folder to move its entire subtree. During a drag, drop a nested folder on **Move to top level** above the group tree to return it to the root. Press `Esc` to cancel or use **Undo move** to restore the original position.
+- **Move an entry.** Drag an entry onto a sidebar group. Hover to expand a folder or scroll at the edges. Press `Esc` to cancel. Use **Undo move** in the status bar before the next change or lock. Moving and undoing respect the auto-save preference.
 - **Several Websites per Entry:** The main URL stays first; the others use the same fields as KeePassXC and Keepass2Android, and are searchable (`url:`). RustPass fills browsers for the main URL only.
 - **Room for Notes:** One click gives the notes the whole editor, with the Markdown preview beside the text.
 - **One-Time Code Secrets Hidden:** The editor masks the TOTP secret and shows its QR code only when asked.

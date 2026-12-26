@@ -1,5 +1,6 @@
 //! Unlocked vault layout: navigation sidebar, two-line entry list and entry detail pane.
 
+use super::entry_move::Drag;
 use super::links::{self, LinkAction, ListScroll};
 use super::{RustPassApp, SidebarFilter, SortColumn, VaultDbAction, VaultSession};
 use crate::generator::{StrengthLevel, estimate_password};
@@ -137,6 +138,13 @@ impl RustPassApp {
         self.render_group_dialogs(ctx, &mut deferred);
         self.render_link_picker(ctx);
         self.render_project_view(ctx);
+        if let Some(action) = self
+            .active_session_mut()
+            .and_then(|s| s.finish_drag(ctx, &palette))
+        {
+            self.move_item(action, false);
+            ctx.request_repaint();
+        }
         self.apply_deferred(deferred);
     }
 
@@ -318,25 +326,50 @@ impl RustPassApp {
                 }
 
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(t.groups_header)
-                            .size(11.5)
-                            .extra_letter_spacing(1.1)
-                            .color(palette.text_muted),
+                if let Some(drag) = sess.drag.as_mut().filter(|d| d.can_promote(db.root.uuid)) {
+                    let (rect, response) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), ui.spacing().interact_size.y),
+                        Sense::hover(),
                     );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icon_button(ui, Icon::Plus, &palette, t.add_group).clicked() {
-                            request = Some(GroupRequest::New(None));
-                        }
+                    ui.painter().rect_filled(rect, 6.0, palette.bg_elevated);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        t.move_to_root,
+                        egui::FontId::proportional(13.0),
+                        palette.accent,
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::accesskit::Role::Button,
+                            true,
+                            t.move_to_root,
+                        )
                     });
-                });
-
+                    drag.row(ui, &response, &db.root, false, &palette);
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(t.groups_header)
+                                .size(11.5)
+                                .extra_letter_spacing(1.1)
+                                .color(palette.text_muted),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if icon_button(ui, Icon::Plus, &palette, t.add_group).clicked() {
+                                request = Some(GroupRequest::New(None));
+                            }
+                        });
+                    });
+                }
                 egui::ScrollArea::vertical()
                     .id_salt("group_tree")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if sess.drag.is_some() {
+                            Drag::scroll(ui);
+                        }
                         for child in &db.root.children {
                             render_group(
                                 ui,
@@ -345,6 +378,8 @@ impl RustPassApp {
                                 0,
                                 &mut sess.sidebar_filter,
                                 &mut sess.collapsed_groups,
+                                &mut sess.drag,
+                                Some(db.root.uuid),
                                 &palette,
                                 t,
                                 &mut request,
@@ -715,6 +750,16 @@ impl RustPassApp {
                         )
                     })
                     .inner;
+                let response = if !in_trash && !sess.sidebar_collapsed {
+                    let response = response.interact(Sense::drag());
+                    if let Some(drag) = Drag::start(&response, &db, entry.uuid) {
+                        sess.drag = Some(drag);
+                        ui.ctx().request_repaint();
+                    }
+                    response
+                } else {
+                    response
+                };
                 // egui pairs any two quick clicks: a click elsewhere followed by one here
                 // must select the entry, not open it.
                 let was_selected = sess.selected_entry == Some(entry.uuid);
@@ -1355,13 +1400,15 @@ fn render_group(
     depth: usize,
     filter: &mut SidebarFilter,
     collapsed: &mut HashSet<Uuid>,
+    drag: &mut Option<Drag>,
+    parent: Option<Uuid>,
     palette: &VaultPalette,
     t: &Texts,
     request: &mut Option<GroupRequest>,
 ) {
     let is_trash = !recycle_bin.is_nil() && group.uuid == recycle_bin;
     let expanded = !collapsed.contains(&group.uuid);
-    let out = tree_row(
+    let mut out = tree_row(
         ui,
         &TreeRow {
             icon: if is_trash { Icon::Trash } else { Icon::Folder },
@@ -1373,6 +1420,23 @@ fn render_group(
         },
         palette,
     );
+    let parent = parent.filter(|_| !is_trash);
+    if let Some(from) = parent {
+        out.row = out.row.interact(Sense::drag());
+        if let Some(start) = Drag::group(&out.row, group.uuid, from) {
+            *drag = Some(start);
+            ui.ctx().request_repaint();
+        }
+    }
+    // Pass no parent inside a dragged subtree or the recycle bin.
+    let allowed =
+        parent.is_some() && drag.as_ref().and_then(Drag::moving_group) != Some(group.uuid);
+    if allowed
+        && let Some(active) = drag.as_mut()
+        && active.row(ui, &out.row, group, !expanded, palette)
+    {
+        collapsed.remove(&group.uuid);
+    }
     if out.toggled {
         // Toggles the branch without changing the selection or marking the vault dirty.
         if expanded {
@@ -1409,6 +1473,8 @@ fn render_group(
                 depth + 1,
                 filter,
                 collapsed,
+                drag,
+                allowed.then_some(group.uuid),
                 palette,
                 t,
                 request,
@@ -1541,6 +1607,13 @@ fn sync_selection(sess: &mut VaultSession, rows: &[(String, &Entry)], reveal: bo
     let view = Some((sess.sidebar_filter.clone(), sess.search_query.clone()));
     let new_view = sess.synced_view != view;
     sess.synced_view = view;
+    // Wait for the rebuilt list so a drop outside this filter never selects a hidden entry.
+    if let Some(id) = sess.select_after_drop.take()
+        && !new_view
+        && rows.iter().any(|(_, e)| e.uuid == id)
+    {
+        sess.select_entry(Some(id), reveal);
+    }
     let selected = sess.selected_entry;
     if selected.is_some_and(|id| rows.iter().any(|(_, e)| e.uuid == id)) {
         sess.selection_lost = false;
@@ -2044,6 +2117,11 @@ mod tests {
         assert!(rows.iter().any(|(_, e)| e.uuid == two) && rows.iter().all(|(_, e)| e.uuid != one));
         assert_eq!(selected, Some(rows[0].1.uuid));
         assert!(!app.active_session().unwrap().reveal_inspector_pw);
+
+        // A move outside the current results must not steal the selection.
+        app.active_session_mut().unwrap().select_after_drop = Some(one);
+        assert_eq!(search(&mut app, "two"), selected);
+        assert!(app.active_session().unwrap().select_after_drop.is_none());
 
         // Nothing listed: copy, edit and delete have no target.
         assert_eq!(search(&mut app, "no such entry"), None);
