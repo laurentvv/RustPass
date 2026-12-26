@@ -968,6 +968,58 @@ pub fn countdown_ring(ui: &mut Ui, fraction: f32, color: Color32, palette: &Vaul
     }
 }
 
+pub(crate) fn menu_spacing(ui: &mut egui::Ui) {
+    ui.spacing_mut().button_padding.y = 5.0;
+}
+
+// Reserve a fixed icon column without depending on spaces or a symbol font.
+fn menu_label(ui: &egui::Ui, label: &str) -> egui::text::LayoutJob {
+    use egui::text::{LayoutJob, TextFormat};
+    let mut job = LayoutJob::default();
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    job.append(
+        label,
+        23.0,
+        TextFormat::simple(font, ui.visuals().text_color()),
+    );
+    job
+}
+
+fn menu_icon(ui: &egui::Ui, row: &egui::Response, icon: Icon) {
+    let center = row.rect.left_center() + vec2(ui.spacing().button_padding.x + 8.0, 0.0);
+    let color = if row.hovered() || row.has_focus() {
+        ui.visuals().strong_text_color()
+    } else {
+        ui.visuals().text_color()
+    };
+    let opacity = if row.enabled() { 0.85 } else { 0.35 };
+    paint_icon(
+        ui.painter(),
+        Rect::from_center_size(center, vec2(16.0, 16.0)),
+        icon,
+        color.gamma_multiply(opacity),
+    );
+}
+
+pub(crate) fn submenu(ui: &mut egui::Ui, icon: Icon, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let title = menu_label(ui, label);
+    let row = ui.menu_button(title, |ui| {
+        menu_spacing(ui);
+        add(ui);
+    });
+    menu_icon(ui, &row.response, icon);
+}
+
+pub(crate) fn menu_item(ui: &mut egui::Ui, enabled: bool, icon: Icon, label: &str) -> bool {
+    let button = egui::Button::new(menu_label(ui, label));
+    let row = ui.add_enabled(enabled, button);
+    menu_icon(ui, &row, icon);
+    if row.clicked() {
+        ui.close();
+    }
+    row.clicked()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

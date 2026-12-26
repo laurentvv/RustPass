@@ -5,7 +5,9 @@ use crate::layout::{Field, Layout, LineKind, Section, move_item};
 use crate::template::{attribute_label, section_label};
 use crate::ui::themes::VaultPalette;
 use crate::ui::vectors::Icon;
-use crate::ui::widgets::{accent_button, focus_selected, icon_button, semibold_text};
+use crate::ui::widgets::{
+    accent_button, focus_selected, icon_button, menu_item, menu_spacing, semibold_text, submenu,
+};
 use eframe::egui::{self, Align, FontId, RichText, vec2};
 
 /// Something that can be renamed in place.
@@ -126,18 +128,32 @@ impl LayoutEditor {
                 let tip = fill(t.lay_section_menu, &[&title]);
                 let more = icon_button(ui, Icon::More, palette, &tip);
                 egui::Popup::menu(&more).show(|ui| {
-                    let mut item = |ui: &mut egui::Ui, on: bool, label: &str, asked: Change| {
-                        if ui.add_enabled(on, egui::Button::new(label)).clicked() {
-                            change = Some(asked);
-                        }
-                    };
+                    menu_spacing(ui);
+                    let mut item =
+                        |ui: &mut egui::Ui, on: bool, icon: Icon, label: &str, asked: Change| {
+                            if menu_item(ui, on, icon, label) {
+                                change = Some(asked);
+                            }
+                        };
                     let rename = Change::StartRename(target.clone());
-                    item(ui, true, t.lay_rename, rename);
+                    item(ui, true, Icon::Edit, t.lay_rename, rename);
                     if let Target::Section(index) = *target {
                         let last = layout.sections.len() - 1;
                         let (up, down) = (index > 0, index < last);
-                        item(ui, up, t.lay_up, Change::MoveSection(index, false));
-                        item(ui, down, t.lay_down, Change::MoveSection(index, true));
+                        item(
+                            ui,
+                            up,
+                            Icon::ChevronUp,
+                            t.lay_up,
+                            Change::MoveSection(index, false),
+                        );
+                        item(
+                            ui,
+                            down,
+                            Icon::ChevronDown,
+                            t.lay_down,
+                            Change::MoveSection(index, true),
+                        );
                         ui.separator();
                         let remove = Change::RemoveSection(index);
                         let label = if self.template {
@@ -145,7 +161,7 @@ impl LayoutEditor {
                         } else {
                             t.lay_remove_section
                         };
-                        item(ui, true, label, remove);
+                        item(ui, true, Icon::Trash, label, remove);
                     }
                 });
             });
@@ -200,41 +216,55 @@ impl LayoutEditor {
         let tip = fill(t.lay_field_menu, &[&attribute_label(key, t.lang)]);
         let more = icon_button(ui, Icon::More, palette, &tip);
         egui::Popup::menu(&more).show(|ui| {
-            let mut item = |ui: &mut egui::Ui, on: bool, label: &str, asked: Change| {
-                if ui.add_enabled(on, egui::Button::new(label)).clicked() {
+            menu_spacing(ui);
+            let mut item = |ui: &mut egui::Ui, on: bool, icon: Icon, label: &str, asked: Change| {
+                if menu_item(ui, on, icon, label) {
                     change = Some(asked);
                 }
             };
             let name = || key.to_string();
             let rename = Change::StartRename(Target::Field(name()));
-            item(ui, true, t.lay_rename, rename);
+            item(ui, true, Icon::Edit, t.lay_rename, rename);
             if let Some((section, index)) = place {
                 let last = layout.sections[section].fields.len() - 1;
-                item(ui, index > 0, t.lay_up, Change::MoveField(name(), false));
+                item(
+                    ui,
+                    index > 0,
+                    Icon::ChevronUp,
+                    t.lay_up,
+                    Change::MoveField(name(), false),
+                );
                 item(
                     ui,
                     index < last,
+                    Icon::ChevronDown,
                     t.lay_down,
                     Change::MoveField(name(), true),
                 );
             }
             if editable && (place.is_some() || !layout.sections.is_empty()) {
-                ui.menu_button(t.lay_move_to, |ui| {
+                submenu(ui, Icon::Layers, t.lay_move_to, |ui| {
                     for (index, section) in layout.sections.iter().enumerate() {
                         let elsewhere = place.is_none_or(|(current, _)| current != index);
                         let label = section_label(&section.title, t.lang);
                         let asked = Change::MoveFieldTo(name(), Some(index));
-                        ui.push_id(index, |ui| item(ui, elsewhere, label, asked));
+                        ui.push_id(index, |ui| item(ui, elsewhere, Icon::Folder, label, asked));
                     }
                     if !self.template {
                         ui.separator();
                         let asked = Change::MoveFieldTo(name(), None);
-                        item(ui, place.is_some(), t.lay_no_section, asked);
+                        item(ui, place.is_some(), Icon::Minus, t.lay_no_section, asked);
                     }
                 });
             }
             ui.separator();
-            item(ui, true, t.lay_delete_field, Change::DeleteField(name()));
+            item(
+                ui,
+                true,
+                Icon::Trash,
+                t.lay_delete_field,
+                Change::DeleteField(name()),
+            );
         });
         change
     }
@@ -250,8 +280,16 @@ impl LayoutEditor {
         let mut change = None;
         let add = accent_button(ui, Some(Icon::Plus), t.lay_add_field, palette);
         egui::Popup::menu(&add).show(|ui| {
+            menu_spacing(ui);
             for (kind, label) in kinds(t) {
-                if ui.button(label).clicked() {
+                let icon = match kind {
+                    LineKind::Text => Icon::Tag,
+                    LineKind::Secret => Icon::Key,
+                    LineKind::Website => Icon::ExternalLink,
+                    LineKind::Multiline => Icon::Note,
+                    LineKind::SecretMultiline => Icon::Lock,
+                };
+                if menu_item(ui, true, icon, label) {
                     change = Some(Change::AddField(index, kind));
                 }
             }
