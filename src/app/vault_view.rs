@@ -1607,6 +1607,13 @@ fn sync_selection(sess: &mut VaultSession, rows: &[(String, &Entry)], reveal: bo
     let view = Some((sess.sidebar_filter.clone(), sess.search_query.clone()));
     let new_view = sess.synced_view != view;
     sess.synced_view = view;
+    // Wait for the rebuilt list so a drop outside this filter never selects a hidden entry.
+    if let Some(id) = sess.select_after_drop.take()
+        && !new_view
+        && rows.iter().any(|(_, e)| e.uuid == id)
+    {
+        sess.select_entry(Some(id), reveal);
+    }
     let selected = sess.selected_entry;
     if selected.is_some_and(|id| rows.iter().any(|(_, e)| e.uuid == id)) {
         sess.selection_lost = false;
@@ -2110,6 +2117,11 @@ mod tests {
         assert!(rows.iter().any(|(_, e)| e.uuid == two) && rows.iter().all(|(_, e)| e.uuid != one));
         assert_eq!(selected, Some(rows[0].1.uuid));
         assert!(!app.active_session().unwrap().reveal_inspector_pw);
+
+        // A move outside the current results must not steal the selection.
+        app.active_session_mut().unwrap().select_after_drop = Some(one);
+        assert_eq!(search(&mut app, "two"), selected);
+        assert!(app.active_session().unwrap().select_after_drop.is_none());
 
         // Nothing listed: copy, edit and delete have no target.
         assert_eq!(search(&mut app, "no such entry"), None);
