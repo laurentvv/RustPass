@@ -156,8 +156,16 @@ impl Drag {
         }
         let galley =
             painter.layout_no_wrap(text, egui::FontId::proportional(14.0), palette.text_primary);
-        let rect =
-            egui::Rect::from_min_size(p + vec2(14.0, 16.0), vec2(galley.size().x + 46.0, 34.0));
+        // Anchor the top edge under the pointer, just above the icon.
+        let bounds = ctx.content_rect();
+        let size = vec2(galley.size().x + 46.0, 34.0);
+        let x = (p.x - 17.0).min(bounds.right() - size.x).max(bounds.left());
+        let y = if p.y + size.y > bounds.bottom() {
+            p.y - size.y
+        } else {
+            p.y
+        };
+        let rect = egui::Rect::from_min_size(egui::pos2(x, y), size);
         painter.rect_filled(rect, 8.0, palette.bg_elevated);
         painter.rect_stroke(
             rect,
