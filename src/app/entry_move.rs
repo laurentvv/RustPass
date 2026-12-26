@@ -2,14 +2,23 @@
 use super::{RustPassApp, VaultSession, vault_view};
 use crate::model::{Database, Group};
 use crate::timestamp::Timestamp;
-use crate::ui::{themes::VaultPalette, vectors::paint_icon};
+use crate::ui::{
+    themes::VaultPalette,
+    vectors::{Icon, paint_icon},
+};
 use eframe::egui::{self, Context, CursorIcon, Id, PointerButton, Response, Ui, vec2};
 use std::time::Duration;
 use uuid::Uuid;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Item {
+    Entry(Uuid),
+    Group(Uuid),
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Move {
-    entry: Uuid,
+    item: Item,
     from: Uuid,
     to: Uuid,
     index: usize,
@@ -31,18 +40,48 @@ impl Move {
             return None;
         }
         db.root.find_group_by_uuid(self.to)?;
+        let root_id = db.root.uuid;
         let source = db.root.find_group_by_uuid_mut(self.from)?;
-        let index = source.entries.iter().position(|e| e.uuid == self.entry)?;
-        let mut entry = source.entries.remove(index);
-        entry.times.location_changed = Timestamp::now();
-        let dest = db
-            .root
-            .find_group_by_uuid_mut(self.to)
-            .expect("moving an entry preserves the group tree");
-        dest.entries
-            .insert(self.index.min(dest.entries.len()), entry);
+        let index = match self.item {
+            Item::Entry(id) => {
+                let index = source.entries.iter().position(|e| e.uuid == id)?;
+                let mut entry = source.entries.remove(index);
+                entry.times.location_changed = Timestamp::now();
+                let dest = db
+                    .root
+                    .find_group_by_uuid_mut(self.to)
+                    .expect("entries do not change the tree");
+                dest.entries
+                    .insert(self.index.min(dest.entries.len()), entry);
+                index
+            }
+            Item::Group(id) => {
+                let index = source.children.iter().position(|g| g.uuid == id)?;
+                let branch = &source.children[index];
+                // Never detach the destination or relocate the recycle bin with an ancestor.
+                let bin = db.meta.recycle_bin_uuid;
+                if id == root_id
+                    || branch.find_group_by_uuid(self.to).is_some()
+                    || (!bin.is_nil() && branch.find_group_by_uuid(bin).is_some())
+                {
+                    return None;
+                }
+                let mut group = source.children.remove(index);
+                group.times.location_changed = Timestamp::now();
+                if matches!(db.version, crate::model::KdbxVersion::V4_0 { minor: 1.. }) {
+                    group.previous_parent_group = Some(self.from);
+                }
+                let dest = db
+                    .root
+                    .find_group_by_uuid_mut(self.to)
+                    .expect("destination outside moved subtree");
+                dest.children
+                    .insert(self.index.min(dest.children.len()), group);
+                index
+            }
+        };
         Some(Self {
-            entry: self.entry,
+            item: self.item,
             from: self.to,
             to: self.from,
             index,
@@ -53,7 +92,7 @@ impl Move {
 pub(super) struct Drag {
     widget: Id,
     grab: egui::Vec2,
-    entry: Uuid,
+    item: Item,
     source: Uuid,
     hover: Option<(Uuid, f64)>,
     target: Option<Uuid>,
@@ -72,6 +111,28 @@ impl Drag {
         if in_bin(db, source) {
             return None;
         }
+        Self::begin(response, Item::Entry(entry), source)
+    }
+
+    pub(super) fn group(response: &Response, id: Uuid, parent: Uuid) -> Option<Self> {
+        if !response.drag_started_by(PointerButton::Primary) {
+            return None;
+        }
+        Self::begin(response, Item::Group(id), parent)
+    }
+
+    pub(super) fn moving_group(&self) -> Option<Uuid> {
+        match self.item {
+            Item::Group(id) => Some(id),
+            Item::Entry(_) => None,
+        }
+    }
+
+    pub(super) fn can_promote(&self, root: Uuid) -> bool {
+        self.moving_group().is_some() && self.source != root
+    }
+
+    fn begin(response: &Response, item: Item, source: Uuid) -> Option<Self> {
         // Drag recognition happens after the pointer has moved away from the press.
         let press = response.ctx.input(|i| i.pointer.press_origin())?;
         let row = response.rect;
@@ -79,7 +140,7 @@ impl Drag {
         Some(Self {
             widget: response.id,
             grab,
-            entry,
+            item,
             source,
             hover: None,
             target: None,
@@ -143,11 +204,22 @@ impl Drag {
     }
 
     fn preview(&self, ctx: &Context, db: &Database, palette: &VaultPalette) {
-        let (Some(p), Some(entry)) = (
-            ctx.pointer_hover_pos(),
-            db.root.find_entry_by_uuid(self.entry),
-        ) else {
+        let Some(p) = ctx.pointer_hover_pos() else {
             return;
+        };
+        let (title, icon) = match self.item {
+            Item::Entry(id) => {
+                let Some(entry) = db.root.find_entry_by_uuid(id) else {
+                    return;
+                };
+                (entry.title.as_str(), vault_view::entry_icon(entry))
+            }
+            Item::Group(id) => {
+                let Some(group) = db.root.find_group_by_uuid(id) else {
+                    return;
+                };
+                (group.name.as_str(), Icon::Folder)
+            }
         };
         ctx.set_cursor_icon(if self.target == Some(self.source) {
             CursorIcon::NotAllowed
@@ -155,7 +227,7 @@ impl Drag {
             CursorIcon::Grabbing
         });
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, self.widget));
-        let title = entry.title.lines().next().unwrap_or_default();
+        let title = title.lines().next().unwrap_or_default();
         let mut text: String = title.chars().take(30).collect();
         if text.len() < title.len() {
             text.push('…');
@@ -179,7 +251,7 @@ impl Drag {
         paint_icon(
             &painter,
             egui::Rect::from_center_size(rect.left_center() + vec2(17.0, 0.0), vec2(17.0, 17.0)),
-            vault_view::entry_icon(entry),
+            icon,
             palette.accent,
         );
         painter.galley(
@@ -200,7 +272,7 @@ impl VaultSession {
         if ctx.input(|i| i.pointer.primary_released()) && ctx.drag_stopped_id() == Some(drag.widget)
         {
             return Some(Move {
-                entry: drag.entry,
+                item: drag.item,
                 from: drag.source,
                 to: target?,
                 index: usize::MAX,
@@ -219,7 +291,7 @@ impl VaultSession {
 }
 
 impl RustPassApp {
-    pub(super) fn move_entry(&mut self, action: Move, undo: bool) {
+    pub(super) fn move_item(&mut self, action: Move, undo: bool) {
         let t = crate::i18n::texts(self.settings.language);
         let Some(sess) = self.active_session_mut() else {
             return;
@@ -229,9 +301,19 @@ impl RustPassApp {
             return;
         };
         let saved = sess.path.is_some();
+        if matches!(action.item, Item::Group(_)) {
+            sess.collapsed_groups.remove(&action.to);
+        }
         sess.mark_dirty();
         sess.undo_move = (!undo).then_some(reverse);
-        self.status_message = if undo { t.st_move_undone } else { t.st_moved }.to_string();
+        self.status_message = if undo {
+            t.st_move_undone
+        } else if matches!(action.item, Item::Group(_)) {
+            t.st_group_moved
+        } else {
+            t.st_moved
+        }
+        .to_string();
         if saved && self.settings.auto_save_on_change {
             self.save_active_vault(false);
         }
@@ -253,7 +335,7 @@ mod tests {
         let to = dest.children[0].uuid;
         db.root.children.push(dest);
         let action = Move {
-            entry: entry.uuid,
+            item: Item::Entry(entry.uuid),
             from: db.root.uuid,
             to,
             index: usize::MAX,
@@ -283,7 +365,7 @@ mod tests {
         let entry = db.root.entries[0].uuid;
         for to in [db.root.uuid, bin, nested, Uuid::new_v4()] {
             let action = Move {
-                entry,
+                item: Item::Entry(entry),
                 from: db.root.uuid,
                 to,
                 index: 0,
@@ -291,5 +373,45 @@ mod tests {
             assert!(action.apply(&mut db).is_none());
             assert_eq!(db.root.entries[0].uuid, entry);
         }
+    }
+    #[test]
+    fn folder_move_preserves_subtree_and_rejects_cycles_and_trash() {
+        let mut db = Database::new("Example");
+        db.version = crate::model::KdbxVersion::V4_0 { minor: 1 };
+        let mut folder = Group::new("Same");
+        let mut child = Group::new("Nested");
+        child.entries.push(Entry::new("Server"));
+        let nested = child.uuid;
+        folder.children.push(child);
+        let dest = Group::new("Same");
+        let action = Move {
+            item: Item::Group(folder.uuid),
+            from: db.root.uuid,
+            to: dest.uuid,
+            index: usize::MAX,
+        };
+        db.root.children = vec![folder.clone(), dest];
+        let bin = db.ensure_recycle_bin();
+        let original = db.root.clone();
+        for to in [folder.uuid, nested, bin, db.root.uuid, Uuid::new_v4()] {
+            assert!(Move { to, ..action }.apply(&mut db).is_none());
+            assert_eq!(db.root, original);
+        }
+        assert!(
+            Move {
+                item: Item::Group(bin),
+                ..action
+            }
+            .apply(&mut db)
+            .is_none()
+        );
+        let undo = action.apply(&mut db).unwrap();
+        let moved = &db.root.children[0].children[0];
+        assert_eq!(moved.previous_parent_group, Some(action.from));
+        assert_eq!(moved.children, folder.children);
+        undo.apply(&mut db).unwrap();
+        assert_eq!(db.root.children[0].uuid, folder.uuid);
+        assert_eq!(db.root.children[0].previous_parent_group, Some(action.to));
+        assert_eq!(db.root.children[0].children, folder.children);
     }
 }

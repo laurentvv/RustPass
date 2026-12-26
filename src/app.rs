@@ -2241,6 +2241,74 @@ mod tests {
         assert_eq!(session.db.as_ref().unwrap().root.entries[0].uuid, id);
         assert!(session.undo_move.is_none());
     }
+    #[test]
+    fn drag_group_into_folder_then_to_root_and_undo() {
+        use egui::Event::{PointerButton, PointerMoved};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
+        app.settings.language = Language::English;
+        let mut db = Database::new("Example");
+        let mut source = Group::new("Servers");
+        let id = source.uuid;
+        source.children.push(Group::new("Nested"));
+        let to = Group::new("Work");
+        let parent = to.uuid;
+        db.root.children = vec![source, to];
+        app.sessions.push(VaultSession::from_unlocked(
+            None,
+            MasterCredentials::default(),
+            db,
+        ));
+        for root in [false, true] {
+            for _ in 0..4 {
+                frame_with_labels(&ctx, &mut app, vec![]);
+            }
+            let labels = frame_with_labels(&ctx, &mut app, vec![]);
+            let point = |name: &str| {
+                labels
+                    .iter()
+                    .find(|(l, _)| l == name)
+                    .unwrap_or_else(|| panic!("missing {name}: {labels:?}"))
+                    .1
+            };
+            let from = point("Servers");
+            let button = |pos, pressed| PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            for event in [
+                PointerMoved(from),
+                button(from, true),
+                PointerMoved(from + egui::vec2(35., 0.)),
+            ] {
+                frame_with_labels(&ctx, &mut app, vec![event]);
+            }
+            assert!(app.sessions[0].drag.is_some());
+            let headers = frame_with_labels(&ctx, &mut app, vec![]);
+            let target = if root {
+                headers
+                    .iter()
+                    .find(|(l, _)| l == "Move to top level")
+                    .unwrap()
+                    .1
+            } else {
+                point("Work")
+            };
+            frame_with_labels(&ctx, &mut app, vec![PointerMoved(target)]);
+            frame_with_labels(&ctx, &mut app, vec![button(target, false)]);
+            let tree = &app.sessions[0].db.as_ref().unwrap().root;
+            assert_eq!(tree.group_path(id).unwrap().len(), if root { 1 } else { 2 });
+        }
+        click_label(&ctx, &mut app, "Undo move");
+        let tree = &app.sessions[0].db.as_ref().unwrap().root;
+        assert_eq!(
+            tree.find_group_by_uuid(parent).unwrap().children[0].uuid,
+            id
+        );
+    }
 
     fn temp_test_file(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!(

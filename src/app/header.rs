@@ -599,7 +599,7 @@ impl RustPassApp {
                 });
             });
         if let Some(action) = undo {
-            self.move_entry(action, true);
+            self.move_item(action, true);
         }
     }
 }
