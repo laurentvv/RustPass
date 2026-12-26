@@ -25,6 +25,7 @@ use crate::ui::widgets::{
     icon_button_colored, modal_dialog, nav_row, paint_gradient, primary_button, section_header,
     semibold_text, tree_row,
 };
+use crate::ui::widgets::{menu_item, menu_spacing, submenu};
 use eframe::egui::{self, Align, Layout, RichText, Sense, UiBuilder, vec2};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::OnceLock;
@@ -1384,20 +1385,22 @@ fn render_group(
         *filter = SidebarFilter::Group(group.uuid);
     }
     out.row.context_menu(|ui| {
-        let items = if is_trash {
-            vec![(t.trash_empty, GroupRequest::EmptyTrash)]
-        } else {
-            vec![
-                (t.add_group, GroupRequest::New(Some(group.uuid))),
-                (t.grp_rename, GroupRequest::Rename(group.uuid)),
-                (t.grp_delete, GroupRequest::Delete(group.uuid)),
-            ]
-        };
-        for (label, item) in items {
-            if ui.button(label).clicked() {
-                ui.close();
-                *request = Some(item);
+        menu_spacing(ui);
+        if is_trash {
+            if menu_item(ui, true, Icon::Trash, t.trash_empty) {
+                *request = Some(GroupRequest::EmptyTrash);
             }
+            return;
+        }
+        if menu_item(ui, true, Icon::Plus, t.add_group) {
+            *request = Some(GroupRequest::New(Some(group.uuid)));
+        }
+        if menu_item(ui, true, Icon::Edit, t.grp_rename) {
+            *request = Some(GroupRequest::Rename(group.uuid));
+        }
+        ui.separator();
+        if menu_item(ui, true, Icon::Trash, t.grp_delete) {
+            *request = Some(GroupRequest::Delete(group.uuid));
         }
     });
     if expanded {
@@ -1572,76 +1575,112 @@ pub(super) fn show_in_list(sess: &mut VaultSession, id: Uuid) {
 }
 
 fn render_sort_menu(ui: &mut egui::Ui, sess: &mut VaultSession, t: &Texts) {
+    fn row(ui: &mut egui::Ui, icon: Icon, control: impl FnOnce(&mut egui::Ui)) {
+        ui.horizontal(|ui| {
+            draw_icon(ui, icon, 16.0, ui.visuals().text_color());
+            control(ui);
+        });
+    }
     ui.label(RichText::new(t.list_sort_by).size(12.0));
-    for (column, label) in [
-        (SortColumn::Title, t.col_title),
-        (SortColumn::Username, t.col_username),
-        (SortColumn::Url, t.col_url),
-        (SortColumn::Strength, t.col_strength),
-        (SortColumn::Modified, t.col_modified),
+    for (column, icon, label) in [
+        (SortColumn::Title, Icon::Note, t.col_title),
+        (SortColumn::Username, Icon::User, t.col_username),
+        (SortColumn::Url, Icon::ExternalLink, t.col_url),
+        (SortColumn::Strength, Icon::Shield, t.col_strength),
+        (SortColumn::Modified, Icon::Clock, t.col_modified),
     ] {
-        ui.radio_value(&mut sess.sort_col, column, label);
+        row(ui, icon, |ui| {
+            ui.radio_value(&mut sess.sort_col, column, label);
+        });
     }
     ui.separator();
-    ui.radio_value(&mut sess.sort_asc, true, t.list_ascending);
-    ui.radio_value(&mut sess.sort_asc, false, t.list_descending);
+    row(ui, Icon::ChevronUp, |ui| {
+        ui.radio_value(&mut sess.sort_asc, true, t.list_ascending);
+    });
+    row(ui, Icon::ChevronDown, |ui| {
+        ui.radio_value(&mut sess.sort_asc, false, t.list_descending);
+    });
     ui.separator();
     ui.label(RichText::new(t.list_show_only).size(12.0));
-    for (filter, label) in [
-        (SidebarFilter::TotpOnly, t.totp_entries),
-        (SidebarFilter::WeakOrReused, t.weak_entries),
-        (SidebarFilter::ExpiredOnly, t.expired_entries),
+    for (filter, icon, label) in [
+        (SidebarFilter::TotpOnly, Icon::QrCode, t.totp_entries),
+        (SidebarFilter::WeakOrReused, Icon::Warning, t.weak_entries),
+        (SidebarFilter::ExpiredOnly, Icon::Clock, t.expired_entries),
     ] {
         let mut on = sess.sidebar_filter == filter;
-        if ui.checkbox(&mut on, label).clicked() {
-            sess.sidebar_filter = if on {
-                filter
-            } else {
-                SidebarFilter::AllEntries
-            };
-        }
+        row(ui, icon, |ui| {
+            if ui.checkbox(&mut on, label).clicked() {
+                sess.sidebar_filter = if on {
+                    filter
+                } else {
+                    SidebarFilter::AllEntries
+                };
+            }
+        });
     }
 }
 
 /// Entry actions shared by the list context menu and the detail "more" menu.
 fn entry_menu(ui: &mut egui::Ui, db: &Database, entry: &Entry, t: &Texts, deferred: &mut Deferred) {
-    for (enabled, label, action) in [
+    menu_spacing(ui);
+    for (enabled, icon, label, action) in [
         (
             !entry.username.is_empty(),
+            Icon::User,
             t.copy_username,
             PaletteAction::CopyUsername,
         ),
         (
             !entry.password.is_empty(),
+            Icon::Key,
             t.copy_password,
             PaletteAction::CopyPassword,
         ),
-        (has_totp(entry), t.copy_totp, PaletteAction::CopyTotp),
+        (
+            has_totp(entry),
+            Icon::Clock,
+            t.copy_totp,
+            PaletteAction::CopyTotp,
+        ),
         (
             is_safe_http_url(&entry.url),
+            Icon::ExternalLink,
             t.open_url,
             PaletteAction::OpenUrl,
         ),
-        (true, t.perform_autotype, PaletteAction::PerformAutoType),
-        (true, t.edit_entry, PaletteAction::EditEntry),
-        (true, t.clone_entry, PaletteAction::CloneEntry),
+        (
+            true,
+            Icon::Keyboard,
+            t.perform_autotype,
+            PaletteAction::PerformAutoType,
+        ),
+        (true, Icon::Edit, t.edit_entry, PaletteAction::EditEntry),
+        (true, Icon::Copy, t.clone_entry, PaletteAction::CloneEntry),
         (
             links::supported(db.version),
+            Icon::Attachment,
             t.lnk_menu,
             PaletteAction::LinkEntry,
         ),
-        (true, t.delete_entry, PaletteAction::DeleteEntry),
+        (
+            true,
+            Icon::Trash,
+            t.delete_entry,
+            PaletteAction::DeleteEntry,
+        ),
     ] {
         if action == PaletteAction::EditEntry {
-            ui.menu_button(t.ins_ref_menu, |ui| {
+            submenu(ui, Icon::Code, t.ins_ref_menu, |ui| {
                 if let Some(reference) = reference_menu(ui, db, entry, t) {
                     deferred.reference = Some(reference);
                 }
             });
             ui.separator();
         }
-        if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
-            ui.close();
+        if action == PaletteAction::DeleteEntry {
+            ui.separator();
+        }
+        if menu_item(ui, enabled, icon, &crate::i18n::shortcut_label(label)) {
             deferred.action = Some(action);
         }
     }
@@ -1650,35 +1689,38 @@ fn entry_menu(ui: &mut egui::Ui, db: &Database, entry: &Entry, t: &Texts, deferr
 /// Copies an `rp://` reference to one field of `entry`, for `.env.rp` files and scripts.
 fn reference_menu(ui: &mut egui::Ui, db: &Database, entry: &Entry, t: &Texts) -> Option<String> {
     let standard = [
-        (t.lbl_title_req, StandardField::Title),
-        (t.ins_username, StandardField::UserName),
-        (t.ins_password, StandardField::Password),
-        (t.ins_url, StandardField::Url),
+        (Icon::Note, t.lbl_title_req, StandardField::Title),
+        (Icon::User, t.ins_username, StandardField::UserName),
+        (Icon::Key, t.ins_password, StandardField::Password),
+        (Icon::ExternalLink, t.ins_url, StandardField::Url),
     ];
     let custom = entry
         .custom_attributes
         .iter()
         .filter(|a| custom_key_is_addressable(&a.key))
-        .map(|a| (a.key.as_str(), FieldSelector::Custom(a.key.clone())));
+        .map(|a| {
+            (
+                Icon::Tag,
+                a.key.as_str(),
+                FieldSelector::Custom(a.key.clone()),
+            )
+        });
     let mut copied = None;
-    for (label, field) in standard
+    for (icon, label, field) in standard
         .into_iter()
-        .map(|(label, field)| (label, FieldSelector::Standard(field)))
+        .map(|(icon, label, field)| (icon, label, FieldSelector::Standard(field)))
         .chain(custom)
     {
-        ui.menu_button(label, |ui| {
+        submenu(ui, icon, label, |ui| {
             let path = || Reference::path_to(db, entry.uuid, field.clone()).map(|r| r.to_string());
-            if ui.button(t.ins_ref_path).clicked() {
+            if menu_item(ui, true, Icon::Folder, t.ins_ref_path) {
                 copied = path();
-                ui.close();
             }
-            if ui.button(t.ins_ref_uuid).clicked() {
+            if menu_item(ui, true, Icon::Key, t.ins_ref_uuid) {
                 copied = Some(Reference::uuid_to(entry.uuid, field.clone()).to_string());
-                ui.close();
             }
-            if ui.button(t.ins_ref_env).clicked() {
+            if menu_item(ui, true, Icon::Terminal, t.ins_ref_env) {
                 copied = path().map(|r| format!("{}={r}", suggest_env_name(&entry.title, &field)));
-                ui.close();
             }
         });
     }
