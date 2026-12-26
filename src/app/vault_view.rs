@@ -1680,7 +1680,7 @@ fn entry_menu(ui: &mut egui::Ui, db: &Database, entry: &Entry, t: &Texts, deferr
         if action == PaletteAction::DeleteEntry {
             ui.separator();
         }
-        if menu_item(ui, enabled, icon, label) {
+        if menu_item(ui, enabled, icon, &crate::i18n::shortcut_label(label)) {
             deferred.action = Some(action);
         }
     }
