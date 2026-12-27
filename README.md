@@ -10,9 +10,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 [![Format: KDBX 4.1 / 3.1](https://img.shields.io/badge/Format-KDBX%204.1%20%7C%203.1-10B981?style=for-the-badge)](https://keepass.info/)
 [![Clippy](https://img.shields.io/badge/Clippy-0%20Warnings-brightgreen?style=for-the-badge&logo=rust)](https://github.com/rust-lang/rust-clippy)
-[![Tests Passing](https://img.shields.io/badge/Tests-23%2F23%20Passed-success?style=for-the-badge&logo=checkmarx&logoColor=white)](cargo-test)
+[![Tests Passing](https://img.shields.io/badge/Tests-194%2F194%20Passed-success?style=for-the-badge&logo=checkmarx&logoColor=white)](cargo-test)
 [![Memory Safety](https://img.shields.io/badge/Memory-Zeroize%20Protected-orange?style=for-the-badge&logo=shield&logoColor=white)](https://crates.io/crates/zeroize)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-informational?style=for-the-badge)](https://github.com/laurentvv/RustPass)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-informational?style=for-the-badge)](https://github.com/laurentvv/RustPass)
 
 <p align="center">
   <b>A modern, high-performance desktop password manager, scriptable CLI, and browser integration built in pure Rust.</b><br>
@@ -161,7 +161,9 @@
 - **Linked Entries:** Link a virtual machine to its host, or a site to its database. The search looks at titles, accounts and folders, with a preview. Each entry also lists what links to it. After following a link, **Back** (`Alt+←`) restores the folder, search, selection and list position. Links survive renaming and moving; an entry in the trash or gone from the vault is shown as such, and removing a link never deletes an entry. KDBX 4 only.
 - **Your Own Templates:** Duplicate a built-in template or start from nothing, then name it, choose its icon and arrange its sections. Reorder or hide any template; built-in ones cannot be deleted. Templates stay in the settings of the computer and hold field names only. Changing one never touches existing entries.
 - **Tags:** The sidebar lists every tag with its entry count. Click a tag there, or on an entry, to show matching entries from all groups; search works inside the result.
-- **Appearance:** **View → Appearance** previews the eight themes and sets the system theme, density and text size. Every change applies immediately.
+- **Unified Preferences & Vault Settings (`Ctrl+,` / `Cmd+,`):** Sidebar-organized **Preferences** (**General**, **Appearance**, **Security**, **Privacy**, **Shortcuts**, **About**) apply immediately, including the eight theme previews, system theme, density, text size, interface language, auto-save, idle auto-lock, clipboard clear timer, and password masking. **Vault Settings** share the same sidebar layout (**General** & **Security**) with staged **Apply / Cancel** actions — metadata-only edits preserve existing KDBX minor versions (such as 4.1) and KDF parameters. The header also keeps quick light/dark switching alongside the Preferences button, and the main menu features vector icons.
+- **Optional Screen Capture Exclusion:** Under **Preferences → Privacy**, you can request OS-level exclusion from screenshots and screen recordings (`WDA_EXCLUDEFROMCAPTURE` on Windows; best-effort on macOS) while keeping the live RustPass window visible and interactive.
+- **macOS Native Polish:** Themed macOS title bar with centered active database filename (hidden when locked), native `Cmd`/`Option` shortcut labels, optional system language detection, and a local `RustPass.app` packaging script.
 - **Auto-Type Integration:** Windows `SendInput` Unicode keystroke emulation (`Ctrl+V`) with real `{CLEARFIELD}` support and strict placeholder validation. It types into the previously used window once the shortcut keys are released, and types nothing if Windows did not switch to it.
 - **Timed Clipboard Clearing:** Configurable clipboard clearing timer (default 12s) with active countdown — a newer copy is never wiped.
 - **Protected GUI Clipboard:** Copy/cut from text fields uses the same timed clearing and Windows history/monitoring exclusions as the copy buttons. Native paste is supported. Automatic publication of selected text to the Linux PRIMARY selection is disabled.
@@ -201,7 +203,7 @@
 ### Prerequisites
 - **Rust:** Rust 1.95+ (Edition 2024; the version required by `egui` 0.38).
 - **Cargo:** Bundled with Rust toolchain.
-- **Platform:** Windows 10/11, Linux (X11/Wayland).
+- **Platform:** Windows 10/11, Linux (X11/Wayland), macOS 13+ (build from source / local `.app` bundle).
 - **Linux packages:** building needs only a C toolchain (`build-essential` on Ubuntu). The desktop app loads its display libraries when it starts: under X11 it stops with `libxkbcommon-x11.so could not be loaded` if that one is missing. On Ubuntu:
 
   ```bash
@@ -234,7 +236,18 @@ Release binaries will be generated in `target/release/`:
 - `rp.exe`
 - `rustpass-proxy.exe`
 
-On Linux the names have no `.exe`.
+On Linux and macOS the binary names have no `.exe`.
+
+### Build a Local macOS App Bundle (`RustPass.app`)
+
+Pre-built macOS binaries are not published on GitHub Releases (no Developer ID signing or notarization). On a Mac with a current stable Rust toolchain and Xcode Command Line Tools, you can build a local, ad-hoc signed `RustPass.app` bundle directly from the repository root:
+
+```sh
+cargo test --locked --lib --tests
+bash packaging/macos/build.sh
+```
+
+The script compiles `rustpass` for your host architecture (Apple Silicon or Intel), renders the app icon into `RustPass.icns`, writes `Info.plist`, applies a local ad-hoc signature, verifies the archive and SHA-256 checksum in `target/macos/`, and reveals `RustPass.app` in Finder (pass `--no-open` to skip opening Finder). See [`packaging/macos/README.md`](packaging/macos/README.md) for the full manual validation checklist and platform notes (Windows-only Auto-Type, clipboard history exclusion, and FollowSystem theme detection do not apply on macOS).
 
 ---
 
@@ -482,9 +495,13 @@ RustPass/
 ├── assets/                  # Application icons, manifest, and screenshots
 │   ├── banner.png           # Hero header illustration
 │   ├── icon.ico             # Multi-resolution procedural icon (16-256px)
+│   ├── icon.svg             # Canonical vector app icon
 │   ├── fonts/               # Bundled Inter subset (interface typeface)
 │   ├── licenses/            # Licenses of bundled third-party assets
 │   └── screenshots/         # GUI captures and the animated tour
+├── installer/               # Windows MSI installer definition (WiX v4)
+├── packaging/
+│   └── macos/               # Local macOS RustPass.app build script and guide
 ├── src/
 │   ├── app.rs               # egui/eframe 0.38 desktop application loop
 │   ├── app/                 # Header and vault views (sidebar, list, detail) and start screens
