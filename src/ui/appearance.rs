@@ -24,6 +24,7 @@ pub enum Page {
     General,
     Appearance,
     Security,
+    Privacy,
     Shortcuts,
     About,
 }
@@ -58,6 +59,7 @@ pub fn show_preferences(
             s.auto_lock_idle_seconds,
             s.clipboard_clear_seconds,
             s.mask_passwords_by_default,
+            s.screen_privacy,
         )
     };
     let before = snapshot(settings);
@@ -65,6 +67,7 @@ pub fn show_preferences(
         (Page::General, Icon::Sliders, t.prefs_general),
         (Page::Appearance, Icon::Palette, t.appearance_title),
         (Page::Security, Icon::Shield, t.prefs_security),
+        (Page::Privacy, Icon::EyeOff, t.privacy_title),
         (Page::Shortcuts, Icon::Keyboard, t.prefs_shortcuts),
         (Page::About, Icon::Info, t.prefs_about),
     ];
@@ -178,6 +181,24 @@ fn show_page(
                 "",
                 palette,
             );
+        }
+        Page::Privacy => {
+            if cfg!(any(target_os = "windows", target_os = "macos")) {
+                let hint = if cfg!(target_os = "macos") {
+                    t.privacy_macos
+                } else {
+                    t.privacy_warning
+                };
+                switch(
+                    ui,
+                    &mut settings.screen_privacy,
+                    t.privacy_request,
+                    hint,
+                    palette,
+                );
+            } else {
+                ui.label(RichText::new(t.privacy_unsupported).color(palette.text_muted));
+            }
         }
         Page::Shortcuts => super::modals::shortcuts_content(ui, t.lang),
         Page::About => super::modals::about_content(ui, palette, t),
@@ -571,6 +592,7 @@ mod tests {
                             Page::General,
                             Page::Appearance,
                             Page::Security,
+                            Page::Privacy,
                             Page::Shortcuts,
                             Page::About,
                         ]

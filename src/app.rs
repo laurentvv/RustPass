@@ -2,6 +2,7 @@
 
 mod header;
 mod links;
+mod privacy;
 mod projects;
 mod vault_view;
 mod welcome;
@@ -355,6 +356,7 @@ pub struct RustPassApp {
     show_shortcuts: bool,
     show_about: bool,
     show_appearance: bool,
+    privacy: privacy::Privacy,
     preferences: Preferences,
     pending_close: Option<PendingClose>,
     pending_export: Option<(ExportFormat, &'static str)>,
@@ -428,6 +430,7 @@ impl RustPassApp {
             show_shortcuts: false,
             show_about: false,
             show_appearance: false,
+            privacy: privacy::Privacy::default(),
             preferences: Preferences::default(),
             pending_close: None,
             pending_export: None,
@@ -558,6 +561,7 @@ impl RustPassApp {
             show_shortcuts: false,
             show_about: false,
             show_appearance: false,
+            privacy: privacy::Privacy::default(),
             preferences: Preferences::default(),
             pending_close: None,
             pending_export: None,
@@ -1977,6 +1981,7 @@ impl eframe::App for RustPassApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.poll_clipboard_and_autolock(ctx);
+        self.poll_privacy(ctx);
         self.handle_shortcuts(ctx);
 
         if self.settings.theme == ThemeChoice::FollowSystem {
