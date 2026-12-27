@@ -3,6 +3,8 @@
 mod entry_move;
 mod header;
 mod links;
+#[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+mod macos_capture;
 mod privacy;
 mod projects;
 mod vault_view;
@@ -389,6 +391,8 @@ pub struct RustPassApp {
 impl RustPassApp {
     /// Initializes `RustPassApp`, loading fonts, theme, user settings, and optional CLI startup vault.
     pub fn new(cc: &eframe::CreationContext<'_>, cli_args: GuiCliArgs) -> Self {
+        #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+        macos_capture::install(cc);
         configure_fonts(&cc.egui_ctx);
         let mut settings = AppSettings::load_for(cli_args.config.clone());
         if settings.follow_system_language {
@@ -520,6 +524,8 @@ impl RustPassApp {
     /// Initializes `RustPassApp` for testing without an `eframe::CreationContext`.
     #[cfg(test)]
     pub fn new_for_test(ctx: &egui::Context, cli_args: GuiCliArgs) -> Self {
+        #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+        macos_capture::install_test(ctx);
         configure_fonts(ctx);
         let mut settings = AppSettings {
             in_memory: true,
@@ -2011,6 +2017,10 @@ impl eframe::App for RustPassApp {
         }
         self.poll_clipboard_and_autolock(ctx);
         self.poll_privacy(ctx);
+        #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+        if macos_capture::failed() {
+            return;
+        }
         self.handle_shortcuts(ctx);
 
         if self.settings.theme == ThemeChoice::FollowSystem {
@@ -2030,7 +2040,22 @@ impl eframe::App for RustPassApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+        if macos_capture::failed() {
+            if macos_capture::recovery(ui, texts(self.settings.language)) {
+                self.settings.screen_privacy = false;
+                self.settings.save();
+                self.poll_privacy(ui.ctx());
+            }
+            return;
+        }
         self.render_frame(ui);
+        #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+        {
+            // Apply a click before this frame reaches the Glow painter.
+            self.poll_privacy(ui.ctx());
+            macos_capture::caption(self.settings.language);
+        }
     }
 }
 
