@@ -10,8 +10,8 @@ use crate::ui::template_editor::{EditResult, TemplateEditor};
 use crate::ui::themes::VaultPalette;
 use crate::ui::vectors::{Icon, keepass_icon, paint_icon};
 use crate::ui::widgets::{
-    DialogResult, accent_button, card, confirm_dialog, dialog_buttons, icon_button, modal_dialog,
-    nav_row, primary_button, semibold_text,
+    DialogResult, accent_button, card, confirm_dialog, dialog_buttons, icon_button, menu_item,
+    menu_spacing, modal_dialog, nav_row, primary_button, semibold_text,
 };
 use eframe::egui::{self, Key, Modifiers, RichText, Sense, Vec2, vec2};
 
@@ -222,37 +222,55 @@ impl TemplatePicker {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let more = icon_button(ui, Icon::More, palette, &fill(t.tpl_menu, &[&name]));
                 egui::Popup::menu(&more).show(|ui| {
-                    let mut item = |ui: &mut egui::Ui, on: bool, label: &str, asked: Edit| {
-                        if ui.add_enabled(on, egui::Button::new(label)).clicked() {
-                            edit = Some(asked);
-                        }
-                    };
+                    menu_spacing(ui);
+                    let mut item =
+                        |ui: &mut egui::Ui, on: bool, icon: Icon, label: &str, asked: Edit| {
+                            if menu_item(ui, on, icon, label) {
+                                edit = Some(asked);
+                            }
+                        };
                     if let Template::Custom(custom) = template {
                         let editor = TemplateEditor::edit((*custom).clone());
-                        item(ui, true, t.tpl_edit, Edit::Open(Box::new(editor)));
+                        item(
+                            ui,
+                            true,
+                            Icon::Edit,
+                            t.tpl_edit,
+                            Edit::Open(Box::new(editor)),
+                        );
                     }
                     let copy = template.duplicate(&fill(t.tpl_copy_name, &[&name]));
                     let copy = Edit::Open(Box::new(TemplateEditor::create(copy)));
-                    item(ui, true, t.tpl_duplicate, copy);
+                    item(ui, true, Icon::Copy, t.tpl_duplicate, copy);
                     ui.separator();
                     let mut place =
                         |ui: &mut egui::Ui, label, other: Option<&Template<'_>>, after| {
                             let id = other.map(|o| o.id().to_string()).unwrap_or_default();
                             let asked = Edit::Place { other: id, after };
-                            item(ui, other.is_some(), label, asked);
+                            item(
+                                ui,
+                                other.is_some(),
+                                if after {
+                                    Icon::ChevronDown
+                                } else {
+                                    Icon::ChevronUp
+                                },
+                                label,
+                                asked,
+                            );
                         };
                     let above = index.checked_sub(1).and_then(|i| list.get(i));
                     place(ui, t.lay_up, above, false);
                     place(ui, t.lay_down, list.get(index + 1), true);
                     ui.separator();
                     if settings.is_hidden(template.id()) {
-                        item(ui, true, t.tpl_unhide, Edit::Hide(false));
+                        item(ui, true, Icon::Eye, t.tpl_unhide, Edit::Hide(false));
                     } else {
                         let others = settings.shown(false).len() > 1;
-                        item(ui, others, t.tpl_hide, Edit::Hide(true));
+                        item(ui, others, Icon::EyeOff, t.tpl_hide, Edit::Hide(true));
                     }
                     if matches!(template, Template::Custom(_)) {
-                        item(ui, true, t.tpl_delete, Edit::AskDelete);
+                        item(ui, true, Icon::Trash, t.tpl_delete, Edit::AskDelete);
                     }
                 });
                 let title = semibold_text(name, 19.0).color(palette.text_primary);

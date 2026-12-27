@@ -8,7 +8,9 @@ use crate::settings::ThemeChoice;
 use crate::ui::palette::PaletteAction;
 use crate::ui::themes::{apply_appearance, mix};
 use crate::ui::vectors::{Icon, paint_icon, paint_logo};
-use crate::ui::widgets::{accent_button, icon_button, paint_gradient, semibold_text};
+use crate::ui::widgets::{
+    accent_button, icon_button, menu_spacing, paint_gradient, semibold_text, submenu,
+};
 use eframe::egui::{
     self, Align, FontId, Key, Layout, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2,
 };
@@ -592,55 +594,6 @@ impl RustPassApp {
     }
 }
 
-fn menu_spacing(ui: &mut egui::Ui) {
-    ui.spacing_mut().button_padding.y = 5.0;
-}
-
-// Reserve a fixed icon column without depending on spaces or a symbol font.
-fn menu_label(ui: &egui::Ui, label: &str) -> egui::text::LayoutJob {
-    use egui::text::{LayoutJob, TextFormat};
-    let label = crate::i18n::shortcut_label(label);
-    let mut job = LayoutJob::default();
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    job.append(
-        &label,
-        23.0,
-        TextFormat::simple(font, ui.visuals().text_color()),
-    );
-    job
-}
-
-fn menu_icon(ui: &egui::Ui, row: &egui::Response, icon: Icon) {
-    let center = row.rect.left_center() + vec2(ui.spacing().button_padding.x + 8.0, 0.0);
-    let color = if row.hovered() || row.has_focus() {
-        ui.visuals().strong_text_color()
-    } else {
-        ui.visuals().text_color()
-    };
-    let opacity = if row.enabled() { 0.85 } else { 0.35 };
-    paint_icon(
-        ui.painter(),
-        Rect::from_center_size(center, vec2(16.0, 16.0)),
-        icon,
-        color.gamma_multiply(opacity),
-    );
-}
-
-fn submenu(ui: &mut egui::Ui, icon: Icon, label: &str, add: impl FnOnce(&mut egui::Ui)) {
-    let title = menu_label(ui, label);
-    let row = ui.menu_button(title, |ui| {
-        menu_spacing(ui);
-        add(ui);
-    });
-    menu_icon(ui, &row.response, icon);
-}
-
 fn menu_item(ui: &mut egui::Ui, enabled: bool, icon: Icon, label: &str) -> bool {
-    let button = egui::Button::new(menu_label(ui, label));
-    let row = ui.add_enabled(enabled, button);
-    menu_icon(ui, &row, icon);
-    if row.clicked() {
-        ui.close();
-    }
-    row.clicked()
+    crate::ui::widgets::menu_item(ui, enabled, icon, &crate::i18n::shortcut_label(label))
 }
