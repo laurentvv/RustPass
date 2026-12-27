@@ -125,6 +125,14 @@ pub struct Texts {
     pub privacy_request: &'static str,
     pub privacy_warning: &'static str,
     pub privacy_macos: &'static str,
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    pub capture_unavailable: &'static str,
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    pub capture_retry: &'static str,
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    pub capture_disable_warning: &'static str,
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    pub capture_disable: &'static str,
     pub privacy_unsupported: &'static str,
     pub appearance_menu: &'static str,
     pub prefs_menu: &'static str,
@@ -583,6 +591,14 @@ const EN: Texts = Texts {
     privacy_request: "Request exclusion from screenshots and recordings",
     privacy_warning: "Compatible capture tools omit the window. Other tools may still capture it.",
     privacy_macos: "macOS may still include the entire window in screenshots and recordings, even when this is on.",
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    capture_unavailable: "Protected display unavailable. Vault contents remain hidden.",
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    capture_retry: "Retry protected display",
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    capture_disable_warning: "If you disable protection, screenshots and recordings may show your vault.",
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    capture_disable: "Disable capture protection",
     privacy_unsupported: "Window capture exclusion is unavailable on this platform.",
     appearance_menu: "Appearance…",
     prefs_menu: "Preferences… (Ctrl+,)",
@@ -1047,6 +1063,14 @@ const FR: Texts = Texts {
     privacy_request: "Demander l’exclusion des captures et des enregistrements",
     privacy_warning: "Les outils compatibles ignorent la fenêtre. D’autres peuvent la capturer.",
     privacy_macos: "Même si cette option est activée, macOS peut inclure toute la fenêtre dans les captures et les enregistrements.",
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    capture_unavailable: "Affichage protégé indisponible. Le contenu du coffre reste masqué.",
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    capture_retry: "Réessayer",
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    capture_disable_warning: "Sans protection, les captures et les enregistrements peuvent montrer votre coffre.",
+    #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+    capture_disable: "Désactiver la protection",
     privacy_unsupported: "Cette plateforme ne prend pas en charge l’exclusion des captures.",
     appearance_menu: "Apparence…",
     prefs_menu: "Préférences… (Ctrl+,)",

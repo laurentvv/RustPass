@@ -21,6 +21,9 @@ impl Privacy {
 impl RustPassApp {
     pub(super) fn poll_privacy(&mut self, ctx: &egui::Context) {
         if let Some(enabled) = self.privacy.update(self.settings.screen_privacy) {
+            #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
+            super::macos_capture::set(ctx, enabled);
+            #[cfg(not(all(target_os = "macos", feature = "macos-protected-capture")))]
             ctx.send_viewport_cmd(egui::ViewportCommand::ContentProtected(enabled));
         }
     }

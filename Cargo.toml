@@ -26,6 +26,12 @@ path = "src/bin/rp.rs"
 name = "rustpass-proxy"
 path = "src/bin/rustpass-proxy.rs"
 
+[features]
+macos-protected-capture = ["dep:raw-window-handle"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = { version = "0.6", optional = true }
+
 [dependencies]
 aes = "0.9.3"
 arboard = "3.7.0"
