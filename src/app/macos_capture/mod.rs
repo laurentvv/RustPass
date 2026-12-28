@@ -9,7 +9,14 @@ use std::sync::{
 };
 
 unsafe extern "C" {
-    fn rp_caption_language(french: i32);
+    fn rp_caption(
+        title: *const u8,
+        title_len: usize,
+        first: *const u8,
+        first_len: usize,
+        second: *const u8,
+        second_len: usize,
+    );
     fn rp_attach(view: *mut core::ffi::c_void);
     fn rp_mode(enabled: i32);
     fn rp_start(w: u32, h: u32);
@@ -23,8 +30,19 @@ pub(super) fn failed() -> bool {
 }
 
 pub(super) fn caption(language: Language) {
-    // SAFETY: only a language flag is passed on the AppKit thread.
-    unsafe { rp_caption_language(i32::from(matches!(language, Language::French))) }
+    let t = crate::i18n::texts(language);
+    let (title, a, b) = (t.capture_title, t.capture_line1, t.capture_line2);
+    // SAFETY: these are static UTF-8 slices. AppKit copies exactly the supplied lengths.
+    unsafe {
+        rp_caption(
+            title.as_ptr(),
+            title.len(),
+            a.as_ptr(),
+            a.len(),
+            b.as_ptr(),
+            b.len(),
+        )
+    }
 }
 
 struct Capture {

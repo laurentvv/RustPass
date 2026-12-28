@@ -503,7 +503,7 @@ impl RustPassApp {
                         if n > 0 {
                             sess.mark_dirty();
                         }
-                        fill(t.st_imported, &[&n, &"CSV"])
+                        fill(t.st_imported.select(n), &[&n, &"CSV"])
                     }
                     Err(e) => fill(t.st_import_failed, &[&"CSV", &e]),
                 }
@@ -530,7 +530,10 @@ impl RustPassApp {
                 if !report.is_empty() {
                     sess.mark_dirty();
                 }
-                fill(t.st_imported, &[&report.entries_added.len(), &"XML"])
+                fill(
+                    t.st_imported.select(report.entries_added.len()),
+                    &[&report.entries_added.len(), &"XML"],
+                )
             }
             (Ok(_), _) => t.st_no_vault.to_string(),
             (Err(e), _) => fill(t.st_import_failed, &[&"XML", &e]),

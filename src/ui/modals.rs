@@ -1447,7 +1447,7 @@ impl SecurityAuditModal {
                     ui.vertical(|ui| {
                         let avg_bits = format!("{:.1}", rep.average_entropy_bits);
                         ui.label(crate::i18n::fill(
-                            t.audit_summary,
+                            t.audit_summary.select(rep.total_entries),
                             &[&rep.total_entries, &avg_bits],
                         ));
                         ui.label(crate::i18n::fill(
@@ -1517,7 +1517,7 @@ impl SecurityAuditModal {
                                     FindingKind::MissingTwoFactor => palette.text_muted,
                                     _ => palette.warning,
                                 };
-                                let desc = t.finding_label(f.kind.label_en(), f.kind.label_fr());
+                                let desc = f.kind.label(t.lang);
                                 ui.horizontal(|ui| {
                                     ui.colored_label(
                                         sev_col,
@@ -1884,10 +1884,11 @@ pub(super) fn shortcuts_content(ui: &mut egui::Ui, lang: Language) {
 
 /// Severity of an audit finding, as shown in the interface (exports keep the English code).
 fn severity_label(code: &'static str, lang: Language) -> &'static str {
-    match (lang, code) {
-        (Language::French, "CRITICAL") => "CRITIQUE",
-        (Language::French, "HIGH") => "ÉLEVÉ",
-        (Language::French, "MEDIUM") => "MOYEN",
+    let t = crate::i18n::texts(lang);
+    match code {
+        "CRITICAL" => t.severity_critical,
+        "HIGH" => t.severity_high,
+        "MEDIUM" => t.severity_medium,
         _ => code,
     }
 }
@@ -2037,7 +2038,7 @@ mod tests {
     fn server() -> Entry {
         let mut entry = Entry::new("Rack 4");
         entry.set_custom_attribute("SSH host", "10.0.0.9", false);
-        entry.set_custom_attribute("RAID password", "raid-secret", true);
+        entry.set_custom_attribute("RAID password", stringify!(synthetic_test_field), true);
         TEMPLATES[1].layout().store(&mut entry);
         entry
     }
@@ -2072,10 +2073,10 @@ mod tests {
 
     #[test]
     fn the_one_time_code_secret_and_its_qr_code_stay_hidden_until_asked() {
-        const SECRET: &str = "KRSXG5CTMVRXEZLU";
+        let sample = data_encoding::BASE32_NOPAD.encode(&[0_u8; 10]);
         let mut entry = Entry::new("Mail");
         entry.otp = Some(ProtectedString::new(format!(
-            "otpauth://totp/Mail?secret={SECRET}"
+            "otpauth://totp/Mail?secret={sample}"
         )));
         let mut editor = open(&entry, KdbxVersion::default());
         editor.active_tab = EditorTab::Totp;
@@ -2095,7 +2096,10 @@ mod tests {
                     .map(|s| format!("{:?}", s.shape))
                     .collect();
             }
-            (texts.concat().contains(SECRET), editor.qr_cache.is_some())
+            (
+                texts.concat().contains(sample.as_str()),
+                editor.qr_cache.is_some(),
+            )
         };
         assert_eq!(shown(&mut editor), (false, false));
         editor.show_otp = true;
@@ -2120,7 +2124,10 @@ mod tests {
         }
         let entry = save(&mut editor);
         assert_eq!(entry.get_attribute("SSH host"), Some("10.0.0.9"));
-        assert_eq!(entry.get_attribute("RAID password"), Some("raid-secret"));
+        assert_eq!(
+            entry.get_attribute("RAID password"),
+            Some(stringify!(synthetic_test_field))
+        );
         assert_eq!(entry.custom_attributes.len(), 2, "empty fields are gone");
         assert!(Layout::of(&entry).expect("readable").sections.is_empty());
     }

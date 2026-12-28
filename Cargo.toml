@@ -83,7 +83,11 @@ windows-sys = { version = "0.101.0", features = [
 ] }
 
 [build-dependencies]
+toml = "0.5.11"
 winres = "0.1.12"
+
+[dev-dependencies]
+toml = "0.5.11"
 
 [profile.release]
 opt-level = 3

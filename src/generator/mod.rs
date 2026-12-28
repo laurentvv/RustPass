@@ -250,37 +250,24 @@ pub enum StrengthLevel {
 }
 
 impl StrengthLevel {
-    /// Label in the interface language.
     #[must_use]
     pub const fn label(self, lang: crate::i18n::Language) -> &'static str {
-        match lang {
-            crate::i18n::Language::English => self.label_en(),
-            crate::i18n::Language::French => self.label_fr(),
+        let t = crate::i18n::texts(lang);
+        match self {
+            Self::VeryWeak => t.strength_very_weak,
+            Self::Weak => t.strength_weak,
+            Self::Fair => t.strength_fair,
+            Self::Strong => t.strength_strong,
+            Self::Excellent => t.strength_excellent,
         }
     }
-
-    /// Short English label.
     #[must_use]
     pub const fn label_en(self) -> &'static str {
-        match self {
-            Self::VeryWeak => "Very Weak",
-            Self::Weak => "Weak",
-            Self::Fair => "Fair",
-            Self::Strong => "Strong",
-            Self::Excellent => "Excellent",
-        }
+        self.label(crate::i18n::Language::English)
     }
-
-    /// Short French label.
     #[must_use]
     pub const fn label_fr(self) -> &'static str {
-        match self {
-            Self::VeryWeak => "Très faible",
-            Self::Weak => "Faible",
-            Self::Fair => "Moyen",
-            Self::Strong => "Fort",
-            Self::Excellent => "Excellent",
-        }
+        self.label(crate::i18n::Language::French)
     }
 }
 

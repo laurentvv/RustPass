@@ -9,25 +9,122 @@ use crate::i18n::Language;
 use crate::layout::{Field, Layout, LineKind, Section};
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// Text available in both interface languages.
+/// Stable storage key and its localized display label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Label {
     en: &'static str,
-    fr: &'static str,
+    id: TemplateLabel,
 }
 
 impl Label {
     #[must_use]
     pub const fn get(self, lang: Language) -> &'static str {
-        match lang {
-            Language::English => self.en,
-            Language::French => self.fr,
+        let t = crate::i18n::texts(lang);
+        match self.id {
+            TemplateLabel::UsernameField => t.template_username_field,
+            TemplateLabel::PasswordField => t.template_password_field,
+            TemplateLabel::CredentialsTitle => t.template_credentials_title,
+            TemplateLabel::SshAccessTitle => t.template_ssh_access_title,
+            TemplateLabel::LoginTitle => t.template_login_title,
+            TemplateLabel::WebsiteField => t.template_website_field,
+            TemplateLabel::PhysicalServerTitle => t.template_physical_server_title,
+            TemplateLabel::ServerInformationTitle => t.template_server_information_title,
+            TemplateLabel::ModelField => t.template_model_field,
+            TemplateLabel::LocationField => t.template_location_field,
+            TemplateLabel::SerialNumberField => t.template_serial_number_field,
+            TemplateLabel::IDracIpmiTitle => t.template_i_drac_ipmi_title,
+            TemplateLabel::RaidControllerTitle => t.template_raid_controller_title,
+            TemplateLabel::RaidUsernameField => t.template_raid_username_field,
+            TemplateLabel::RaidPasswordField => t.template_raid_password_field,
+            TemplateLabel::SshHostField => t.template_ssh_host_field,
+            TemplateLabel::SshUsernameField => t.template_ssh_username_field,
+            TemplateLabel::SshPasswordField => t.template_ssh_password_field,
+            TemplateLabel::VirtualMachineTitle => t.template_virtual_machine_title,
+            TemplateLabel::HostField => t.template_host_field,
+            TemplateLabel::HypervisorField => t.template_hypervisor_field,
+            TemplateLabel::SshPortField => t.template_ssh_port_field,
+            TemplateLabel::NetworkDeviceTitle => t.template_network_device_title,
+            TemplateLabel::ManagementTitle => t.template_management_title,
+            TemplateLabel::ManagementUrlField => t.template_management_url_field,
+            TemplateLabel::ConsoleTitle => t.template_console_title,
+            TemplateLabel::ConsolePortField => t.template_console_port_field,
+            TemplateLabel::ConsolePasswordField => t.template_console_password_field,
+            TemplateLabel::DatabaseTitle => t.template_database_title,
+            TemplateLabel::ConnectionTitle => t.template_connection_title,
+            TemplateLabel::PortField => t.template_port_field,
+            TemplateLabel::DatabaseField => t.template_database_field,
+            TemplateLabel::SshKeyTitle => t.template_ssh_key_title,
+            TemplateLabel::KeyPairTitle => t.template_key_pair_title,
+            TemplateLabel::PassphraseField => t.template_passphrase_field,
+            TemplateLabel::PublicKeyField => t.template_public_key_field,
+            TemplateLabel::PrivateKeyField => t.template_private_key_field,
+            TemplateLabel::VpnTitle => t.template_vpn_title,
+            TemplateLabel::GatewayField => t.template_gateway_field,
+            TemplateLabel::ProtocolField => t.template_protocol_field,
+            TemplateLabel::ApiCredentialsTitle => t.template_api_credentials_title,
+            TemplateLabel::ApiTitle => t.template_api_title,
+            TemplateLabel::EndpointField => t.template_endpoint_field,
+            TemplateLabel::ApiTokenField => t.template_api_token_field,
+            TemplateLabel::SecureNoteTitle => t.template_secure_note_title,
+            TemplateLabel::ContentTitle => t.template_content_title,
+            TemplateLabel::NotesField => t.template_notes_field,
+            TemplateLabel::BlankEntryTitle => t.template_blank_entry_title,
         }
     }
 }
-
-const fn l(en: &'static str, fr: &'static str) -> Label {
-    Label { en, fr }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TemplateLabel {
+    UsernameField,
+    PasswordField,
+    CredentialsTitle,
+    SshAccessTitle,
+    LoginTitle,
+    WebsiteField,
+    PhysicalServerTitle,
+    ServerInformationTitle,
+    ModelField,
+    LocationField,
+    SerialNumberField,
+    IDracIpmiTitle,
+    RaidControllerTitle,
+    RaidUsernameField,
+    RaidPasswordField,
+    SshHostField,
+    SshUsernameField,
+    SshPasswordField,
+    VirtualMachineTitle,
+    HostField,
+    HypervisorField,
+    SshPortField,
+    NetworkDeviceTitle,
+    ManagementTitle,
+    ManagementUrlField,
+    ConsoleTitle,
+    ConsolePortField,
+    ConsolePasswordField,
+    DatabaseTitle,
+    ConnectionTitle,
+    PortField,
+    DatabaseField,
+    SshKeyTitle,
+    KeyPairTitle,
+    PassphraseField,
+    PublicKeyField,
+    PrivateKeyField,
+    VpnTitle,
+    GatewayField,
+    ProtocolField,
+    ApiCredentialsTitle,
+    ApiTitle,
+    EndpointField,
+    ApiTokenField,
+    SecureNoteTitle,
+    ContentTitle,
+    NotesField,
+    BlankEntryTitle,
+}
+const fn l(en: &'static str, id: TemplateLabel) -> Label {
+    Label { en, id }
 }
 
 /// Where the value of a template field is stored.
@@ -203,129 +300,163 @@ impl EntryTemplate {
     }
 }
 
-const fn f(kind: FieldKind, en: &'static str, fr: &'static str) -> TemplateField {
-    TemplateField {
-        label: l(en, fr),
-        kind,
-    }
+const fn f(kind: FieldKind, label: Label) -> TemplateField {
+    TemplateField { label, kind }
 }
 
-const USERNAME: TemplateField = f(FieldKind::Username, "Username", "Nom d’utilisateur");
-const PASSWORD: TemplateField = f(FieldKind::Password, "Password", "Mot de passe");
-const CREDENTIALS: Label = l("Credentials", "Identifiants");
-const SSH_ACCESS: Label = l("SSH access", "Accès SSH");
+const USERNAME: TemplateField = f(
+    FieldKind::Username,
+    l("Username", TemplateLabel::UsernameField),
+);
+const PASSWORD: TemplateField = f(
+    FieldKind::Password,
+    l("Password", TemplateLabel::PasswordField),
+);
+const CREDENTIALS: Label = l("Credentials", TemplateLabel::CredentialsTitle);
+const SSH_ACCESS: Label = l("SSH access", TemplateLabel::SshAccessTitle);
 
 /// Templates offered by the picker, in display order.
 pub const TEMPLATES: &[EntryTemplate] = &[
     EntryTemplate {
-        name: l("Login", "Identifiant"),
+        name: l("Login", TemplateLabel::LoginTitle),
         icon_id: 0,
         suggest_credentials: true,
         sections: &[TemplateSection {
             title: CREDENTIALS,
-            fields: &[USERNAME, PASSWORD, f(FieldKind::Url, "Website", "Site web")],
+            fields: &[
+                USERNAME,
+                PASSWORD,
+                f(FieldKind::Url, l("Website", TemplateLabel::WebsiteField)),
+            ],
         }],
     },
     EntryTemplate {
-        name: l("Physical server", "Serveur physique"),
+        name: l("Physical server", TemplateLabel::PhysicalServerTitle),
         icon_id: 3,
         suggest_credentials: false,
         sections: &[
             TemplateSection {
-                title: l("Server information", "Informations du serveur"),
+                title: l("Server information", TemplateLabel::ServerInformationTitle),
                 fields: &[
-                    f(FieldKind::Text, "Model", "Modèle"),
-                    f(FieldKind::Text, "Location", "Emplacement"),
-                    f(FieldKind::Text, "Serial number", "Numéro de série"),
+                    f(FieldKind::Text, l("Model", TemplateLabel::ModelField)),
+                    f(FieldKind::Text, l("Location", TemplateLabel::LocationField)),
+                    f(
+                        FieldKind::Text,
+                        l("Serial number", TemplateLabel::SerialNumberField),
+                    ),
                 ],
             },
             TemplateSection {
-                title: l("iDRAC / IPMI", "iDRAC / IPMI"),
-                fields: &[f(FieldKind::Url, "Website", "Site web"), USERNAME, PASSWORD],
-            },
-            TemplateSection {
-                title: l("RAID controller", "Contrôleur RAID"),
+                title: l("iDRAC / IPMI", TemplateLabel::IDracIpmiTitle),
                 fields: &[
-                    f(FieldKind::Text, "RAID username", "Nom d’utilisateur RAID"),
-                    f(FieldKind::Secret, "RAID password", "Mot de passe RAID"),
-                ],
-            },
-            TemplateSection {
-                title: SSH_ACCESS,
-                fields: &[
-                    f(FieldKind::Text, "SSH host", "Hôte SSH"),
-                    f(FieldKind::Text, "SSH username", "Nom d’utilisateur SSH"),
-                    f(FieldKind::Secret, "SSH password", "Mot de passe SSH"),
-                ],
-            },
-        ],
-    },
-    EntryTemplate {
-        name: l("Virtual machine", "Machine virtuelle"),
-        icon_id: 23,
-        suggest_credentials: false,
-        sections: &[
-            TemplateSection {
-                title: l("Virtual machine", "Machine virtuelle"),
-                fields: &[
-                    f(FieldKind::Text, "Host", "Hôte"),
-                    f(FieldKind::Text, "Hypervisor", "Hyperviseur"),
-                ],
-            },
-            TemplateSection {
-                title: SSH_ACCESS,
-                fields: &[
-                    USERNAME,
-                    PASSWORD,
-                    f(FieldKind::Text, "SSH port", "Port SSH"),
-                ],
-            },
-        ],
-    },
-    EntryTemplate {
-        name: l("Network device", "Équipement réseau"),
-        icon_id: 35,
-        suggest_credentials: false,
-        sections: &[
-            TemplateSection {
-                title: l("Management", "Administration"),
-                fields: &[
-                    f(FieldKind::Url, "Management URL", "URL d’administration"),
+                    f(FieldKind::Url, l("Website", TemplateLabel::WebsiteField)),
                     USERNAME,
                     PASSWORD,
                 ],
             },
             TemplateSection {
-                title: l("Console", "Console"),
+                title: l("RAID controller", TemplateLabel::RaidControllerTitle),
                 fields: &[
-                    f(FieldKind::Text, "Console port", "Port console"),
+                    f(
+                        FieldKind::Text,
+                        l("RAID username", TemplateLabel::RaidUsernameField),
+                    ),
                     f(
                         FieldKind::Secret,
-                        "Console password",
-                        "Mot de passe console",
+                        l("RAID password", TemplateLabel::RaidPasswordField),
                     ),
                 ],
             },
             TemplateSection {
                 title: SSH_ACCESS,
                 fields: &[
-                    f(FieldKind::Text, "SSH host", "Hôte SSH"),
-                    f(FieldKind::Text, "SSH port", "Port SSH"),
+                    f(FieldKind::Text, l("SSH host", TemplateLabel::SshHostField)),
+                    f(
+                        FieldKind::Text,
+                        l("SSH username", TemplateLabel::SshUsernameField),
+                    ),
+                    f(
+                        FieldKind::Secret,
+                        l("SSH password", TemplateLabel::SshPasswordField),
+                    ),
                 ],
             },
         ],
     },
     EntryTemplate {
-        name: l("Database", "Base de données"),
+        name: l("Virtual machine", TemplateLabel::VirtualMachineTitle),
+        icon_id: 23,
+        suggest_credentials: false,
+        sections: &[
+            TemplateSection {
+                title: l("Virtual machine", TemplateLabel::VirtualMachineTitle),
+                fields: &[
+                    f(FieldKind::Text, l("Host", TemplateLabel::HostField)),
+                    f(
+                        FieldKind::Text,
+                        l("Hypervisor", TemplateLabel::HypervisorField),
+                    ),
+                ],
+            },
+            TemplateSection {
+                title: SSH_ACCESS,
+                fields: &[
+                    USERNAME,
+                    PASSWORD,
+                    f(FieldKind::Text, l("SSH port", TemplateLabel::SshPortField)),
+                ],
+            },
+        ],
+    },
+    EntryTemplate {
+        name: l("Network device", TemplateLabel::NetworkDeviceTitle),
+        icon_id: 35,
+        suggest_credentials: false,
+        sections: &[
+            TemplateSection {
+                title: l("Management", TemplateLabel::ManagementTitle),
+                fields: &[
+                    f(
+                        FieldKind::Url,
+                        l("Management URL", TemplateLabel::ManagementUrlField),
+                    ),
+                    USERNAME,
+                    PASSWORD,
+                ],
+            },
+            TemplateSection {
+                title: l("Console", TemplateLabel::ConsoleTitle),
+                fields: &[
+                    f(
+                        FieldKind::Text,
+                        l("Console port", TemplateLabel::ConsolePortField),
+                    ),
+                    f(
+                        FieldKind::Secret,
+                        l("Console password", TemplateLabel::ConsolePasswordField),
+                    ),
+                ],
+            },
+            TemplateSection {
+                title: SSH_ACCESS,
+                fields: &[
+                    f(FieldKind::Text, l("SSH host", TemplateLabel::SshHostField)),
+                    f(FieldKind::Text, l("SSH port", TemplateLabel::SshPortField)),
+                ],
+            },
+        ],
+    },
+    EntryTemplate {
+        name: l("Database", TemplateLabel::DatabaseTitle),
         icon_id: 6,
         suggest_credentials: false,
         sections: &[
             TemplateSection {
-                title: l("Connection", "Connexion"),
+                title: l("Connection", TemplateLabel::ConnectionTitle),
                 fields: &[
-                    f(FieldKind::Text, "Host", "Hôte"),
-                    f(FieldKind::Text, "Port", "Port"),
-                    f(FieldKind::Text, "Database", "Base"),
+                    f(FieldKind::Text, l("Host", TemplateLabel::HostField)),
+                    f(FieldKind::Text, l("Port", TemplateLabel::PortField)),
+                    f(FieldKind::Text, l("Database", TemplateLabel::DatabaseField)),
                 ],
             },
             TemplateSection {
@@ -335,29 +466,38 @@ pub const TEMPLATES: &[EntryTemplate] = &[
         ],
     },
     EntryTemplate {
-        name: l("SSH key", "Clé SSH"),
+        name: l("SSH key", TemplateLabel::SshKeyTitle),
         icon_id: 29,
         suggest_credentials: false,
         sections: &[TemplateSection {
-            title: l("Key pair", "Paire de clés"),
+            title: l("Key pair", TemplateLabel::KeyPairTitle),
             fields: &[
                 USERNAME,
-                f(FieldKind::Password, "Passphrase", "Phrase secrète"),
-                f(FieldKind::Multiline, "Public key", "Clé publique"),
-                f(FieldKind::SecretMultiline, "Private key", "Clé privée"),
+                f(
+                    FieldKind::Password,
+                    l("Passphrase", TemplateLabel::PassphraseField),
+                ),
+                f(
+                    FieldKind::Multiline,
+                    l("Public key", TemplateLabel::PublicKeyField),
+                ),
+                f(
+                    FieldKind::SecretMultiline,
+                    l("Private key", TemplateLabel::PrivateKeyField),
+                ),
             ],
         }],
     },
     EntryTemplate {
-        name: l("VPN", "VPN"),
+        name: l("VPN", TemplateLabel::VpnTitle),
         icon_id: 1,
         suggest_credentials: false,
         sections: &[
             TemplateSection {
-                title: l("Connection", "Connexion"),
+                title: l("Connection", TemplateLabel::ConnectionTitle),
                 fields: &[
-                    f(FieldKind::Text, "Gateway", "Passerelle"),
-                    f(FieldKind::Text, "Protocol", "Protocole"),
+                    f(FieldKind::Text, l("Gateway", TemplateLabel::GatewayField)),
+                    f(FieldKind::Text, l("Protocol", TemplateLabel::ProtocolField)),
                 ],
             },
             TemplateSection {
@@ -367,28 +507,31 @@ pub const TEMPLATES: &[EntryTemplate] = &[
         ],
     },
     EntryTemplate {
-        name: l("API credentials", "Accès API"),
+        name: l("API credentials", TemplateLabel::ApiCredentialsTitle),
         icon_id: 33,
         suggest_credentials: false,
         sections: &[TemplateSection {
-            title: l("API", "API"),
+            title: l("API", TemplateLabel::ApiTitle),
             fields: &[
-                f(FieldKind::Url, "Endpoint", "Point d’accès"),
-                f(FieldKind::Password, "API token", "Jeton d’API"),
+                f(FieldKind::Url, l("Endpoint", TemplateLabel::EndpointField)),
+                f(
+                    FieldKind::Password,
+                    l("API token", TemplateLabel::ApiTokenField),
+                ),
             ],
         }],
     },
     EntryTemplate {
-        name: l("Secure note", "Note sécurisée"),
+        name: l("Secure note", TemplateLabel::SecureNoteTitle),
         icon_id: 7,
         suggest_credentials: false,
         sections: &[TemplateSection {
-            title: l("Content", "Contenu"),
-            fields: &[f(FieldKind::Notes, "Notes", "Notes")],
+            title: l("Content", TemplateLabel::ContentTitle),
+            fields: &[f(FieldKind::Notes, l("Notes", TemplateLabel::NotesField))],
         }],
     },
     EntryTemplate {
-        name: l("Blank entry", "Entrée vide"),
+        name: l("Blank entry", TemplateLabel::BlankEntryTitle),
         icon_id: 0,
         suggest_credentials: false,
         sections: &[],

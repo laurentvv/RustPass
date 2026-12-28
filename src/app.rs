@@ -488,12 +488,8 @@ impl RustPassApp {
             }
         }
 
-        if let Some(ref l) = cli_args.lang {
-            match l.to_lowercase().as_str() {
-                "en" | "english" => app.settings.language = Language::English,
-                "fr" | "french" | "francais" => app.settings.language = Language::French,
-                _ => {}
-            }
+        if let Some(lang) = cli_args.lang.as_deref().and_then(Language::parse) {
+            app.settings.language = lang;
         }
 
         if cli_args.showcase {
@@ -601,12 +597,8 @@ impl RustPassApp {
         if let Some(db_path) = cli_args.database {
             app.welcome_db_path = db_path.display().to_string();
         }
-        if let Some(ref l) = cli_args.lang {
-            match l.to_lowercase().as_str() {
-                "en" | "english" => app.settings.language = Language::English,
-                "fr" | "french" | "francais" => app.settings.language = Language::French,
-                _ => {}
-            }
+        if let Some(lang) = cli_args.lang.as_deref().and_then(Language::parse) {
+            app.settings.language = lang;
         }
 
         if cli_args.showcase {
@@ -1168,7 +1160,7 @@ impl RustPassApp {
         if save {
             let remaining = self.save_all_dirty();
             if remaining > 0 {
-                self.status_message = fill(t.st_save_remaining, &[&remaining]);
+                self.status_message = fill(t.st_save_remaining.select(remaining), &[&remaining]);
                 return;
             }
         }
@@ -1660,10 +1652,7 @@ impl RustPassApp {
             PaletteAction::OpenAppearance => self.show_appearance = true,
             PaletteAction::ToggleLanguage => {
                 self.settings.follow_system_language = false;
-                self.settings.language = match self.settings.language {
-                    Language::English => Language::French,
-                    Language::French => Language::English,
-                };
+                self.settings.language = self.settings.language.next_language();
                 self.settings.save();
             }
             PaletteAction::ShowShortcuts => {

@@ -41,7 +41,7 @@
 - ⚡ **Native GPU Desktop Experience:** Built on `egui`/`eframe` 0.38 with instant keyboard-first workflows, sub-millisecond search queries, multi-vault tabs, live RFC 6238 TOTP clocks with scannable QR codes, and 8 themes with automatic OS dark/light mode following.
 - 📂 **Standard KDBX Vault Compatibility:** Natively opens, edits, and creates standard `.kdbx` (v4.1, v4.0, and v3.1) database files. Seamlessly read and write your existing vaults with Argon2id, ChaCha20, and AES-KDF.
 - 💾 **Crash-Proof Atomic Saves:** Vault modifications are always written to an isolated `.kdbx.tmp` file and atomically renamed over the destination path to prevent file corruption in case of power interruption or disk failure.
-- 🌍 **Bilingual by Design:** English by default, with instant runtime switching between English and French (FR/EN).
+- 🌍 **UI languages:** Switch between English and French in Preferences. [Add another language with one TOML file](locales/README.md).
 - 🚀 **Lean Single-File Binaries:** Zero external runtime dependencies. Self-contained release binaries (1.6 MB – 13 MB) compiled with Thin-LTO and stripped debug symbols.
 
 ---
