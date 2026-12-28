@@ -19,13 +19,102 @@ use crate::kdbx::xml::{
 use crate::model::{CipherAlgorithm, Database, InnerStreamAlgorithm, KdbxVersion, KdfConfig};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::time::SystemTime;
 use zeroize::Zeroizing;
+
+/// Snapshot of a `.kdbx` file on disk used to detect concurrent external edits
+/// (e.g. from Syncthing, Nextcloud, OneDrive, or a mobile client) before overwriting.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskFingerprint {
+    /// Last modification timestamp reported by the filesystem, when available.
+    pub modified: Option<SystemTime>,
+    /// File size in bytes.
+    pub len: u64,
+    /// SHA-256 digest of the encrypted `.kdbx` bytes.
+    pub sha256: [u8; 32],
+}
+
+/// Outcome of comparing a [`DiskFingerprint`] against the current file on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskChange {
+    /// File bytes match the recorded fingerprint.
+    Unchanged,
+    /// File exists on disk with different bytes.
+    Modified,
+    /// File no longer exists or cannot be read.
+    Missing,
+}
+
+impl DiskFingerprint {
+    /// Builds a fingerprint from already-read/written file `bytes` and current filesystem metadata.
+    #[must_use]
+    pub fn from_bytes(path: &Path, bytes: &[u8]) -> Self {
+        let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
+        let digest = Sha256::digest(bytes);
+        let mut sha256 = [0u8; 32];
+        sha256.copy_from_slice(&digest);
+        Self {
+            modified,
+            len: bytes.len() as u64,
+            sha256,
+        }
+    }
+
+    /// Reads `path` from disk and computes its [`DiskFingerprint`].
+    pub fn from_path(path: &Path) -> std::io::Result<Self> {
+        let meta = std::fs::metadata(path)?;
+        let bytes = std::fs::read(path)?;
+        let digest = Sha256::digest(&bytes);
+        let mut sha256 = [0u8; 32];
+        sha256.copy_from_slice(&digest);
+        Ok(Self {
+            modified: meta.modified().ok(),
+            len: bytes.len() as u64,
+            sha256,
+        })
+    }
+
+    /// Checks whether `path` has changed on disk since this fingerprint was captured.
+    ///
+    /// Uses a zero-read `(len, mtime)` fast path and falls back to SHA-256 verification only when
+    /// filesystem metadata differs, avoiding false positives when sync tools touch `mtime` alone.
+    #[must_use]
+    pub fn check(&self, path: &Path) -> DiskChange {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return DiskChange::Missing;
+        };
+        let current_mtime = meta.modified().ok();
+        if meta.len() == self.len && self.modified.is_some() && current_mtime == self.modified {
+            return DiskChange::Unchanged;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            return DiskChange::Missing;
+        };
+        let digest = Sha256::digest(&bytes);
+        if digest.as_slice() == self.sha256 {
+            DiskChange::Unchanged
+        } else {
+            DiskChange::Modified
+        }
+    }
+}
 
 impl Database {
     /// Opens and decrypts a `.kdbx` file from disk (supporting both KDBX 3.1 and KDBX 4.0/4.1).
     pub fn open(path: &Path, credentials: &MasterCredentials) -> Result<Self> {
+        let (db, _) = Self::open_with_fingerprint(path, credentials)?;
+        Ok(db)
+    }
+
+    /// Opens and decrypts a `.kdbx` file from disk while returning its [`DiskFingerprint`].
+    pub fn open_with_fingerprint(
+        path: &Path,
+        credentials: &MasterCredentials,
+    ) -> Result<(Self, DiskFingerprint)> {
         let raw_bytes = std::fs::read(path)?;
-        Self::from_kdbx_bytes(&raw_bytes, credentials)
+        let fp = DiskFingerprint::from_bytes(path, &raw_bytes);
+        let db = Self::from_kdbx_bytes(&raw_bytes, credentials)?;
+        Ok((db, fp))
     }
 
     /// Parses and decrypts an in-memory `.kdbx` byte slice.
@@ -304,6 +393,16 @@ impl Database {
     /// can never leave the destination pointing at unflushed data blocks, and a
     /// failed rename cleans the `.tmp` up.
     pub fn save_atomic(&mut self, path: &Path, credentials: &MasterCredentials) -> Result<()> {
+        let _ = self.save_atomic_with_fingerprint(path, credentials)?;
+        Ok(())
+    }
+
+    /// Atomically saves the encrypted `.kdbx` vault to `path` and returns the new [`DiskFingerprint`].
+    pub fn save_atomic_with_fingerprint(
+        &mut self,
+        path: &Path,
+        credentials: &MasterCredentials,
+    ) -> Result<DiskFingerprint> {
         use std::io::Write as _;
 
         let bytes = self.to_kdbx_bytes(credentials)?;
@@ -330,7 +429,7 @@ impl Database {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(e.into());
         }
-        Ok(())
+        Ok(DiskFingerprint::from_bytes(path, &bytes))
     }
 }
 
@@ -423,5 +522,43 @@ mod tests {
                 .as_str(),
             "admin1234!"
         );
+    }
+
+    #[test]
+    fn disk_fingerprint_detects_content_changes_and_ignores_identical_rewrites() {
+        let path = std::env::temp_dir().join(format!(
+            "rustpass_fp_test_{}_{}.kdbx",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let mut db = Database::new("SyncVault");
+        db.kdf = KdfConfig::Argon2 {
+            variant: crate::model::Argon2Variant::Argon2id,
+            memory_bytes: 1024 * 1024,
+            iterations: 2,
+            parallelism: 1,
+            version: 0x13,
+            salt: [5u8; 32],
+        };
+        let creds = MasterCredentials::with_password("sync-pass");
+        let fp = db
+            .save_atomic_with_fingerprint(&path, &creds)
+            .expect("save initial");
+        assert_eq!(fp.check(&path), DiskChange::Unchanged);
+
+        // Identical bytes rewritten with a cleared recorded mtime still match via SHA-256.
+        let mut fp_no_mtime = fp.clone();
+        fp_no_mtime.modified = None;
+        assert_eq!(fp_no_mtime.check(&path), DiskChange::Unchanged);
+
+        // External save rotates salt/IV and adds an entry -> SHA-256 differs.
+        db.root.entries.push(Entry::new("MobileEntry"));
+        let _ = db
+            .save_atomic_with_fingerprint(&path, &creds)
+            .expect("external save");
+        assert_eq!(fp.check(&path), DiskChange::Modified);
+
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(fp.check(&path), DiskChange::Missing);
     }
 }
