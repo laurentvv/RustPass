@@ -412,7 +412,9 @@ impl RustPassApp {
         sess.unlock_error = None;
         let handle = std::thread::spawn(move || {
             MasterCredentials::new(password, keyfile.as_deref())
-                .and_then(|c| Database::open(&path, &c).map(|db| (db, c)))
+                .and_then(|c| {
+                    Database::open_with_fingerprint(&path, &c).map(|(db, fp)| (db, c, fp))
+                })
                 .map_err(|e| e.to_string())
         });
         self.bg_op = Some(BackgroundVaultOp::UnlockTab { tab, handle });

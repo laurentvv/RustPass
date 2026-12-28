@@ -7,6 +7,7 @@ mod links;
 mod macos_capture;
 mod privacy;
 mod projects;
+mod sync_conflict;
 mod vault_view;
 mod welcome;
 
@@ -16,7 +17,8 @@ use crate::crypto::kdf::MasterCredentials;
 use crate::health::analyze_database;
 use crate::i18n::{Language, fill, shortcut_label, texts};
 use crate::io::{ExportFormat, export_database};
-use crate::model::{Attachment, Database, Entry, Group, ProtectedString};
+use crate::kdbx::{DiskChange, DiskFingerprint};
+use crate::model::{Attachment, Database, Entry, Group, MergeReport, ProtectedString};
 use crate::search::SearchContext;
 use crate::settings::{AppSettings, ThemeChoice};
 use crate::template::{CustomTemplate, TEMPLATES, Template};
@@ -136,12 +138,25 @@ pub struct VaultSession {
     pub saving: bool,
     /// Lock as soon as the running background save succeeds.
     lock_after_save: bool,
+    /// Last known on-disk fingerprint of `path` (mtime, size, SHA-256).
+    pub(crate) disk_fingerprint: Option<DiskFingerprint>,
+    /// `true` when `path` was modified externally on disk since it was opened or last saved.
+    pub(crate) external_change_detected: bool,
     /// Cached reused-password search context, invalidated whenever `db` mutates or locks.
     search_ctx: Option<SearchContext>,
 }
 
 impl VaultSession {
     fn from_unlocked(path: Option<PathBuf>, credentials: MasterCredentials, db: Database) -> Self {
+        Self::from_unlocked_with_fingerprint(path, credentials, db, None)
+    }
+
+    fn from_unlocked_with_fingerprint(
+        path: Option<PathBuf>,
+        credentials: MasterCredentials,
+        db: Database,
+        disk_fingerprint: Option<DiskFingerprint>,
+    ) -> Self {
         let first_entry = db.all_entries(false).first().map(|(_, e)| e.uuid);
         let mut collapsed_groups = HashSet::new();
         collect_initial_collapsed(&db.root, &mut collapsed_groups);
@@ -175,6 +190,8 @@ impl VaultSession {
             links: links::LinkState::default(),
             saving: false,
             lock_after_save: false,
+            disk_fingerprint,
+            external_change_detected: false,
             search_ctx: None,
         }
     }
@@ -224,6 +241,7 @@ impl VaultSession {
         self.toggled_attrs.clear();
         self.show_inspector_qr = false;
         self.inspector_qr_cache = None;
+        self.external_change_detected = false;
         self.search_ctx = None;
         self.unlock_pw_buf.zeroize();
     }
@@ -249,23 +267,30 @@ enum WelcomeMode {
     CreateNew,
 }
 
-/// Wraps a create-new worker (`(Database, Result<MasterCredentials, String>)`) into the
-/// unified welcome handle shape, forwarding only the credentials on success.
+type VaultOpenResult = Result<(Database, MasterCredentials, DiskFingerprint), String>;
+type VaultCreateResult = (
+    Database,
+    Result<(MasterCredentials, DiskFingerprint), String>,
+);
+type MergeSaveResult = (Database, Result<(MergeReport, DiskFingerprint), String>);
+
+/// Wraps a create-new worker into the unified welcome handle shape, forwarding only the
+/// credentials and fingerprint on success.
 fn async_welcome_handle(
-    handle: std::thread::JoinHandle<(Database, Result<MasterCredentials, String>)>,
-) -> std::thread::JoinHandle<Result<(Database, MasterCredentials), String>> {
+    handle: std::thread::JoinHandle<VaultCreateResult>,
+) -> std::thread::JoinHandle<VaultOpenResult> {
     std::thread::spawn(move || match handle.join() {
-        Ok((db, Ok(creds))) => Ok((db, creds)),
+        Ok((db, Ok((creds, fp)))) => Ok((db, creds, fp)),
         Ok((_, Err(e))) => Err(e),
         Err(_) => Err("Background create worker crashed".to_string()),
     })
 }
 
 /// Runs `save` so that even a panic gives the vault, and its unsaved edits, back to the caller.
-fn run_save(
+fn run_save<T>(
     db: &mut Database,
-    save: impl FnOnce(&mut Database) -> crate::error::Result<()>,
-) -> Result<(), String> {
+    save: impl FnOnce(&mut Database) -> crate::error::Result<T>,
+) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save(db)))
         .map_err(|_| "internal error".to_string())?
         .map_err(|e| e.to_string())
@@ -278,23 +303,35 @@ enum BackgroundVaultOp {
     /// Welcome-screen open or create; result completes as a new session.
     Welcome {
         path: PathBuf,
-        handle: std::thread::JoinHandle<Result<(Database, MasterCredentials), String>>,
+        handle: std::thread::JoinHandle<VaultOpenResult>,
     },
     /// Locked-tab unlock for the tab at `tab`.
     UnlockTab {
         tab: usize,
-        handle: std::thread::JoinHandle<Result<(Database, MasterCredentials), String>>,
+        handle: std::thread::JoinHandle<VaultOpenResult>,
     },
     /// Owned database taken out of the session while the thread encrypts it.
     Save {
         tab: usize,
         dest: PathBuf,
-        handle: std::thread::JoinHandle<(Database, Result<(), String>)>,
+        handle: std::thread::JoinHandle<(Database, Result<DiskFingerprint, String>)>,
     },
     /// Open of the merge source; the merge itself runs on the UI thread (cheap model work).
     MergeFrom {
         src_path: PathBuf,
         handle: std::thread::JoinHandle<Result<Database, String>>,
+    },
+    /// Conflict resolution: open disk vault, merge into in-memory vault, and save atomically.
+    MergeAndSave {
+        tab: usize,
+        dest: PathBuf,
+        handle: std::thread::JoinHandle<MergeSaveResult>,
+    },
+    /// Conflict resolution / sync refresh: reload the `.kdbx` file from disk.
+    ReloadFromDisk {
+        tab: usize,
+        path: PathBuf,
+        handle: std::thread::JoinHandle<Result<(Database, DiskFingerprint), String>>,
     },
 }
 
@@ -375,8 +412,10 @@ pub struct RustPassApp {
     preferences: Preferences,
     pending_close: Option<PendingClose>,
     pending_export: Option<(ExportFormat, &'static str)>,
+    pending_conflict: Option<sync_conflict::PendingSyncConflict>,
     close_viewport_requested: bool,
     follow_system_last_poll: Instant,
+    sync_last_poll: Instant,
     group_rename_buf: String,
     pending_group_rename: Option<uuid::Uuid>,
     pending_group_delete: Option<uuid::Uuid>,
@@ -451,8 +490,10 @@ impl RustPassApp {
             preferences: Preferences::default(),
             pending_close: None,
             pending_export: None,
+            pending_conflict: None,
             close_viewport_requested: false,
             follow_system_last_poll: Instant::now(),
+            sync_last_poll: Instant::now(),
             group_rename_buf: String::new(),
             pending_group_rename: None,
             pending_group_delete: None,
@@ -478,11 +519,16 @@ impl RustPassApp {
                         Some(PathBuf::from(app.welcome_keyfile_path.trim()))
                     };
                     if let Ok(creds) = MasterCredentials::new(Some(trimmed), kf_opt.as_deref())
-                        && let Ok(db) = Database::open(&db_path, &creds)
+                        && let Ok((db, fp)) = Database::open_with_fingerprint(&db_path, &creds)
                     {
                         app.settings.record_recent(db_path.clone());
                         app.sessions
-                            .push(VaultSession::from_unlocked(Some(db_path), creds, db));
+                            .push(VaultSession::from_unlocked_with_fingerprint(
+                                Some(db_path),
+                                creds,
+                                db,
+                                Some(fp),
+                            ));
                     }
                 }
             }
@@ -580,8 +626,10 @@ impl RustPassApp {
             preferences: Preferences::default(),
             pending_close: None,
             pending_export: None,
+            pending_conflict: None,
             close_viewport_requested: false,
             follow_system_last_poll: Instant::now(),
+            sync_last_poll: Instant::now(),
             group_rename_buf: String::new(),
             pending_group_rename: None,
             pending_group_delete: None,
@@ -698,6 +746,8 @@ impl RustPassApp {
             BackgroundVaultOp::UnlockTab { handle, .. } => handle.is_finished(),
             BackgroundVaultOp::Save { handle, .. } => handle.is_finished(),
             BackgroundVaultOp::MergeFrom { handle, .. } => handle.is_finished(),
+            BackgroundVaultOp::MergeAndSave { handle, .. } => handle.is_finished(),
+            BackgroundVaultOp::ReloadFromDisk { handle, .. } => handle.is_finished(),
         };
         if !finished {
             ctx.request_repaint_after(Duration::from_millis(60));
@@ -705,12 +755,17 @@ impl RustPassApp {
         }
         match self.bg_op.take().expect("checked above") {
             BackgroundVaultOp::Welcome { path, handle } => match handle.join() {
-                Ok(Ok((db, creds))) => {
+                Ok(Ok((db, creds, fp))) => {
                     self.welcome_pw.zeroize();
                     self.welcome_pw_confirm.zeroize();
                     self.settings.record_recent(path.clone());
                     self.sessions
-                        .push(VaultSession::from_unlocked(Some(path), creds, db));
+                        .push(VaultSession::from_unlocked_with_fingerprint(
+                            Some(path),
+                            creds,
+                            db,
+                            Some(fp),
+                        ));
                     self.active_tab = self.sessions.len() - 1;
                     self.status_message = texts(self.settings.language).st_vault_opened.to_string();
                 }
@@ -723,7 +778,7 @@ impl RustPassApp {
                 }
             },
             BackgroundVaultOp::UnlockTab { tab, handle } => match handle.join() {
-                Ok(Ok((db, creds))) => {
+                Ok(Ok((db, creds, fp))) => {
                     if let Some(sess) = self.sessions.get_mut(tab) {
                         sess.unlock_pw_buf.zeroize();
                         sess.unlock_error = None;
@@ -732,6 +787,7 @@ impl RustPassApp {
                             collect_initial_collapsed(&db.root, &mut sess.collapsed_groups);
                         }
                         sess.db = Some(db);
+                        sync_conflict::set_fingerprint(sess, Some(fp));
                         sess.invalidate_search_cache();
                         self.status_message =
                             texts(self.settings.language).st_vault_unlocked.to_string();
@@ -766,9 +822,10 @@ impl RustPassApp {
                     sess.db = db;
                     let lock_now = std::mem::take(&mut sess.lock_after_save) && res.is_ok();
                     match res {
-                        Ok(()) => {
+                        Ok(fp) => {
                             sess.path = Some(dest.clone());
                             sess.dirty = false;
+                            sync_conflict::set_fingerprint(sess, Some(fp));
                             if lock_now {
                                 sess.lock();
                             }
@@ -806,6 +863,77 @@ impl RustPassApp {
                         texts(self.settings.language).st_merge_failed,
                         &[&src_path.display(), &e],
                     );
+                }
+                Err(_) => {
+                    self.status_message =
+                        texts(self.settings.language).st_worker_crashed.to_string();
+                }
+            },
+            BackgroundVaultOp::MergeAndSave { tab, dest, handle } => {
+                if let Some(sess) = self.sessions.get_mut(tab) {
+                    let (db, res) = match handle.join() {
+                        Ok((db, res)) => (Some(db), res),
+                        Err(_) => (
+                            None,
+                            Err(texts(self.settings.language).st_worker_crashed.to_string()),
+                        ),
+                    };
+                    sess.saving = false;
+                    sess.db = db;
+                    let lock_now = std::mem::take(&mut sess.lock_after_save);
+                    match res {
+                        Ok((rep, fp)) => {
+                            sess.path = Some(dest.clone());
+                            sess.dirty = false;
+                            sync_conflict::set_fingerprint(sess, Some(fp));
+                            sess.invalidate_search_cache();
+                            if lock_now {
+                                sess.lock();
+                            }
+                            self.settings.record_recent(dest.clone());
+                            self.status_message = fill(
+                                texts(self.settings.language).st_conflict_merged,
+                                &[&rep.entries_added.len(), &rep.entries_updated.len()],
+                            );
+                        }
+                        Err(e) => {
+                            let err_msg = self.unlock_error_text(e);
+                            self.pending_conflict = Some(sync_conflict::PendingSyncConflict {
+                                tab,
+                                path: dest,
+                                lock_after: lock_now,
+                                error: Some(err_msg),
+                            });
+                        }
+                    }
+                }
+            }
+            BackgroundVaultOp::ReloadFromDisk { tab, path, handle } => match handle.join() {
+                Ok(Ok((db, fp))) => {
+                    if let Some(sess) = self.sessions.get_mut(tab) {
+                        if let Some(sel) = sess.selected_entry
+                            && db.root.find_entry_by_uuid(sel).is_none()
+                        {
+                            sess.select_entry(None, false);
+                        }
+                        sess.db = Some(db);
+                        sess.dirty = false;
+                        sync_conflict::set_fingerprint(sess, Some(fp));
+                        sess.invalidate_search_cache();
+                        self.status_message = fill(
+                            texts(self.settings.language).st_reloaded,
+                            &[&path.display()],
+                        );
+                    }
+                }
+                Ok(Err(e)) => {
+                    let err_msg = self.unlock_error_text(e);
+                    self.pending_conflict = Some(sync_conflict::PendingSyncConflict {
+                        tab,
+                        path,
+                        lock_after: false,
+                        error: Some(err_msg),
+                    });
                 }
                 Err(_) => {
                     self.status_message =
@@ -880,12 +1008,7 @@ impl RustPassApp {
                             // Preserve edits: save before the idle lock rather than
                             // silently discarding or never locking at all.
                             Some(path) => {
-                                let saved = sess.db.as_mut().is_some_and(|db| {
-                                    db.save_atomic(&path, &sess.credentials).is_ok()
-                                });
-                                if saved {
-                                    sess.dirty = false;
-                                } else {
+                                if !sync_conflict::save_vault_for_auto_lock(sess, &path) {
                                     kept_unsaved += 1;
                                     continue; // keep unlocked so the user can retry saving
                                 }
@@ -970,6 +1093,36 @@ impl RustPassApp {
             return;
         };
 
+        if !save_as
+            && let Some(ref fp) = sess.disk_fingerprint
+            && fp.check(&path) == DiskChange::Modified
+        {
+            sess.external_change_detected = true;
+            let lock_after = std::mem::take(&mut sess.lock_after_save);
+            self.pending_conflict = Some(sync_conflict::PendingSyncConflict {
+                tab,
+                path,
+                lock_after,
+                error: None,
+            });
+            return;
+        }
+
+        self.start_save_tab(tab, path);
+    }
+
+    pub(super) fn start_save_tab(&mut self, tab: usize, path: PathBuf) {
+        if self.bg_op.is_some() {
+            self.status_message = texts(self.settings.language).st_busy.to_string();
+            return;
+        }
+        let Some(sess) = self.sessions.get_mut(tab) else {
+            return;
+        };
+        if sess.db.is_none() || sess.saving {
+            return;
+        }
+
         // The Argon2 derivation dominates the save: hand the owned Database to a
         // worker thread and poll the result (session shows a busy panel meanwhile).
         let mut db = std::mem::take(&mut sess.db).expect("checked is_some above");
@@ -978,7 +1131,7 @@ impl RustPassApp {
         let status = texts(self.settings.language).busy_saving.to_string();
         let dest = path.clone();
         let handle = std::thread::spawn(move || {
-            let res = run_save(&mut db, |db| db.save_atomic(&dest, &creds));
+            let res = run_save(&mut db, |db| db.save_atomic_with_fingerprint(&dest, &creds));
             (db, res)
         });
         self.bg_op = Some(BackgroundVaultOp::Save {
@@ -1065,7 +1218,8 @@ impl RustPassApp {
     /// Saves every dirty session that has a file path; returns how many remain dirty.
     fn save_all_dirty(&mut self) -> usize {
         let mut failed = 0usize;
-        for sess in &mut self.sessions {
+        let mut first_conflict: Option<(usize, PathBuf)> = None;
+        for (idx, sess) in self.sessions.iter_mut().enumerate() {
             if !sess.dirty || sess.saving {
                 continue; // in-flight background save already committed to disk
             }
@@ -1073,15 +1227,37 @@ impl RustPassApp {
                 failed += 1;
                 continue;
             };
-            let saved = sess
-                .db
-                .as_mut()
-                .is_some_and(|db| db.save_atomic(&path, &sess.credentials).is_ok());
-            if saved {
+            if sess
+                .disk_fingerprint
+                .as_ref()
+                .is_some_and(|fp| fp.check(&path) == DiskChange::Modified)
+            {
+                sess.external_change_detected = true;
+                if first_conflict.is_none() {
+                    first_conflict = Some((idx, path));
+                }
+                failed += 1;
+                continue;
+            }
+            let saved = sess.db.as_mut().and_then(|db| {
+                db.save_atomic_with_fingerprint(&path, &sess.credentials)
+                    .ok()
+            });
+            if let Some(fp) = saved {
                 sess.dirty = false;
+                sync_conflict::set_fingerprint(sess, Some(fp));
             } else {
                 failed += 1;
             }
+        }
+        if let Some((tab, path)) = first_conflict {
+            self.pending_close = None;
+            self.pending_conflict = Some(sync_conflict::PendingSyncConflict {
+                tab,
+                path,
+                lock_after: false,
+                error: None,
+            });
         }
         failed
     }
@@ -1239,6 +1415,7 @@ impl RustPassApp {
             && !self.group_dialog_open()
             && self.pending_close.is_none()
             && self.pending_export.is_none()
+            && self.pending_conflict.is_none()
             && consume(ctx, ctrl, Key::Comma)
         {
             self.trigger_action(PaletteAction::OpenAppearance);
@@ -1311,6 +1488,7 @@ impl RustPassApp {
             || self.show_appearance
             || self.pending_close.is_some()
             || self.pending_export.is_some()
+            || self.pending_conflict.is_some()
         {
             return;
         }
@@ -1412,6 +1590,8 @@ impl RustPassApp {
                     dirty: false,
                     saving: false,
                     lock_after_save: false,
+                    disk_fingerprint: None,
+                    external_change_detected: false,
                     unlock_pw_buf: String::new(),
                     unlock_error: None,
                     sidebar_filter: SidebarFilter::AllEntries,
@@ -1963,6 +2143,7 @@ impl RustPassApp {
 
         self.render_confirm_close_modal(&ctx);
         self.render_confirm_export_modal(&ctx);
+        self.render_sync_conflict_modal(&ctx);
 
         show_shortcuts_window(
             &ctx,
@@ -2018,6 +2199,7 @@ impl eframe::App for RustPassApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.poll_clipboard_and_autolock(ctx);
+        self.poll_external_changes(ctx);
         self.poll_privacy(ctx);
         #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
         if macos_capture::failed() {
@@ -2130,7 +2312,8 @@ impl RustPassApp {
                 let handle = std::thread::spawn(move || {
                     MasterCredentials::new(pw_opt, kf_opt.as_deref())
                         .and_then(|creds| {
-                            Database::open(&thread_path, &creds).map(|db| (db, creds))
+                            Database::open_with_fingerprint(&thread_path, &creds)
+                                .map(|(db, fp)| (db, creds, fp))
                         })
                         .map_err(|e| e.to_string())
                 });
@@ -2153,7 +2336,10 @@ impl RustPassApp {
                 let thread_path = db_path.clone();
                 let handle = std::thread::spawn(move || {
                     let res = MasterCredentials::new(pw_opt, kf_opt.as_deref())
-                        .and_then(|creds| db.save_atomic(&thread_path, &creds).map(|()| creds))
+                        .and_then(|creds| {
+                            db.save_atomic_with_fingerprint(&thread_path, &creds)
+                                .map(|fp| (creds, fp))
+                        })
                         .map_err(|e| e.to_string());
                     (db, res)
                 });
@@ -3479,7 +3665,8 @@ mod tests {
         let mut db = sess.db.take().unwrap();
         let entries = db.all_entries(false).len();
         let handle = std::thread::spawn(move || {
-            let res = run_save(&mut db, |_| panic!("simulated crash"));
+            let res: Result<DiskFingerprint, String> =
+                run_save(&mut db, |_| panic!("simulated crash"));
             (db, res)
         });
         while !handle.is_finished() {

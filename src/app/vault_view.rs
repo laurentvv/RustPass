@@ -81,6 +81,7 @@ pub(super) fn entry_icon(entry: &Entry) -> Icon {
 
 impl RustPassApp {
     pub(super) fn render_unlocked_vault(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
+        self.render_external_change_banner(root_ui);
         let palette = self.palette;
         let mut deferred = Deferred::default();
 

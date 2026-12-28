@@ -26,6 +26,7 @@ Use the same name for the same thing from the welcome screen through the menus, 
 
 - **Open / close** concern the vault tab. **Unlock / lock** concern access to its contents. A locked vault can stay open.
 - **Save** writes the vault to a file. **Export** produces a separate representation, which may expose secrets. Keep the export warning explicit.
+- **Reload** replaces the open vault with the current vault file on disk. **Merge** combines entries, groups and tombstones from both versions before saving.
 - **Copy** places data on the clipboard. **Clone** creates another entry. **Move** changes the group of the existing entry.
 - **Preferences** apply to the application. **Vault settings** apply to the selected vault.
 
