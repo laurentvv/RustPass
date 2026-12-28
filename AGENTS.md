@@ -79,7 +79,12 @@ Run the §2 loop (bootstrap → log → sync → re-bootstrap on error). A featu
 ## §7 Project-specific
 
 ### Mission / scope
-**RustPass** — Clean-room, memory-safe password manager suite in pure Rust (`egui`/`eframe` desktop GUI `rustpass`, KeePassXC-compatible CLI `rustpass-cli`, and browser Native Messaging host `rustpass-proxy`) with full binary interoperability for KeePass **KDBX v4.0 / v4.1** (Argon2id/Argon2d/AES-KDF, ChaCha20/AES-256-CBC, HMAC-SHA-256 block stream, inner stream protection) and **KDBX v3.1**, RFC 6238 TOTP / Steam Guard + QR codes, CSPRNG & Diceware password generation, Security Health Audit, and bilingual FR/EN UI.
+**RustPass** — Clean-room, memory-safe password manager suite in pure Rust (`egui`/`eframe` desktop GUI `rustpass`, KeePassXC-compatible CLI `rustpass-cli`, and browser Native Messaging host `rustpass-proxy`) with full binary interoperability for KeePass **KDBX v4.0 / v4.1** (Argon2id/Argon2d/AES-KDF, ChaCha20/AES-256-CBC, HMAC-SHA-256 block stream, inner stream protection) and **KDBX v3.1**, RFC 6238 TOTP / Steam Guard + QR codes, CSPRNG & Diceware password generation, Security Health Audit, and a localized UI built from translation catalogs.
+
+### UI and translation work
+- Before changing visible wording, read [GLOSSARY.md](GLOSSARY.md). Use the same term across menus, commands, dialogs and status messages. Update the glossary when introducing a new domain concept.
+- For translations, follow [locales/README.md](locales/README.md). For a new UI string, update English and French together and use the generated text fields from `src/i18n.rs`. Never edit generated catalogs. Preserve placeholders, plural forms and Auto-Type tokens.
+- For layout, interaction or styling, read [DESIGN.md](DESIGN.md). Check changed controls with longer translations and report which visual checks you actually ran.
 
 ### Declared locations
 - Ledger: `.agent/state.duckdb` via the `agent-state` skill (`uv run --no-project .agents/skills/agent-state/scripts/state_agents.py <command>`).
