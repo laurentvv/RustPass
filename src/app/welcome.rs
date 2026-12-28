@@ -340,6 +340,7 @@ impl RustPassApp {
         let busy = self.bg_op.is_some();
         let mut show_pw = self.welcome_show_pw;
         let mut unlock = false;
+        let mut quick_unlock = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(palette.bg_canvas))
             .show(root_ui, |ui| {
@@ -383,6 +384,26 @@ impl RustPassApp {
                         .inner
                         .clicked();
                     unlock = (clicked || enter) && !busy;
+                    if sess
+                        .sealed_quick_unlock
+                        .as_ref()
+                        .is_some_and(|s| s.is_valid_for(&path, std::time::Instant::now()))
+                    {
+                        ui.add_space(8.0);
+                        let bio_clicked = ui
+                            .add_enabled_ui(!busy, |ui| {
+                                ui.add_sized(
+                                    size,
+                                    crate::ui::widgets::secondary_button(
+                                        t.quick_unlock_button,
+                                        &palette,
+                                    ),
+                                )
+                            })
+                            .inner
+                            .clicked();
+                        quick_unlock = bio_clicked && !busy;
+                    }
                     if busy {
                         ui.add_space(8.0);
                         ui.vertical_centered(|ui| ui.spinner());
@@ -390,9 +411,48 @@ impl RustPassApp {
                 });
             });
         self.welcome_show_pw = show_pw;
-        if unlock {
+        if quick_unlock {
+            self.start_tab_quick_unlock();
+        } else if unlock {
             self.start_tab_unlock();
         }
+    }
+
+    pub(super) fn start_tab_quick_unlock(&mut self) {
+        if self.bg_op.is_some() {
+            return;
+        }
+        let tab = self.active_tab;
+        let Some(sess) = self.sessions.get_mut(tab) else {
+            return;
+        };
+        let Some(path) = sess.path.clone() else {
+            return;
+        };
+        let Some(sealed) = sess.sealed_quick_unlock.clone() else {
+            return;
+        };
+        let keyfile = sess.credentials.keyfile_path.clone();
+        let verifier = std::sync::Arc::clone(&self.biometric);
+        let t = texts(self.settings.language);
+        let prompt = crate::i18n::fill(t.quick_unlock_prompt, &[&file_name(&path)]);
+        sess.unlock_error = None;
+        let handle = std::thread::spawn(move || {
+            verifier.verify(&prompt).map_err(|e| e.to_string())?;
+            let key = sealed
+                .unseal(&path, std::time::Instant::now())
+                .map_err(|e| e.to_string())?;
+            let creds = MasterCredentials::from_composite_key(&key).with_keyfile_path(keyfile);
+            let (db, fp) =
+                Database::open_with_fingerprint(&path, &creds).map_err(|e| e.to_string())?;
+            if db.root.uuid != sealed.database_id() {
+                return Err(crate::biometric::BiometricError::VaultMismatch.to_string());
+            }
+            Ok((db, creds, fp))
+        });
+        self.bg_op = Some(BackgroundVaultOp::QuickUnlockTab { tab, handle });
+        self.welcome_show_pw = false;
+        self.status_message = t.busy_biometric.to_string();
     }
 
     pub(super) fn start_tab_unlock(&mut self) {

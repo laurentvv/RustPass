@@ -50,18 +50,23 @@ pub fn show_preferences(
     }
     let snapshot = |s: &AppSettings| {
         (
-            s.theme,
-            s.density,
-            s.font_scale_pct,
-            s.language,
-            s.follow_system_language,
-            s.auto_save_on_change,
-            s.auto_lock_idle_seconds,
-            s.lock_on_session_lock,
-            s.lock_on_suspend,
-            s.clipboard_clear_seconds,
-            s.mask_passwords_by_default,
-            s.screen_privacy,
+            (
+                s.theme,
+                s.density,
+                s.font_scale_pct,
+                s.language,
+                s.follow_system_language,
+            ),
+            (
+                s.auto_save_on_change,
+                s.auto_lock_idle_seconds,
+                s.lock_on_session_lock,
+                s.lock_on_suspend,
+                s.quick_unlock_enabled,
+                s.clipboard_clear_seconds,
+                s.mask_passwords_by_default,
+                s.screen_privacy,
+            ),
         )
     };
     let before = snapshot(settings);
@@ -175,6 +180,16 @@ fn show_page(
                     &mut settings.lock_on_suspend,
                     t.prefs_lock_suspend,
                     t.prefs_lock_suspend_hint,
+                    palette,
+                );
+                card_divider(ui, palette);
+            }
+            if cfg!(windows) {
+                switch(
+                    ui,
+                    &mut settings.quick_unlock_enabled,
+                    t.prefs_quick_unlock,
+                    t.prefs_quick_unlock_hint,
                     palette,
                 );
                 card_divider(ui, palette);

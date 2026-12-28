@@ -60,6 +60,13 @@ impl MasterCredentials {
         }
     }
 
+    /// Attaches a remembered key-file path without affecting `session_key`.
+    #[must_use]
+    pub fn with_keyfile_path(mut self, keyfile_path: Option<PathBuf>) -> Self {
+        self.keyfile_path = keyfile_path;
+        self
+    }
+
     /// Computes `CompositeKey = SHA-256(SHA-256(password) || keyfile_32_bytes)` over active components.
     pub fn composite_key(&self) -> Result<Zeroizing<[u8; 32]>> {
         if let Some(ref key) = self.session_key {

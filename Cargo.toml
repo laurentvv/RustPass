@@ -75,10 +75,18 @@ eframe = { version = "0.38.1", default-features = false, features = ["wayland", 
 winit = { version = "0.30.13", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.101.0", features = [
+    "Foundation",
+    "Security_Credentials_UI",
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_WinRT",
+] }
 windows-registry = "0.101.0"
 windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
     "Win32_System_Power",
     "Win32_System_RemoteDesktop",
     "Win32_UI_Input_KeyboardAndMouse",

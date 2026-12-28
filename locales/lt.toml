@@ -656,6 +656,11 @@ prefs_lock_suspend = "Užrakinti užmigdant kompiuterį"
 prefs_lock_suspend_hint = "Užrakina atviras saugyklas įrenginiui užmingant arba uždarius dangtį."
 st_os_locked_session = "Saugyklos užrakintos užrakinus darbalaukio sesiją"
 st_os_locked_suspend = "Saugyklos užrakintos prieš kompiuterio užmigdymą"
+prefs_quick_unlock = "Greitas biometrinis atrakinimas („Windows Hello“)"
+prefs_quick_unlock_hint = "Atveria užrakintą saugyklą per „Windows Hello“ dabartinės sesijos metu. Nieko neįrašoma į diską."
+quick_unlock_button = "Atrakinti su „Windows Hello“"
+quick_unlock_prompt = "Atrakinti „RustPass“ saugyklą {}"
+busy_biometric = "Laukiama biometrinio patvirtinimo…"
 
 [plurals.st_save_remaining]
 one = "Nepavyko įrašyti {} saugyklos"

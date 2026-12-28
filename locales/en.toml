@@ -642,6 +642,11 @@ prefs_lock_suspend = "Lock on sleep or suspend"
 prefs_lock_suspend_hint = "Lock open vaults when the device sleeps or the lid closes."
 st_os_locked_session = "Vaults locked when desktop session locked"
 st_os_locked_suspend = "Vaults locked before system sleep"
+prefs_quick_unlock = "Biometric quick unlock (Windows Hello)"
+prefs_quick_unlock_hint = "Reopen a locked vault with Windows Hello during the current session. Nothing is written to disk."
+quick_unlock_button = "Unlock with Windows Hello"
+quick_unlock_prompt = "Unlock RustPass vault {}"
+busy_biometric = "Waiting for biometric verification…"
 
 [plurals.st_save_remaining]
 one = "{} vault could not be saved"
