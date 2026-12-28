@@ -127,6 +127,9 @@ pub struct AppSettings {
     /// Expose local KeePassXC-Browser IPC server (Named Pipe / Unix Socket) for browser extensions.
     #[serde(default)]
     pub browser_integration_enabled: bool,
+    /// Register a system-wide Global Auto-Type shortcut (`Ctrl+Alt+A` on Windows).
+    #[serde(default)]
+    pub global_autotype_enabled: bool,
     /// Automatically save the `.kdbx` vault immediately after creating/editing/deleting an entry.
     pub auto_save_on_change: bool,
     /// Hide passwords behind `••••••••` in the Entry Inspector by default.
@@ -165,6 +168,7 @@ impl Default for AppSettings {
             lock_on_suspend: true,
             quick_unlock_enabled: false,
             browser_integration_enabled: false,
+            global_autotype_enabled: false,
             auto_save_on_change: false,
             mask_passwords_by_default: true,
             screen_privacy: false,
@@ -345,6 +349,9 @@ mod tests {
         json.as_object_mut()
             .expect("object")
             .remove("browser_integration_enabled");
+        json.as_object_mut()
+            .expect("object")
+            .remove("global_autotype_enabled");
         let read: AppSettings = serde_json::from_value(json).expect("older settings");
         assert_eq!(read.templates, TemplateSettings::default());
         assert!(!read.follow_system_language);
@@ -353,6 +360,7 @@ mod tests {
         assert!(read.lock_on_suspend);
         assert!(!read.quick_unlock_enabled);
         assert!(!read.browser_integration_enabled);
+        assert!(!read.global_autotype_enabled);
     }
 
     #[test]

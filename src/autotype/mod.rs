@@ -1,5 +1,11 @@
-//! KeePassXC Auto-Type sequence parser (`{USERNAME}{TAB}{PASSWORD}{ENTER}`) and Windows `SendInput`
-//! Unicode keystroke injector.
+//! KeePassXC Auto-Type sequence parser (`{USERNAME}{TAB}{PASSWORD}{ENTER}`), window-title
+//! matcher, global hotkey watcher, and OS keystroke injector (Windows `SendInput`, Linux
+//! `xdotool`/`wtype`).
+
+pub mod global;
+#[cfg(target_os = "linux")]
+mod linux;
+pub mod matcher;
 
 use crate::error::{Result, RustPassError};
 use crate::model::Entry;
@@ -177,11 +183,15 @@ pub fn execute_autotype(actions: &[AutoTypeAction], switch_previous_window: bool
     {
         execute_autotype_windows(actions, switch_previous_window)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::execute_autotype_linux(actions, switch_previous_window)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (actions, switch_previous_window);
         Err(RustPassError::UnsupportedFeature(
-            "OS keystroke injection is only enabled on Windows builds".to_string(),
+            "OS keystroke injection is not yet enabled on macOS (tracked in Issue #80)".to_string(),
         ))
     }
 }

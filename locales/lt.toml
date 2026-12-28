@@ -675,6 +675,12 @@ browser_deny = "Atmesti"
 browser_save_title = "Įrašyti prisijungimą iš naršyklės"
 browser_save_body = "Ar įrašyti {} ({}) prisijungimo duomenis į atvirą saugyklą?"
 browser_save_confirm = "Įrašyti"
+prefs_global_autotype = "Visuotinis „Auto-Type“ spartusis klavišas (Ctrl+Alt+A)"
+prefs_global_autotype_hint = "Atpažįsta aktyvaus lango pavadinimą ir įveda duomenis neperjungiant programos."
+autotype_picker_title = "Pasirinkite įrašą „Auto-Type“ įvedimui"
+autotype_picker_body = "Langą „{}“ atitinka keli įrašai. Pasirinkite vieną ir paspauskite Enter:"
+autotype_picker_type = "Įvesti"
+st_global_autotype_none = "Nė vienas „Auto-Type“ įrašas neatitiko „{}“"
 
 [plurals.st_save_remaining]
 one = "Nepavyko įrašyti {} saugyklos"

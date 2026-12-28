@@ -661,6 +661,12 @@ browser_deny = "Deny"
 browser_save_title = "Save login from browser"
 browser_save_body = "Save credentials for {} ({}) into the open vault?"
 browser_save_confirm = "Save"
+prefs_global_autotype = "Global Auto-Type shortcut (Ctrl+Alt+A)"
+prefs_global_autotype_hint = "Match the active window title and type credentials without switching apps."
+autotype_picker_title = "Choose entry to Auto-Type"
+autotype_picker_body = "Multiple entries match \"{}\". Select one and press Enter:"
+autotype_picker_type = "Auto-Type"
+st_global_autotype_none = "No Auto-Type entry matched \"{}\""
 
 [plurals.st_save_remaining]
 one = "{} vault could not be saved"

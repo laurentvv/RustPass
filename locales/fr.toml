@@ -661,6 +661,12 @@ browser_deny = "Refuser"
 browser_save_title = "Enregistrer depuis le navigateur"
 browser_save_body = "Enregistrer les identifiants pour {} ({}) dans le coffre ouvert ?"
 browser_save_confirm = "Enregistrer"
+prefs_global_autotype = "Auto-Type global (Ctrl+Alt+A)"
+prefs_global_autotype_hint = "Associe le titre de la fenêtre active et saisit les identifiants sans changer d’application."
+autotype_picker_title = "Choisir l’entrée pour Auto-Type"
+autotype_picker_body = "Plusieurs entrées correspondent à « {} ». Sélectionnez-en une puis appuyez sur Entrée :"
+autotype_picker_type = "Saisir"
+st_global_autotype_none = "Aucune entrée Auto-Type ne correspond à « {} »"
 
 [plurals.st_save_remaining]
 one = "{} coffre n’a pas pu être enregistré"
