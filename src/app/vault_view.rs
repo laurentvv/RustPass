@@ -1201,8 +1201,9 @@ impl DetailView<'_> {
         }
     }
 
-    /// Custom fields: one card per section, then those outside of any section.
+    /// Custom fields: Passkey card (if present), one card per section, then ungrouped fields.
     fn attributes(&mut self, ui: &mut egui::Ui, layout: &EntryLayout) {
+        self.passkey_card(ui);
         let (t, entry) = (self.t, self.entry);
         for (index, section) in layout.sections.iter().enumerate() {
             // A field left empty is not stored, so there is nothing to show for it.
@@ -1214,8 +1215,79 @@ impl DetailView<'_> {
             let title = section_label(&section.title, t.lang);
             self.attribute_card(ui, ("section", index), title, &fields);
         }
-        let others: Vec<&CustomAttribute> = layout.outside(entry).collect();
+        let others: Vec<&CustomAttribute> = layout
+            .outside(entry)
+            .filter(|a| !crate::passkey::is_passkey_attribute(&a.key))
+            .collect();
         self.attribute_card(ui, ("section", usize::MAX), t.ins_attrs, &others);
+    }
+
+    /// Dedicated read-only Passkey card when `KPEX_PASSKEY_*` attributes are present on the entry.
+    fn passkey_card(&mut self, ui: &mut egui::Ui) {
+        let Some(pk) = crate::passkey::PasskeyRecord::from_entry(self.entry) else {
+            return;
+        };
+        let (t, palette) = (self.t, self.palette);
+        ui.add_space(12.0);
+        if !section_header(ui, ("passkey", 0usize), t.ins_passkey, true, &palette) {
+            return;
+        }
+        ui.add_space(4.0);
+        card(ui, &palette, |ui| {
+            field_row(
+                ui,
+                0,
+                |ui| field_label(ui, t.passkey_rp, &palette),
+                |ui| {
+                    ui.label(RichText::new(&pk.relying_party).color(palette.text_primary));
+                },
+                |_| {},
+            );
+            if !pk.username.is_empty() {
+                card_divider(ui, &palette);
+                field_row(
+                    ui,
+                    0,
+                    |ui| field_label(ui, t.lbl_username, &palette),
+                    |ui| {
+                        ui.label(RichText::new(&pk.username).color(palette.text_primary));
+                    },
+                    |_| {},
+                );
+            }
+            if let Some(alg) = pk.algorithm() {
+                card_divider(ui, &palette);
+                field_row(
+                    ui,
+                    0,
+                    |ui| field_label(ui, t.passkey_alg, &palette),
+                    |ui| {
+                        ui.label(RichText::new(alg.label()).color(palette.text_muted));
+                    },
+                    |_| {},
+                );
+            }
+            card_divider(ui, &palette);
+            field_row(
+                ui,
+                1,
+                |ui| field_label(ui, t.passkey_cred_id, &palette),
+                |ui| {
+                    ui.label(
+                        RichText::new(&pk.credential_id)
+                            .monospace()
+                            .size(12.0)
+                            .color(palette.text_muted),
+                    );
+                },
+                |ui| {
+                    let tip = fill(t.copy_named, &[&t.passkey_cred_id]);
+                    if icon_button(ui, Icon::Copy, &palette, &tip).clicked() {
+                        self.deferred.copy = Some(("passkey", pk.credential_id.clone()));
+                    }
+                },
+            );
+        });
     }
 
     fn attribute_card(
