@@ -57,6 +57,8 @@ pub fn show_preferences(
             s.follow_system_language,
             s.auto_save_on_change,
             s.auto_lock_idle_seconds,
+            s.lock_on_session_lock,
+            s.lock_on_suspend,
             s.clipboard_clear_seconds,
             s.mask_passwords_by_default,
             s.screen_privacy,
@@ -159,6 +161,24 @@ fn show_page(
                 palette,
             );
             card_divider(ui, palette);
+            if cfg!(any(target_os = "windows", target_os = "linux")) {
+                switch(
+                    ui,
+                    &mut settings.lock_on_session_lock,
+                    t.prefs_lock_session,
+                    t.prefs_lock_session_hint,
+                    palette,
+                );
+                card_divider(ui, palette);
+                switch(
+                    ui,
+                    &mut settings.lock_on_suspend,
+                    t.prefs_lock_suspend,
+                    t.prefs_lock_suspend_hint,
+                    palette,
+                );
+                card_divider(ui, palette);
+            }
             timer(
                 ui,
                 t.prefs_clipboard,

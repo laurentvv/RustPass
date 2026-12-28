@@ -19,6 +19,10 @@ const fn default_font_scale_pct() -> u16 {
     100
 }
 
+const fn default_true() -> bool {
+    true
+}
+
 /// Selectable visual themes in `RustPass`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeChoice {
@@ -111,6 +115,12 @@ pub struct AppSettings {
     pub clipboard_clear_seconds: u64,
     /// Seconds of UI inactivity before locking open vaults automatically (`0` = disabled).
     pub auto_lock_idle_seconds: u64,
+    /// Automatically lock open vaults when the OS session is locked (e.g. Win+L, screen lock).
+    #[serde(default = "default_true")]
+    pub lock_on_session_lock: bool,
+    /// Automatically lock open vaults when the system suspends or sleeps (e.g. lid close).
+    #[serde(default = "default_true")]
+    pub lock_on_suspend: bool,
     /// Automatically save the `.kdbx` vault immediately after creating/editing/deleting an entry.
     pub auto_save_on_change: bool,
     /// Hide passwords behind `••••••••` in the Entry Inspector by default.
@@ -145,6 +155,8 @@ impl Default for AppSettings {
             follow_system_language: false,
             clipboard_clear_seconds: 12,
             auto_lock_idle_seconds: 300,
+            lock_on_session_lock: true,
+            lock_on_suspend: true,
             auto_save_on_change: false,
             mask_passwords_by_default: true,
             screen_privacy: false,
@@ -313,10 +325,18 @@ mod tests {
         json.as_object_mut()
             .expect("object")
             .remove("screen_privacy");
+        json.as_object_mut()
+            .expect("object")
+            .remove("lock_on_session_lock");
+        json.as_object_mut()
+            .expect("object")
+            .remove("lock_on_suspend");
         let read: AppSettings = serde_json::from_value(json).expect("older settings");
         assert_eq!(read.templates, TemplateSettings::default());
         assert!(!read.follow_system_language);
         assert!(!read.screen_privacy);
+        assert!(read.lock_on_session_lock);
+        assert!(read.lock_on_suspend);
     }
 
     #[test]

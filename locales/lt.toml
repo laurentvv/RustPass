@@ -650,6 +650,12 @@ conflict_reload = "Įkelti iš naujo"
 conflict_overwrite = "Perrašyti failą"
 st_conflict_merged = "Išoriniai pakeitimai sujungti (+{} pridėta, ~{} atnaujinta) ir įrašyta"
 st_reloaded = "Saugykla įkelta iš naujo iš {}"
+prefs_lock_session = "Užrakinti užrakinus darbalaukio sesiją"
+prefs_lock_session_hint = "Užrakina atviras saugyklas paspaudus Win+L arba užrakinus ekraną."
+prefs_lock_suspend = "Užrakinti užmigdant kompiuterį"
+prefs_lock_suspend_hint = "Užrakina atviras saugyklas įrenginiui užmingant arba uždarius dangtį."
+st_os_locked_session = "Saugyklos užrakintos užrakinus darbalaukio sesiją"
+st_os_locked_suspend = "Saugyklos užrakintos prieš kompiuterio užmigdymą"
 
 [plurals.st_save_remaining]
 one = "Nepavyko įrašyti {} saugyklos"
