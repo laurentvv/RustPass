@@ -21,6 +21,7 @@ pub mod kdbx;
 pub mod layout;
 pub mod links;
 pub mod model;
+pub mod passkey;
 pub mod proxy;
 pub mod reference;
 pub mod runner;

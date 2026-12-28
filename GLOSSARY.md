@@ -22,6 +22,8 @@ Use the same name for the same thing from the welcome screen through the menus, 
 
 **Field reference** — A pointer to a specific field. Copying a reference copies the pointer. Copying a password copies the value. Keep these actions distinct in menus and confirmations.
 
+**Passkey** — A WebAuthn / FIDO2 public-key credential stored on an entry via `KPEX_PASSKEY_*` attributes (compatible with KeePassXC 2.7.7+). Its private key stays protected inside the KDBX file.
+
 ## Actions
 
 - **Open / close** concern the vault tab. **Unlock / lock** concern access to its contents. A locked vault can stay open.

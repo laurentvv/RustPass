@@ -1054,6 +1054,12 @@ fn is_subdomain_match_allowed(entry_host: &str) -> bool {
     !SHARED_PUBLIC_SUFFIXES.contains(&entry_host)
 }
 
+/// Returns whether `host` is a registrable parent domain (not an IP, bare TLD, or shared suffix).
+#[must_use]
+pub fn is_registrable_parent_domain(host: &str) -> bool {
+    is_subdomain_match_allowed(host)
+}
+
 /// Returns whether a vault entry's URL may supply credentials to `target_url`.
 ///
 /// Rules:
