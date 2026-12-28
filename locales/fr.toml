@@ -642,6 +642,11 @@ prefs_lock_suspend = "Verrouiller à la mise en veille"
 prefs_lock_suspend_hint = "Verrouille les coffres ouverts à la mise en veille ou à la fermeture du capot."
 st_os_locked_session = "Coffres verrouillés au verrouillage de la session"
 st_os_locked_suspend = "Coffres verrouillés avant la mise en veille"
+prefs_quick_unlock = "Déverrouillage rapide biométrique (Windows Hello)"
+prefs_quick_unlock_hint = "Rouvre un coffre verrouillé avec Windows Hello pendant la session en cours. Rien n’est écrit sur le disque."
+quick_unlock_button = "Déverrouiller avec Windows Hello"
+quick_unlock_prompt = "Déverrouiller le coffre RustPass {}"
+busy_biometric = "En attente de la vérification biométrique…"
 
 [plurals.st_save_remaining]
 one = "{} coffre n’a pas pu être enregistré"

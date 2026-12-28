@@ -121,6 +121,9 @@ pub struct AppSettings {
     /// Automatically lock open vaults when the system suspends or sleeps (e.g. lid close).
     #[serde(default = "default_true")]
     pub lock_on_suspend: bool,
+    /// Allow session-scoped biometric quick unlock (Windows Hello / Touch ID) after initial unlock.
+    #[serde(default)]
+    pub quick_unlock_enabled: bool,
     /// Automatically save the `.kdbx` vault immediately after creating/editing/deleting an entry.
     pub auto_save_on_change: bool,
     /// Hide passwords behind `••••••••` in the Entry Inspector by default.
@@ -157,6 +160,7 @@ impl Default for AppSettings {
             auto_lock_idle_seconds: 300,
             lock_on_session_lock: true,
             lock_on_suspend: true,
+            quick_unlock_enabled: false,
             auto_save_on_change: false,
             mask_passwords_by_default: true,
             screen_privacy: false,
@@ -331,12 +335,16 @@ mod tests {
         json.as_object_mut()
             .expect("object")
             .remove("lock_on_suspend");
+        json.as_object_mut()
+            .expect("object")
+            .remove("quick_unlock_enabled");
         let read: AppSettings = serde_json::from_value(json).expect("older settings");
         assert_eq!(read.templates, TemplateSettings::default());
         assert!(!read.follow_system_language);
         assert!(!read.screen_privacy);
         assert!(read.lock_on_session_lock);
         assert!(read.lock_on_suspend);
+        assert!(!read.quick_unlock_enabled);
     }
 
     #[test]

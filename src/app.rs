@@ -13,6 +13,9 @@ mod vault_view;
 mod welcome;
 
 use crate::autotype::{compile_autotype_sequence, execute_autotype};
+use crate::biometric::{
+    BiometricVerifier, QUICK_UNLOCK_TTL, SealedQuickUnlock, SystemBiometricVerifier,
+};
 use crate::cli::GuiCliArgs;
 use crate::crypto::kdf::MasterCredentials;
 use crate::health::analyze_database;
@@ -143,6 +146,8 @@ pub struct VaultSession {
     pub(crate) disk_fingerprint: Option<DiskFingerprint>,
     /// `true` when `path` was modified externally on disk since it was opened or last saved.
     pub(crate) external_change_detected: bool,
+    /// Session-scoped encrypted composite key for biometric quick unlock (RAM only).
+    pub(crate) sealed_quick_unlock: Option<SealedQuickUnlock>,
     /// Cached reused-password search context, invalidated whenever `db` mutates or locks.
     search_ctx: Option<SearchContext>,
 }
@@ -152,7 +157,7 @@ impl VaultSession {
         Self::from_unlocked_with_fingerprint(path, credentials, db, None)
     }
 
-    fn from_unlocked_with_fingerprint(
+    pub(crate) fn from_unlocked_with_fingerprint(
         path: Option<PathBuf>,
         credentials: MasterCredentials,
         db: Database,
@@ -193,6 +198,7 @@ impl VaultSession {
             lock_after_save: false,
             disk_fingerprint,
             external_change_detected: false,
+            sealed_quick_unlock: None,
             search_ctx: None,
         }
     }
@@ -229,15 +235,28 @@ impl VaultSession {
         format!("{lock_prefix}{base}{dirty_suffix}")
     }
 
+    #[cfg(test)]
     fn lock(&mut self) {
+        self.lock_with_quick_unlock(false);
+    }
+
+    fn lock_with_quick_unlock(&mut self, enable_quick_unlock: bool) {
+        self.sealed_quick_unlock = if enable_quick_unlock
+            && let (Some(path), Some(db)) = (self.path.as_ref(), self.db.as_ref())
+            && let Ok(key) = self.credentials.composite_key()
+        {
+            SealedQuickUnlock::seal(path.clone(), db.root.uuid, &key, QUICK_UNLOCK_TTL).ok()
+        } else {
+            None
+        };
         self.drag = None;
         self.undo_move = None;
         self.select_after_drop = None;
         self.db = None;
-        self.credentials.password = None;
-        // The keyfile key is a composite-key component: drop it while locked too
-        // (the path alone is kept so unlock stays convenient).
-        self.credentials.keyfile_key = None;
+        // Drop every secret credential component (password, keyfile bytes, session key)
+        // while keeping only the keyfile path so manual unlock stays convenient.
+        let remembered_keyfile = self.credentials.keyfile_path.clone();
+        self.credentials = MasterCredentials::default().with_keyfile_path(remembered_keyfile);
         self.reveal_inspector_pw = false;
         self.toggled_attrs.clear();
         self.show_inspector_qr = false;
@@ -308,6 +327,11 @@ enum BackgroundVaultOp {
     },
     /// Locked-tab unlock for the tab at `tab`.
     UnlockTab {
+        tab: usize,
+        handle: std::thread::JoinHandle<VaultOpenResult>,
+    },
+    /// Locked-tab biometric quick unlock for the tab at `tab`.
+    QuickUnlockTab {
         tab: usize,
         handle: std::thread::JoinHandle<VaultOpenResult>,
     },
@@ -426,6 +450,7 @@ pub struct RustPassApp {
     follow_system_last_poll: Instant,
     sync_last_poll: Instant,
     os_lock_watcher: Option<os_lock::OsLockWatcher>,
+    biometric: std::sync::Arc<dyn BiometricVerifier>,
     group_rename_buf: String,
     pending_group_rename: Option<uuid::Uuid>,
     pending_group_delete: Option<uuid::Uuid>,
@@ -508,6 +533,7 @@ impl RustPassApp {
             follow_system_last_poll: Instant::now(),
             sync_last_poll: Instant::now(),
             os_lock_watcher,
+            biometric: std::sync::Arc::new(SystemBiometricVerifier),
             group_rename_buf: String::new(),
             pending_group_rename: None,
             pending_group_delete: None,
@@ -645,6 +671,7 @@ impl RustPassApp {
             follow_system_last_poll: Instant::now(),
             sync_last_poll: Instant::now(),
             os_lock_watcher: None,
+            biometric: std::sync::Arc::new(SystemBiometricVerifier),
             group_rename_buf: String::new(),
             pending_group_rename: None,
             pending_group_delete: None,
@@ -689,6 +716,54 @@ impl RustPassApp {
 
     fn active_session(&self) -> Option<&VaultSession> {
         self.sessions.get(self.active_tab)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_biometric_verifier_for_test(
+        &mut self,
+        verifier: std::sync::Arc<dyn BiometricVerifier>,
+    ) {
+        self.biometric = verifier;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bg_op_active_for_test(&self) -> bool {
+        self.bg_op.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn poll_background_op_for_test(&mut self, ctx: &egui::Context) {
+        self.poll_background_op(ctx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn trigger_action_for_test(&mut self, action: PaletteAction) {
+        self.trigger_action(action);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn active_session_for_test(&self) -> Option<&VaultSession> {
+        self.active_session()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_tab_quick_unlock_for_test(&mut self) {
+        self.start_tab_quick_unlock();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_session_for_test(&mut self, sess: VaultSession) {
+        self.sessions.push(sess);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_language_for_test(&mut self, lang: Language) {
+        self.settings.language = lang;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_quick_unlock_for_test(&mut self, enabled: bool) {
+        self.settings.quick_unlock_enabled = enabled;
     }
 
     fn active_session_mut(&mut self) -> Option<&mut VaultSession> {
@@ -759,6 +834,7 @@ impl RustPassApp {
         let finished = match op {
             BackgroundVaultOp::Welcome { handle, .. } => handle.is_finished(),
             BackgroundVaultOp::UnlockTab { handle, .. } => handle.is_finished(),
+            BackgroundVaultOp::QuickUnlockTab { handle, .. } => handle.is_finished(),
             BackgroundVaultOp::Save { handle, .. } => handle.is_finished(),
             BackgroundVaultOp::MergeFrom { handle, .. } => handle.is_finished(),
             BackgroundVaultOp::MergeAndSave { handle, .. } => handle.is_finished(),
@@ -792,11 +868,13 @@ impl RustPassApp {
                         Some(texts(self.settings.language).st_worker_crashed.to_string());
                 }
             },
-            BackgroundVaultOp::UnlockTab { tab, handle } => match handle.join() {
+            BackgroundVaultOp::UnlockTab { tab, handle }
+            | BackgroundVaultOp::QuickUnlockTab { tab, handle } => match handle.join() {
                 Ok(Ok((db, creds, fp))) => {
                     if let Some(sess) = self.sessions.get_mut(tab) {
                         sess.unlock_pw_buf.zeroize();
                         sess.unlock_error = None;
+                        sess.sealed_quick_unlock = None;
                         sess.credentials = creds;
                         if sess.selected_entry.is_none() {
                             collect_initial_collapsed(&db.root, &mut sess.collapsed_groups);
@@ -841,8 +919,10 @@ impl RustPassApp {
                             sess.path = Some(dest.clone());
                             sess.dirty = false;
                             sync_conflict::set_fingerprint(sess, Some(fp));
+                            let allow_quick =
+                                self.settings.quick_unlock_enabled && self.biometric.is_available();
                             if lock_now {
-                                sess.lock();
+                                sess.lock_with_quick_unlock(allow_quick);
                             }
                             self.settings.record_recent(dest.clone());
                             self.status_message =
@@ -902,8 +982,10 @@ impl RustPassApp {
                             sess.dirty = false;
                             sync_conflict::set_fingerprint(sess, Some(fp));
                             sess.invalidate_search_cache();
+                            let allow_quick =
+                                self.settings.quick_unlock_enabled && self.biometric.is_available();
                             if lock_now {
-                                sess.lock();
+                                sess.lock_with_quick_unlock(allow_quick);
                             }
                             self.settings.record_recent(dest.clone());
                             self.status_message = fill(
@@ -1039,6 +1121,7 @@ impl RustPassApp {
     /// Locks every unlocked vault (saving dirty file-backed vaults safely first) and wipes any
     /// guarded secret still sitting on the clipboard.
     fn lock_all_vaults(&mut self, reason: LockReason) {
+        let allow_quick = self.settings.quick_unlock_enabled && self.biometric.is_available();
         let mut locked_any = false;
         let mut kept_unsaved = 0usize;
         for sess in &mut self.sessions {
@@ -1063,7 +1146,7 @@ impl RustPassApp {
                     }
                 }
             }
-            sess.lock();
+            sess.lock_with_quick_unlock(allow_quick);
             locked_any = true;
         }
         if locked_any {
@@ -1111,7 +1194,10 @@ impl RustPassApp {
                 sess.lock_after_save = false;
             }
         } else {
-            sess.lock();
+            let allow_quick = self.settings.quick_unlock_enabled && self.biometric.is_available();
+            if let Some(sess) = self.sessions.get_mut(self.active_tab) {
+                sess.lock_with_quick_unlock(allow_quick);
+            }
             self.status_message = t.locked_title.to_string();
         }
     }
@@ -1641,6 +1727,7 @@ impl RustPassApp {
                     lock_after_save: false,
                     disk_fingerprint: None,
                     external_change_detected: false,
+                    sealed_quick_unlock: None,
                     unlock_pw_buf: String::new(),
                     unlock_error: None,
                     sidebar_filter: SidebarFilter::AllEntries,
@@ -2225,6 +2312,11 @@ impl RustPassApp {
             ctx.request_repaint();
         }
         if changed {
+            if !self.settings.quick_unlock_enabled {
+                for session in &mut self.sessions {
+                    session.sealed_quick_unlock = None;
+                }
+            }
             if !masked && self.settings.mask_passwords_by_default {
                 for session in &mut self.sessions {
                     session.reveal_inspector_pw = false;

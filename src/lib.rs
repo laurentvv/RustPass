@@ -9,6 +9,7 @@
 
 pub mod app;
 pub mod autotype;
+pub mod biometric;
 pub mod cli;
 pub mod crypto;
 pub mod error;
