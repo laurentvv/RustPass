@@ -19,6 +19,7 @@ use crate::totp::TotpConfig;
 use crate::totp::qr::QrMatrix;
 use crate::ui::layout_editor::{Change, FieldEffect, LayoutEditor, Target, is_reserved};
 mod attachments;
+mod expiry;
 mod live_notes;
 mod sequence;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
@@ -28,7 +29,7 @@ use crate::ui::widgets::{
     form_row, icon_button, input_field, modal_dialog, primary_button, segmented, semibold_text,
     settings_footer, settings_panes, settings_secondary, switch,
 };
-use crate::ui::widgets::{card, countdown_ring, nav_row};
+use crate::ui::widgets::{card, nav_row};
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -58,6 +59,7 @@ pub struct EntryEditorModal {
     pub password_plain: String,
     pub show_password: bool,
     pub otp_raw: String,
+    pub(crate) copy_code: Option<Zeroizing<String>>,
     pub tags_csv: String,
     pub active_tab: EditorTab,
     attachment_preview: Option<attachments::Preview>,
@@ -120,6 +122,7 @@ impl Default for EntryEditorModal {
             password_plain: String::new(),
             show_password: false,
             otp_raw: String::new(),
+            copy_code: None,
             tags_csv: String::new(),
             active_tab: EditorTab::General,
             attachment_preview: None,
@@ -728,7 +731,15 @@ impl EntryEditorModal {
             input_field(ui, &mut self.tags_csv, false, hint, None, palette);
         });
         form_row(ui, t.lbl_expires, palette, |ui| {
-            ui.checkbox(&mut self.draft.times.expires, t.ed_enable_expiry);
+            let times = &mut self.draft.times;
+            expiry::show(
+                ui,
+                &mut times.expires,
+                &mut times.expiry_time,
+                times.creation_time,
+                palette,
+                t,
+            );
         });
     }
 
@@ -759,7 +770,7 @@ impl EntryEditorModal {
             });
         });
         ui.add_space(4.0);
-        live_notes::show(ui, &mut self.draft.notes, palette, height);
+        live_notes::show(ui, &mut self.draft.notes, palette, height, self.draft.uuid);
     }
 
     fn ui_additional_urls(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
@@ -799,36 +810,57 @@ impl EntryEditorModal {
         let layout = self.layout.clone();
         let mut change = None;
         for (index, section) in layout.sections.iter().enumerate() {
-            let target = Target::Section(index);
-            let heading = &mut self.layout_editor;
-            change = change.or(heading.heading(ui, &layout, &target, editable, palette, t));
-            for field in &section.fields {
-                change = change.or(self.ui_field(ui, &field.key, field.kind, palette, t));
-            }
-            if editable {
-                form_row(ui, "", palette, |ui| {
+            card(ui, palette, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.;
+                let target = Target::Section(index);
+                let heading = &mut self.layout_editor;
+                change = change
+                    .take()
+                    .or(heading.heading(ui, &layout, &target, editable, palette, t));
+                for field in &section.fields {
                     change = change
                         .take()
-                        .or(self.layout_editor.add_field(ui, index, palette, t));
-                });
-            }
+                        .or(self.ui_field(ui, &field.key, field.kind, palette, t));
+                }
+                ui.add_space(6.);
+            });
         }
 
         let outside: Vec<String> = layout.outside(&self.draft).map(|a| a.key.clone()).collect();
-        if !outside.is_empty() {
-            ui.add_space(6.0);
-            let title = semibold_text(t.ins_attrs, 14.5);
-            ui.label(title.color(palette.text_primary));
-        }
-        for key in &outside {
-            let kind = if self.multiline.contains(key) {
-                LineKind::Multiline
-            } else {
-                LineKind::Text
-            };
-            change = change.or(self.ui_field(ui, key, kind, palette, t));
-        }
+        {
+            card(ui, palette, |ui| {
+                ui.spacing_mut().item_spacing.y = 7.;
+                ui.add_space(8.);
+                let id = ui.make_persistent_id(("adding_field", self.draft.uuid));
+                let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+                ui.horizontal(|ui| {
+                    ui.label(semibold_text(t.lay_no_section, 14.5).color(palette.text_primary));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if accent_button(ui, Some(Icon::Plus), t.lay_add_field, palette).clicked() {
+                            open = !open;
+                        }
+                    });
+                });
+                for key in &outside {
+                    let kind = if self.multiline.contains(key) {
+                        LineKind::Multiline
+                    } else {
+                        LineKind::Text
+                    };
+                    change = change.take().or(self.ui_field(ui, key, kind, palette, t));
+                }
 
+                if open || !self.new_attr_key.is_empty() || !self.new_attr_val.is_empty() {
+                    let count = self.draft.custom_attributes.len();
+                    self.add_loose_field(ui, t);
+                    if self.draft.custom_attributes.len() != count {
+                        open = false;
+                    }
+                }
+                ui.data_mut(|d| d.insert_temp(id, open));
+                ui.add_space(6.);
+            });
+        }
         ui.add_space(4.0);
         let note = match self.sections {
             SectionSupport::Editable => {
@@ -878,7 +910,27 @@ impl EntryEditorModal {
                     let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
                     ui.with_layout(right_to_left, |ui| {
                         let menu = editor.field_menu(ui, layout, key, editable, palette, t);
-                        ui.checkbox(&mut attr.protected, t.ed_protected);
+                        let (lock, tip) = if secret {
+                            (Icon::Lock, t.ed_unprotect)
+                        } else {
+                            (Icon::Unlock, t.ed_protect)
+                        };
+                        if crate::ui::widgets::icon_button_colored(
+                            ui,
+                            lock,
+                            palette,
+                            if secret {
+                                palette.accent
+                            } else {
+                                palette.text_muted
+                            },
+                            tip,
+                        )
+                        .clicked()
+                        {
+                            attr.protected = !secret;
+                            self.revealed.remove(key);
+                        }
                         change = change.take().or(menu);
                         if several_lines {
                             if secret {
@@ -987,89 +1039,170 @@ impl EntryEditorModal {
         palette: &VaultPalette,
         t: &'static Texts,
     ) {
-        ui.label(t.ed_totp_hint);
-        ui.add_space(4.0);
+        ui.label(semibold_text(t.ed_tab_totp, 21.));
+        ui.weak(t.ed_code_intro);
+        let config = |raw: &str| TotpConfig::parse(raw);
+        if !self.otp_raw.trim().is_empty() {
+            match config(&self.otp_raw) {
+                Ok(cfg) => {
+                    if let Ok((code, rem)) = cfg.generate_now() {
+                        if !cfg.is_hotp() {
+                            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                        }
+                        card(ui, palette, |ui| {
+                            ui.add_space(14.);
+                            let account = [&self.draft.title, &self.draft.username]
+                                .into_iter()
+                                .filter(|v| !v.is_empty())
+                                .map(String::as_str)
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(if account.is_empty() {
+                                        t.ed_live_code
+                                    } else {
+                                        &account
+                                    })
+                                    .color(palette.text_muted),
+                                )
+                                .truncate(),
+                            );
+                            ui.horizontal(|ui| {
+                                let grouped = if code.len() == 6 && code.is_ascii() {
+                                    format!("{} {}", &code[..3], &code[3..])
+                                } else {
+                                    code.clone()
+                                };
+                                ui.label(
+                                    RichText::new(grouped)
+                                        .monospace()
+                                        .strong()
+                                        .size(38.)
+                                        .color(palette.accent),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if !cfg.is_hotp() {
+                                            let (r, _) = ui.allocate_exact_size(
+                                                egui::vec2(60., 60.),
+                                                egui::Sense::hover(),
+                                            );
+                                            let center = r.center();
+                                            let fraction = rem as f32 / cfg.period.max(1) as f32;
+                                            ui.painter().circle_stroke(
+                                                center,
+                                                26.,
+                                                egui::Stroke::new(4., palette.border),
+                                            );
+                                            let arc = (0..=64)
+                                                .map(|k| {
+                                                    center
+                                                        + egui::Vec2::angled(
+                                                            std::f32::consts::TAU
+                                                                * (fraction * k as f32 / 64.
+                                                                    - 0.25),
+                                                        ) * 26.
+                                                })
+                                                .collect();
+                                            ui.painter().add(egui::Shape::line(
+                                                arc,
+                                                egui::Stroke::new(4., palette.accent),
+                                            ));
+                                            ui.painter().text(
+                                                center,
+                                                egui::Align2::CENTER_CENTER,
+                                                format!("{rem}s"),
+                                                egui::FontId::proportional(14.),
+                                                palette.text_primary,
+                                            );
+                                        }
+                                        if icon_button(ui, Icon::Copy, palette, t.copy_totp)
+                                            .clicked()
+                                        {
+                                            self.copy_code = Some(Zeroizing::new(code));
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(8.);
+                            card_divider(ui, palette);
+                            ui.add_space(8.);
+                            let kind = if cfg.is_hotp() {
+                                "HOTP"
+                            } else if cfg.steam {
+                                "Steam Guard"
+                            } else {
+                                "TOTP"
+                            };
+                            let period = if cfg.is_hotp() {
+                                String::new()
+                            } else {
+                                format!(" · {} s", cfg.period)
+                            };
+                            ui.weak(format!("{} · {}{}", kind, cfg.algorithm.as_str(), period));
+                            ui.add_space(12.);
+                        });
+                    } else {
+                        ui.colored_label(palette.danger, t.ed_code_invalid);
+                    }
+                }
+                Err(_) => {
+                    ui.colored_label(palette.danger, t.ed_code_invalid);
+                }
+            }
+        }
+        ui.add_space(10.);
+        ui.label(semibold_text(t.ed_setup_key, 15.));
+        ui.weak(t.ed_totp_hint);
         let tip = if self.show_otp {
             t.btn_hide
         } else {
             t.ed_totp_show
         };
         let trailing = Some((reveal_icon(self.show_otp, t).0, tip));
-        let masked = !self.show_otp;
-        let (_, toggled) = input_field(ui, &mut self.otp_raw, masked, "", trailing, palette);
+        let (_, toggled) =
+            input_field(ui, &mut self.otp_raw, !self.show_otp, "", trailing, palette);
         self.show_otp ^= toggled;
-        ui.add_space(8.0);
-
-        if !self.otp_raw.trim().is_empty() {
-            match TotpConfig::parse(&self.otp_raw) {
-                Ok(mut cfg) => {
-                    if cfg.issuer.is_empty() {
-                        cfg.issuer.clone_from(&self.draft.title);
-                    }
-                    if cfg.account.is_empty() {
-                        cfg.account.clone_from(&self.draft.username);
-                    }
-                    if let Ok((code, rem)) = cfg.generate_now() {
-                        ctx.request_repaint_after(std::time::Duration::from_secs(1));
-                        card(ui, palette, |ui| {
-                            ui.add_space(12.);
-                            ui.label(semibold_text(t.ed_live_code, 15.));
-                            ui.horizontal_wrapped(|ui| {
-                                let grouped = if code.len() == 6 && code.is_ascii() {
-                                    format!("{} {}", &code[..3], &code[3..])
-                                } else {
-                                    code
-                                };
-                                ui.label(
-                                    RichText::new(grouped)
-                                        .monospace()
-                                        .size(32.)
-                                        .strong()
-                                        .color(palette.accent),
-                                );
-                                ui.add_space(10.);
-                                countdown_ring(
-                                    ui,
-                                    rem as f32 / cfg.period.max(1) as f32,
-                                    palette.accent,
-                                    palette,
-                                );
-                                ui.label(fill(t.ed_totp_left, &[&rem]));
-                            });
-                            ui.add_space(12.);
-                        });
-                    }
-
-                    // The QR code holds the secret: it is hidden with it.
-                    if !self.show_otp {
-                        self.qr_cache = None;
-                        return;
-                    }
-                    let uri = cfg.to_otpauth_uri();
-                    let need_rebuild = self
-                        .qr_cache
-                        .as_ref()
-                        .is_none_or(|(cached_uri, _)| cached_uri != &uri);
-                    let tex_name = format!("editor_qr_{}", self.draft.uuid.simple());
-                    if need_rebuild && let Ok(tex) = build_qr_texture(ctx, &tex_name, &uri) {
-                        self.qr_cache = Some((uri, tex));
-                    }
-                    if let Some((_, ref tex)) = self.qr_cache {
-                        ui.add_space(6.0);
-                        ui.image((tex.id(), egui::vec2(168.0, 168.0)));
-                    }
-                }
-                Err(e) => {
-                    ui.colored_label(palette.danger, e.to_string());
-                }
-            }
+        if !self.show_otp {
+            self.qr_cache = None;
+            return;
+        }
+        let Ok(mut cfg) = config(&self.otp_raw) else {
+            self.qr_cache = None;
+            return;
+        };
+        if cfg.issuer.is_empty() {
+            cfg.issuer.clone_from(&self.draft.title);
+        }
+        if cfg.account.is_empty() {
+            cfg.account.clone_from(&self.draft.username);
+        }
+        let uri = cfg.to_otpauth_uri();
+        let need_rebuild = self
+            .qr_cache
+            .as_ref()
+            .is_none_or(|(cached_uri, _)| cached_uri != &uri);
+        let tex_name = format!("editor_qr_{}", self.draft.uuid.simple());
+        if need_rebuild {
+            self.qr_cache = build_qr_texture(ctx, &tex_name, &uri)
+                .ok()
+                .map(|tex| (uri, tex));
+        }
+        if let Some((_, ref tex)) = self.qr_cache {
+            ui.add_space(6.0);
+            ui.image((tex.id(), egui::vec2(168.0, 168.0)));
         }
     }
 
     fn ui_attributes(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
+        ui.label(semibold_text(t.ed_tab_attributes, 21.));
+        ui.weak(t.ed_fields_intro);
         self.ui_sections(ui, palette, t);
-        card_divider(ui, palette);
-        ui.label(semibold_text(t.lay_add_field, 15.0));
+    }
+
+    fn add_loose_field(&mut self, ui: &mut egui::Ui, t: &'static Texts) {
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.new_attr_key)

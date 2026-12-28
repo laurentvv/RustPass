@@ -164,6 +164,11 @@ impl LayoutEditor {
                         item(ui, true, Icon::Trash, label, remove);
                     }
                 });
+                if !self.template
+                    && let Target::Section(index) = *target
+                {
+                    change = change.take().or(self.add_field(ui, index, palette, t));
+                }
             });
         });
         change
@@ -189,7 +194,7 @@ impl LayoutEditor {
                 .inner;
         }
         let label = attribute_label(key, t.lang);
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
         let text = RichText::new(label)
             .font(FontId::proportional(14.0))
             .color(palette.text_primary);
@@ -197,8 +202,11 @@ impl LayoutEditor {
         let layout = egui::Layout::left_to_right(Align::Center);
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
         inner.add(egui::Label::new(text).truncate().selectable(false));
-        response.on_hover_text(label);
-        None
+        response
+            .on_hover_text(label)
+            .on_hover_cursor(egui::CursorIcon::Text)
+            .clicked()
+            .then_some(Change::StartRename(target))
     }
 
     /// Menu of the field `key`. Without `editable`, the field can only be deleted.

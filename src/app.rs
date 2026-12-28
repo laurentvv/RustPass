@@ -2247,6 +2247,9 @@ impl RustPassApp {
             }
         }
 
+        if let Some(code) = self.entry_editor.copy_code.take() {
+            self.copy_with_auto_clear(texts(self.settings.language).ed_live_code, &code);
+        }
         if let Some(secret) =
             self.generator_modal
                 .ui(&ctx, &self.palette, texts(self.settings.language))

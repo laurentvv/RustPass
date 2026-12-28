@@ -758,6 +758,22 @@ fn dialog<R>(
             ui.set_width(width.min(ctx.content_rect().width() - 72.0));
             let closed = ui
                 .horizontal(|ui| {
+                    if id == "entry_editor" {
+                        let (tile, _) = ui.allocate_exact_size(vec2(40., 40.), Sense::hover());
+                        ui.painter().rect_filled(tile, 10., palette.bg_surface);
+                        ui.painter().rect_stroke(
+                            tile,
+                            10.,
+                            Stroke::new(1., palette.border),
+                            egui::StrokeKind::Inside,
+                        );
+                        paint_icon(
+                            ui.painter(),
+                            Rect::from_center_size(tile.center(), vec2(22., 22.)),
+                            Icon::Key,
+                            palette.accent,
+                        );
+                    }
                     ui.label(semibold_text(title, 19.0).color(palette.text_primary));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         icon_button(ui, Icon::Close, palette, close).clicked()

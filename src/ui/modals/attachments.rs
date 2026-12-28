@@ -1,6 +1,6 @@
 //! Explicit, memory-only attachment previews. Only Export writes a file.
 use super::*;
-use crate::ui::widgets::{card, field_label, field_row};
+use crate::ui::widgets::{EntryRow, entry_row, field_label};
 use image::{ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
 
@@ -13,6 +13,7 @@ const MAX_SIDE: u32 = 2048;
 pub(super) struct Preview {
     index: usize,
     image: Option<TextureHandle>,
+    confirm_remove: bool,
 }
 
 fn preview_text(data: &[u8]) -> Option<&str> {
@@ -72,9 +73,15 @@ impl EntryEditorModal {
         palette: &VaultPalette,
         t: &'static Texts,
     ) {
-        if accent_button(ui, Some(Icon::Attachment), t.ed_attach_file, palette).clicked()
-            && let Some(path) = rfd::FileDialog::new().pick_file()
-        {
+        let mut attach = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(semibold_text(t.ed_tab_attachments, 21.0).color(palette.text_primary));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                attach = accent_button(ui, Some(Icon::Plus), t.ed_attach_file, palette).clicked();
+            });
+        });
+        field_label(ui, t.ed_attachment_hint, palette);
+        if attach && let Some(path) = rfd::FileDialog::new().pick_file() {
             match std::fs::read(&path) {
                 Ok(data) => self.draft.attachments.push(Attachment {
                     name: path
@@ -89,94 +96,164 @@ impl EntryEditorModal {
             }
         }
         ui.add_space(6.0);
-        let mut remove = None;
-        card(ui, palette, |ui| {
-            if self.draft.attachments.is_empty() {
-                ui.add_space(12.0);
-                field_label(ui, t.ed_attachment_empty, palette);
-                ui.add_space(12.0);
-            }
-            for (index, att) in self.draft.attachments.iter().enumerate() {
-                if index > 0 {
-                    card_divider(ui, palette);
+        let mut remove = false;
+        egui::Frame::NONE
+            .fill(palette.bg_surface)
+            .stroke(egui::Stroke::new(1.0, palette.border))
+            .corner_radius(11.0)
+            .inner_margin(12.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if self.draft.attachments.is_empty() {
+                    field_label(ui, t.ed_attachment_empty, palette);
+                    return;
                 }
-                ui.push_id(index, |ui| {
-                    let shown = self
-                        .attachment_preview
-                        .as_ref()
-                        .is_some_and(|p| p.index == index);
-                    field_row(
-                        ui,
-                        3,
-                        |ui| {
-                            ui.add(egui::Label::new(semibold_text(&att.name, 14.0)).truncate());
-                        },
-                        |ui| field_label(ui, &size_label(att.data.len()), palette),
-                        |ui| {
-                            if icon_button(ui, Icon::Trash, palette, t.btn_remove).clicked() {
-                                remove = Some(index);
-                            }
-                            if icon_button(ui, Icon::Download, palette, t.btn_export).clicked()
-                                && let Some(dest) = rfd::FileDialog::new()
-                                    .set_file_name(export_name(&att.name))
-                                    .save_file()
-                                && let Err(e) = std::fs::write(dest, &att.data)
-                            {
-                                self.error_msg = Some(fill(t.st_attachment_failed, &[&e]));
-                            }
-                            let (icon, tip) = if shown {
-                                (Icon::EyeOff, t.btn_hide)
-                            } else {
-                                (Icon::Eye, t.md_preview)
-                            };
-                            if icon_button(ui, icon, palette, tip).clicked() {
-                                self.attachment_preview = (!shown).then(|| Preview {
-                                    index,
-                                    image: preview_image(&att.data).map(|image| {
-                                        ui.ctx().load_texture(
-                                            "attachment-preview",
-                                            image,
-                                            TextureOptions::LINEAR,
-                                        )
-                                    }),
-                                });
-                            }
-                        },
-                    );
-                    if let Some(preview) = self
-                        .attachment_preview
-                        .as_ref()
-                        .filter(|p| p.index == index)
-                    {
-                        if let Some(image) = &preview.image {
-                            ui.add(
-                                egui::Image::new(image)
-                                    .max_width(ui.available_width())
-                                    .max_height(240.0),
-                            );
-                        } else if let Some(text) = preview_text(&att.data) {
-                            egui::ScrollArea::vertical()
-                                .id_salt("attachment_preview")
-                                .max_height(200.0)
-                                .show(ui, |ui| {
-                                    ui.add(
-                                        egui::Label::new(RichText::new(text).monospace())
-                                            .wrap()
-                                            .selectable(false),
-                                    );
-                                });
-                        } else {
-                            field_label(ui, t.ed_attachment_unavailable, palette);
-                        }
-                        ui.add_space(12.0);
+                let width = ui.available_width();
+                let split = width >= 480.0;
+                let layout = if split {
+                    egui::Layout::left_to_right(egui::Align::Min)
+                } else {
+                    egui::Layout::top_down(egui::Align::Min)
+                };
+                ui.with_layout(layout, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(if split { width * 0.36 } else { width });
+                        egui::ScrollArea::vertical()
+                            .id_salt("attachment_list")
+                            .max_height(if split { 320.0 } else { 124.0 })
+                            .auto_shrink([false, !split])
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 4.0;
+                                self.attachment_list(ui, palette);
+                            });
+                    });
+                    if split {
+                        let (line, _) =
+                            ui.allocate_exact_size(egui::vec2(1.0, 320.0), egui::Sense::hover());
+                        ui.painter().rect_filled(line, 0., palette.border);
+                    } else {
+                        card_divider(ui, palette);
                     }
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width());
+                        remove = self.attachment_details(ui, palette, t);
+                    });
+                });
+            });
+        if remove && let Some(preview) = self.attachment_preview.take() {
+            self.draft.attachments.remove(preview.index);
+        }
+    }
+
+    fn attachment_list(&mut self, ui: &mut egui::Ui, palette: &VaultPalette) {
+        for (index, att) in self.draft.attachments.iter().enumerate() {
+            let selected = self
+                .attachment_preview
+                .as_ref()
+                .is_some_and(|p| p.index == index);
+            let row = EntryRow {
+                icon: match image::guess_format(&att.data) {
+                    Ok(ImageFormat::Png | ImageFormat::Jpeg) => Icon::Monitor,
+                    _ => Icon::Note,
+                },
+                title: &att.name,
+                subtitle: &size_label(att.data.len()),
+                selected,
+                warning: None,
+            };
+            if entry_row(ui, &row, 56.0, palette)
+                .on_hover_text(&att.name)
+                .clicked()
+            {
+                self.attachment_preview = (!selected).then(|| Preview {
+                    index,
+                    image: preview_image(&att.data).map(|image| {
+                        ui.ctx()
+                            .load_texture("attachment-preview", image, TextureOptions::LINEAR)
+                    }),
+                    confirm_remove: false,
                 });
             }
-        });
-        if let Some(index) = remove {
-            self.attachment_preview = None;
-            self.draft.attachments.remove(index);
         }
+    }
+
+    fn attachment_details(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &VaultPalette,
+        t: &'static Texts,
+    ) -> bool {
+        let Some(preview) = self.attachment_preview.as_mut() else {
+            ui.vertical_centered(|ui| {
+                ui.add_space(42.);
+                crate::ui::vectors::draw_icon(ui, Icon::Attachment, 28., palette.text_muted);
+                field_label(ui, t.md_preview, palette);
+            });
+            return false;
+        };
+        let Some(att) = self.draft.attachments.get(preview.index) else {
+            return false;
+        };
+        let mut hide = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 102.0).max(50.0));
+                ui.add(egui::Label::new(semibold_text(&att.name, 15.0)).wrap());
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(ui, Icon::Trash, palette, t.btn_remove).clicked() {
+                    preview.confirm_remove = true;
+                }
+                if icon_button(ui, Icon::Download, palette, t.btn_export).clicked()
+                    && let Some(dest) = rfd::FileDialog::new()
+                        .set_file_name(export_name(&att.name))
+                        .save_file()
+                    && let Err(e) = std::fs::write(dest, &att.data)
+                {
+                    self.error_msg = Some(fill(t.st_attachment_failed, &[&e]));
+                }
+                hide = icon_button(ui, Icon::EyeOff, palette, t.btn_hide).clicked();
+            });
+        });
+        if hide {
+            self.attachment_preview = None;
+            return false;
+        }
+        card_divider(ui, palette);
+        if preview.confirm_remove {
+            ui.label(t.ed_attachment_remove);
+            return ui
+                .horizontal_wrapped(|ui| {
+                    if ui.button(t.cancel).clicked() {
+                        preview.confirm_remove = false;
+                    }
+                    ui.button(RichText::new(t.btn_remove).color(palette.danger))
+                        .clicked()
+                })
+                .inner;
+        }
+        if let Some(image) = &preview.image {
+            ui.add(
+                egui::Image::new(image)
+                    .max_width(ui.available_width())
+                    .max_height(250.0),
+            );
+        } else if let Some(text) = preview_text(&att.data) {
+            egui::ScrollArea::vertical()
+                .id_salt(("attachment_preview", preview.index))
+                .max_height(250.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(text).monospace())
+                            .wrap()
+                            .selectable(false),
+                    );
+                });
+        } else {
+            field_label(ui, t.ed_attachment_unavailable, palette);
+        }
+        false
     }
 }
 
