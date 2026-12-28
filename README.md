@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 [![Format: KDBX 4.1 / 3.1](https://img.shields.io/badge/Format-KDBX%204.1%20%7C%203.1-10B981?style=for-the-badge)](https://keepass.info/)
 [![Clippy](https://img.shields.io/badge/Clippy-0%20Warnings-brightgreen?style=for-the-badge&logo=rust)](https://github.com/rust-lang/rust-clippy)
-[![Tests Passing](https://img.shields.io/badge/Tests-200%2F200%20Passed-success?style=for-the-badge&logo=checkmarx&logoColor=white)](cargo-test)
+[![Tests Passing](https://img.shields.io/badge/Tests-206%2F206%20Passed-success?style=for-the-badge&logo=checkmarx&logoColor=white)](cargo-test)
 [![Memory Safety](https://img.shields.io/badge/Memory-Zeroize%20Protected-orange?style=for-the-badge&logo=shield&logoColor=white)](https://crates.io/crates/zeroize)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-informational?style=for-the-badge)](https://github.com/laurentvv/RustPass)
 
@@ -41,7 +41,7 @@
 - ⚡ **Native GPU Desktop Experience:** Built on `egui`/`eframe` 0.38 with instant keyboard-first workflows, sub-millisecond search queries, multi-vault tabs, live RFC 6238 TOTP clocks with scannable QR codes, and 8 themes with automatic OS dark/light mode following.
 - 📂 **Standard KDBX Vault Compatibility:** Natively opens, edits, and creates standard `.kdbx` (v4.1, v4.0, and v3.1) database files. Seamlessly read and write your existing vaults with Argon2id, ChaCha20, and AES-KDF.
 - 💾 **Crash-Proof Atomic Saves:** Vault modifications are always written to an isolated `.kdbx.tmp` file and atomically renamed over the destination path to prevent file corruption in case of power interruption or disk failure.
-- 🌍 **UI languages:** Switch between English and French in Preferences. [Add another language with one TOML file](locales/README.md).
+- 🌍 **UI languages:** Switch between English, French, and Lithuanian in Preferences. [Add another language with one TOML file](locales/README.md).
 - 🚀 **Lean Single-File Binaries:** Zero external runtime dependencies. Self-contained release binaries (1.6 MB – 13 MB) compiled with Thin-LTO and stripped debug symbols.
 
 ---
@@ -170,7 +170,7 @@
 - **Timed Clipboard Clearing:** Configurable clipboard clearing timer (default 12s) with active countdown — a newer copy is never wiped.
 - **Protected GUI Clipboard:** Copy/cut from text fields uses the same timed clearing and Windows history/monitoring exclusions as the copy buttons. Native paste is supported. Automatic publication of selected text to the Linux PRIMARY selection is disabled.
 - **Idle Auto-Lock:** Unlocked vaults lock after configurable inactivity, saving unsaved edits first and closing the audit report and the vault settings; every close path (window ×, `Alt+F4`, tab ×, `Ctrl+N/W/Q`, menus) waits for a running save and confirms before discarding unsaved changes.
-- **Bilingual Interface:** English by default, with instant runtime switching to French — toolbar, inspector, welcome/lock screens and all modals included.
+- **Localized Interface:** English, French, and Lithuanian built from embedded TOML catalogs (`locales/*.toml`, with Latin Extended-A `Inter` font coverage and a shared [`GLOSSARY.md`](GLOSSARY.md)) — instant runtime switching across toolbar, inspector, welcome/lock screens, and all modals; add new languages via [`locales/README.md`](locales/README.md).
 
 ---
 
