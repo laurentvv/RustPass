@@ -13,6 +13,7 @@
 [![Tests Passing](https://img.shields.io/badge/Tests-206%2F206%20Passed-success?style=for-the-badge&logo=checkmarx&logoColor=white)](cargo-test)
 [![Memory Safety](https://img.shields.io/badge/Memory-Zeroize%20Protected-orange?style=for-the-badge&logo=shield&logoColor=white)](https://crates.io/crates/zeroize)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-informational?style=for-the-badge)](https://github.com/laurentvv/RustPass)
+[![Languages](https://img.shields.io/badge/Languages-English%20%7C%20Fran%C3%A7ais%20%7C%20Lietuvi%C5%B3-8B5CF6?style=for-the-badge)](#languages--translations)
 
 <p align="center">
   <b>A modern, high-performance desktop password manager, scriptable CLI, and browser integration built in pure Rust.</b><br>
@@ -25,6 +26,7 @@
 [Installation](#installation--build) •
 [CLI Cheatsheet](#cli-cheatsheet-rustpass-cli) •
 [Browser Integration](#browser-integration-rustpass-proxy) •
+[Languages](#languages--translations) •
 [License](#license)
 
 </div>
@@ -41,7 +43,7 @@
 - ⚡ **Native GPU Desktop Experience:** Built on `egui`/`eframe` 0.38 with instant keyboard-first workflows, sub-millisecond search queries, multi-vault tabs, live RFC 6238 TOTP clocks with scannable QR codes, and 8 themes with automatic OS dark/light mode following.
 - 📂 **Standard KDBX Vault Compatibility:** Natively opens, edits, and creates standard `.kdbx` (v4.1, v4.0, and v3.1) database files. Seamlessly read and write your existing vaults with Argon2id, ChaCha20, and AES-KDF.
 - 💾 **Crash-Proof Atomic Saves:** Vault modifications are always written to an isolated `.kdbx.tmp` file and atomically renamed over the destination path to prevent file corruption in case of power interruption or disk failure.
-- 🌍 **UI languages:** Switch between English, French, and Lithuanian in Preferences. [Add another language with one TOML file](locales/README.md).
+- 🌍 **Multilingual UI (English · Français · Lietuvių):** Switch instantly between **English**, **French (*Français*)**, and **Lithuanian (*Lietuvių*)** in Preferences or via `--lang en|fr|lt`, with embedded Latin Extended-A `Inter` font coverage. [Add another language with one TOML file](locales/README.md).
 - 🚀 **Lean Single-File Binaries:** Zero external runtime dependencies. Self-contained release binaries (1.6 MB – 13 MB) compiled with Thin-LTO and stripped debug symbols.
 
 ---
@@ -490,6 +492,21 @@ $ rp read --profile dev rp://Monitoring/Grafana/API_TOKEN
 
 ---
 
+## Languages & Translations
+
+RustPass ships with **three complete interface languages** compiled directly into the binary from single-file TOML catalogs (zero runtime files, zero runtime overhead, and bundled Latin Extended-A `Inter` font coverage across Windows, Linux, and macOS):
+
+| Language | Native name | CLI flag | Catalog | Coverage |
+| :--- | :--- | :--- | :--- | :---: |
+| **English** | English | `--lang en` | [`locales/en.toml`](locales/en.toml) | 100% |
+| **French** | Français | `--lang fr` | [`locales/fr.toml`](locales/fr.toml) | 100% |
+| **Lithuanian** | Lietuvių | `--lang lt` | [`locales/lt.toml`](locales/lt.toml) | 100% |
+
+- **Switch at runtime:** open **Preferences → General (`Ctrl+,` / `Cmd+,`)**, cycle via the Command Palette (`Ctrl+Shift+P`), or launch with `--lang <code>`.
+- **Contribute a language:** adding a new language takes a single `locales/<code>.toml` file — see [`locales/README.md`](locales/README.md) and the shared terminology guide in [`GLOSSARY.md`](GLOSSARY.md).
+
+---
+
 ## Project Structure
 
 ```
@@ -498,12 +515,16 @@ RustPass/
 │   ├── banner.png           # Hero header illustration
 │   ├── icon.ico             # Multi-resolution procedural icon (16-256px)
 │   ├── icon.svg             # Canonical vector app icon
-│   ├── fonts/               # Bundled Inter subset (interface typeface)
+│   ├── fonts/               # Bundled Inter Regular & SemiBold subsets (Latin + Latin Extended-A)
 │   ├── licenses/            # Licenses of bundled third-party assets
 │   └── screenshots/         # GUI captures and the animated tour
+├── build_support/           # Build-time TOML catalog validator & typed Rust generator
 ├── installer/               # Windows MSI installer definition (WiX v4)
+├── locales/                 # Embedded UI translation catalogs (en.toml, fr.toml, lt.toml)
 ├── packaging/
 │   └── macos/               # Local macOS RustPass.app build script and guide
+├── DESIGN.md                # Desktop UI layout, controls, and visual verification guide
+├── GLOSSARY.md              # Shared UI terminology reference across languages
 ├── src/
 │   ├── app.rs               # egui/eframe 0.38 desktop application loop
 │   ├── app/                 # Header and vault views (sidebar, list, detail) and start screens
