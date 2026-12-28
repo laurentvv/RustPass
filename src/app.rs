@@ -1,5 +1,6 @@
 //! Main `RustPassApp` desktop application state and 3-pane `egui`/`eframe` layout.
 
+mod browser;
 mod entry_move;
 mod header;
 mod links;
@@ -451,6 +452,7 @@ pub struct RustPassApp {
     sync_last_poll: Instant,
     os_lock_watcher: Option<os_lock::OsLockWatcher>,
     biometric: std::sync::Arc<dyn BiometricVerifier>,
+    browser: browser::BrowserServerState,
     group_rename_buf: String,
     pending_group_rename: Option<uuid::Uuid>,
     pending_group_delete: Option<uuid::Uuid>,
@@ -534,6 +536,7 @@ impl RustPassApp {
             sync_last_poll: Instant::now(),
             os_lock_watcher,
             biometric: std::sync::Arc::new(SystemBiometricVerifier),
+            browser: browser::BrowserServerState::default(),
             group_rename_buf: String::new(),
             pending_group_rename: None,
             pending_group_delete: None,
@@ -672,6 +675,7 @@ impl RustPassApp {
             sync_last_poll: Instant::now(),
             os_lock_watcher: None,
             biometric: std::sync::Arc::new(SystemBiometricVerifier),
+            browser: browser::BrowserServerState::default(),
             group_rename_buf: String::new(),
             pending_group_rename: None,
             pending_group_delete: None,
@@ -1551,6 +1555,7 @@ impl RustPassApp {
             && self.pending_close.is_none()
             && self.pending_export.is_none()
             && self.pending_conflict.is_none()
+            && !self.browser.has_prompt()
             && consume(ctx, ctrl, Key::Comma)
         {
             self.trigger_action(PaletteAction::OpenAppearance);
@@ -1624,6 +1629,7 @@ impl RustPassApp {
             || self.pending_close.is_some()
             || self.pending_export.is_some()
             || self.pending_conflict.is_some()
+            || self.browser.has_prompt()
         {
             return;
         }
@@ -2280,6 +2286,7 @@ impl RustPassApp {
         self.render_confirm_close_modal(&ctx);
         self.render_confirm_export_modal(&ctx);
         self.render_sync_conflict_modal(&ctx);
+        self.render_browser_prompt_modal(&ctx);
 
         show_shortcuts_window(
             &ctx,
@@ -2341,6 +2348,7 @@ impl eframe::App for RustPassApp {
         }
         self.poll_clipboard_and_autolock(ctx);
         self.poll_os_lock_events();
+        self.poll_browser_requests(ctx);
         self.poll_external_changes(ctx);
         self.poll_privacy(ctx);
         #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]

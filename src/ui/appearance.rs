@@ -63,6 +63,7 @@ pub fn show_preferences(
                 s.lock_on_session_lock,
                 s.lock_on_suspend,
                 s.quick_unlock_enabled,
+                s.browser_integration_enabled,
                 s.clipboard_clear_seconds,
                 s.mask_passwords_by_default,
                 s.screen_privacy,
@@ -194,6 +195,14 @@ fn show_page(
                 );
                 card_divider(ui, palette);
             }
+            switch(
+                ui,
+                &mut settings.browser_integration_enabled,
+                t.prefs_browser,
+                t.prefs_browser_hint,
+                palette,
+            );
+            card_divider(ui, palette);
             timer(
                 ui,
                 t.prefs_clipboard,
