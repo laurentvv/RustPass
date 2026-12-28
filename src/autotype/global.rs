@@ -247,6 +247,9 @@ fn start_platform(
                 RegisterHotKey(hwnd, HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_A)
             } != 0;
             if !registered {
+                eprintln!(
+                    "warning: could not register Global Auto-Type hotkey Ctrl+Alt+A (already in use by another application)"
+                );
                 unsafe {
                     let _ = DestroyWindow(hwnd);
                 }

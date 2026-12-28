@@ -105,6 +105,7 @@ impl RustPassApp {
     }
 
     fn run_matched_autotype(&mut self, chosen: &AutoTypeMatch, restore_target: Option<isize>) {
+        let t = texts(self.settings.language);
         let compiled = self
             .sessions
             .get(chosen.tab)
@@ -112,16 +113,23 @@ impl RustPassApp {
             .and_then(|db| db.root.find_entry_by_uuid(chosen.entry_uuid))
             .map(|e| compile_autotype_sequence(e, Some(&chosen.sequence)));
 
-        if let Some(Ok(actions)) = compiled {
-            if restore_target.is_some() {
-                let _ = restore_window_focus(restore_target);
+        match compiled {
+            Some(Ok(actions)) => {
+                // Run focus restoration + keystroke injection off the UI thread so egui never freezes.
+                std::thread::spawn(move || {
+                    if restore_target.is_some() {
+                        let _ = restore_window_focus(restore_target);
+                    }
+                    let _ = execute_autotype(&actions, false);
+                });
+                self.last_autotype = Some(Instant::now());
+                self.status_message = t.st_autotype_done.to_string();
             }
-            let outcome = execute_autotype(&actions, false);
-            self.last_autotype = Some(Instant::now());
-            let t = texts(self.settings.language);
-            match outcome {
-                Ok(()) => self.status_message = t.st_autotype_done.to_string(),
-                Err(e) => self.status_message = fill(t.st_autotype_failed, &[&e]),
+            Some(Err(e)) => {
+                self.status_message = fill(t.st_autotype_failed, &[&e]);
+            }
+            None => {
+                self.status_message = fill(t.st_autotype_failed, &[&"entry no longer available"]);
             }
         }
     }

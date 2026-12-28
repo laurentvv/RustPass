@@ -2,7 +2,7 @@
 
 use crate::autotype::DEFAULT_AUTOTYPE_SEQUENCE;
 use crate::model::{Database, Entry, Group};
-use regex::Regex;
+use regex::RegexBuilder;
 use uuid::Uuid;
 
 /// A candidate entry matched against the currently focused window title.
@@ -151,7 +151,11 @@ pub fn window_pattern_matches(pattern: &str, window_title: &str) -> bool {
         return false;
     }
     if let Some(inner) = pat.strip_prefix("//").and_then(|s| s.strip_suffix("//")) {
-        return Regex::new(inner).is_ok_and(|re| re.is_match(window_title));
+        return RegexBuilder::new(inner)
+            .size_limit(64 * 1024)
+            .dfa_size_limit(64 * 1024)
+            .build()
+            .is_ok_and(|re| re.is_match(window_title));
     }
     // Convert wildcard pattern to case-insensitive anchored regex.
     let mut rx = String::with_capacity(pat.len() * 2 + 8);
@@ -164,7 +168,11 @@ pub fn window_pattern_matches(pattern: &str, window_title: &str) -> bool {
         }
     }
     rx.push('$');
-    Regex::new(&rx).is_ok_and(|re| re.is_match(window_title))
+    RegexBuilder::new(&rx)
+        .size_limit(64 * 1024)
+        .dfa_size_limit(64 * 1024)
+        .build()
+        .is_ok_and(|re| re.is_match(window_title))
 }
 
 fn extract_url_host(url: &str) -> Option<String> {
