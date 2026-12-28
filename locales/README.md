@@ -1,5 +1,7 @@
 # Add a UI language
 
+See the [RustPass glossary](../GLOSSARY.md) for the meanings of UI terms.
+
 Copy `locales/en.toml` to a two- or three-letter language file such as
 `locales/lt.toml`. Set `name` to the language's own name, choose the integer
 plural rule, and translate the values. Submit just the new TOML file.

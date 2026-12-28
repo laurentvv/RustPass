@@ -1,0 +1,46 @@
+# RustPass glossary
+
+Use the same name for the same thing from the welcome screen through the menus, command palette and status messages. Translate the meaning of a control, even when its internal key uses an older name.
+
+## The vault and its file
+
+**Vault** — The collection a person opens, searches and locks. It contains groups and entries. A new vault can exist in memory before its first save. Use *Vault* for the menu, *Recent vaults* on the welcome screen and *Vault settings* for the selected vault. This includes keys such as `menu_database` and `dbs_vault_name`.
+
+**Vault file** — The KDBX file on disk. Use this term when asking for a path or choosing a file. A vault’s display name can differ from its filename. A key file is a separate input used to unlock a vault.
+
+**Database** — In an entry template, the external database the credentials belong to, such as PostgreSQL. A vault can contain several database entries. Keep *Database* for that template and its database name field. Technical KDBX documentation and code may still use `Database`.
+
+## Inside a vault
+
+**Group** — A branch of the vault tree. A group can contain entries and other groups. Moving an entry to another group changes where it appears inside the vault. A *folder* is a location on disk, for example the project folder where someone runs `rp init`.
+
+**Entry** — One saved item, such as a login or a secure note. A *template* suggests fields for a new entry. Changing a template leaves existing entries alone.
+
+**Field** — A named value in an entry. A *section* groups fields within that entry. A *tag* labels an entry for filtering across groups.
+
+**Entry link** — A connection from one entry to another. If Server links to Router, Server lists Router under *Links to other entries* and Router lists Server under *Links to this entry*. Removing the link keeps both entries.
+
+**Field reference** — A pointer to a specific field. Copying a reference copies the pointer. Copying a password copies the value. Keep these actions distinct in menus and confirmations.
+
+## Actions
+
+- **Open / close** concern the vault tab. **Unlock / lock** concern access to its contents. A locked vault can stay open.
+- **Save** writes the vault to a file. **Export** produces a separate representation, which may expose secrets. Keep the export warning explicit.
+- **Copy** places data on the clipboard. **Clone** creates another entry. **Move** changes the group of the existing entry.
+- **Preferences** apply to the application. **Vault settings** apply to the selected vault.
+
+## Translation examples
+
+| English | Français | Lietuvių |
+| --- | --- | --- |
+| Vault | Coffre | Saugykla |
+| Vault file | Fichier du coffre | Saugyklos failas |
+| Database (entry template) | Base de données | Duomenų bazė |
+| Group | Groupe | Grupė |
+| Project folder | Dossier du projet | Projekto aplankas |
+| Entry | Entrée | Įrašas |
+| Field | Champ | Laukas |
+| Links to this entry | Liens vers cette entrée | Nuorodos į šį įrašą |
+| Vault settings | Réglages du coffre | Saugyklos nuostatos |
+
+These examples illustrate the distinctions. Adding a language still takes one [catalog](locales/README.md). If a new concept is ambiguous, add a short definition and an example that distinguishes it from its nearest neighbour.
