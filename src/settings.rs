@@ -287,6 +287,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_catalog_preserves_other_preferences() {
+        let mut json = serde_json::to_value(AppSettings::default()).unwrap();
+        json["language"] = serde_json::json!("unavailable");
+        json["screen_privacy"] = serde_json::json!(true);
+        json["clipboard_clear_seconds"] = serde_json::json!(47);
+        let restored: AppSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.language, Language::English);
+        assert!(restored.screen_privacy);
+        assert_eq!(restored.clipboard_clear_seconds, 47);
+    }
+
+    #[test]
     fn interface_starts_in_english() {
         assert_eq!(AppSettings::default().language, Language::English);
     }

@@ -43,34 +43,27 @@ impl FindingKind {
         }
     }
 
-    /// English summary label.
     #[must_use]
-    pub const fn label_en(self) -> &'static str {
+    pub const fn label(self, lang: crate::i18n::Language) -> &'static str {
+        let t = crate::i18n::texts(lang);
         match self {
-            Self::EmptyPassword => "Empty password",
-            Self::CompromisedHibp => "Known breached password (HIBP)",
-            Self::WeakPassword => "Low entropy / weak password",
-            Self::ReusedPassword => "Reused password across multiple entries",
-            Self::ShortPassword => "Short password (< 10 chars)",
-            Self::Expired => "Expired entry",
-            Self::InsecureHttpUrl => "Unencrypted HTTP login URL",
-            Self::MissingTwoFactor => "No 2FA / TOTP configured",
+            Self::EmptyPassword => t.finding_empty_password,
+            Self::CompromisedHibp => t.finding_compromised_hibp,
+            Self::WeakPassword => t.finding_weak_password,
+            Self::ReusedPassword => t.finding_reused_password,
+            Self::ShortPassword => t.finding_short_password,
+            Self::Expired => t.finding_expired,
+            Self::InsecureHttpUrl => t.finding_insecure_http_url,
+            Self::MissingTwoFactor => t.finding_missing_two_factor,
         }
     }
-
-    /// French summary label.
+    #[must_use]
+    pub const fn label_en(self) -> &'static str {
+        self.label(crate::i18n::Language::English)
+    }
     #[must_use]
     pub const fn label_fr(self) -> &'static str {
-        match self {
-            Self::EmptyPassword => "Mot de passe vide",
-            Self::CompromisedHibp => "Mot de passe compromis (HIBP)",
-            Self::WeakPassword => "Entropie faible",
-            Self::ReusedPassword => "Mot de passe réutilisé",
-            Self::ShortPassword => "Mot de passe court (< 10 car.)",
-            Self::Expired => "Entrée expirée",
-            Self::InsecureHttpUrl => "URL HTTP non chiffrée",
-            Self::MissingTwoFactor => "Aucun TOTP / 2FA configuré",
-        }
+        self.label(crate::i18n::Language::French)
     }
 }
 

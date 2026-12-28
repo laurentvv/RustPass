@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <math.h>
 
-static BOOL captionFrench;
+static NSString *captionTitle, *captionFirst, *captionSecond;
 
 @interface RPCaptureView : NSView
 @end
@@ -31,14 +31,13 @@ static BOOL captionFrench;
     [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(x-10,y+31,20,20)] fill];
     NSRectFill(NSMakeRect(x-6,y+13,12,24));
     for(int i=0;i<2;i++){
-        NSString *s=i?(captionFrench?@"Protégé":@"Protected"):@"RustPass";
+        NSString *s=i?captionTitle:@"RustPass";
         NSDictionary *attrs=@{NSFontAttributeName:[NSFont systemFontOfSize:i?16:24 weight:NSFontWeightSemibold],
             NSForegroundColorAttributeName:i?mint:NSColor.whiteColor};
         [s drawAtPoint:NSMakePoint(x-[s sizeWithAttributes:attrs].width/2,y-(i?70:46)) withAttributes:attrs];
     }
     // The capture card never includes a filename, username or vault state.
-    NSString *line1=captionFrench?@"La protection contre les captures d’écran est activée.":@"Screen capture protection is on.";
-    NSString *line2=captionFrench?@"Les données du coffre sont masquées dans cette capture ou cet enregistrement.":@"Vault details are hidden in this screenshot or recording.";
+    NSString *line1=captionFirst, *line2=captionSecond;
     NSMutableParagraphStyle *style=[NSMutableParagraphStyle new];
     style.alignment=NSTextAlignmentCenter;
     style.lineSpacing=3;
@@ -365,9 +364,18 @@ static BOOL submit(void) {
     return ok;
 }
 
-void rp_caption_language(int french) {
-    if(captionFrench==(french!=0)) return;
-    captionFrench=french!=0;
+void rp_caption(const unsigned char *title, size_t titleLen, const unsigned char *a, size_t aLen,
+                const unsigned char *b, size_t bLen) {
+    // The registry stores immutable strings for the lifetime of the process.
+    static const unsigned char *lastTitle, *lastA, *lastB;
+    static size_t lastTitleLen, lastALen, lastBLen;
+    if (title==lastTitle && a==lastA && b==lastB &&
+        titleLen==lastTitleLen && aLen==lastALen && bLen==lastBLen) return;
+    lastTitleLen=titleLen; lastALen=aLen; lastBLen=bLen;
+    captionTitle=[[NSString alloc] initWithBytes:title length:titleLen encoding:NSUTF8StringEncoding];
+    captionFirst=[[NSString alloc] initWithBytes:a length:aLen encoding:NSUTF8StringEncoding];
+    captionSecond=[[NSString alloc] initWithBytes:b length:bLen encoding:NSUTF8StringEncoding];
+    lastTitle=title; lastA=a; lastB=b;
     [cover setNeedsDisplay:YES];
 }
 

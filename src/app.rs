@@ -14,7 +14,7 @@ use crate::autotype::{compile_autotype_sequence, execute_autotype};
 use crate::cli::GuiCliArgs;
 use crate::crypto::kdf::MasterCredentials;
 use crate::health::analyze_database;
-use crate::i18n::{Language, fill, texts};
+use crate::i18n::{Language, fill, shortcut_label, texts};
 use crate::io::{ExportFormat, export_database};
 use crate::model::{Attachment, Database, Entry, Group, ProtectedString};
 use crate::search::SearchContext;
@@ -488,12 +488,8 @@ impl RustPassApp {
             }
         }
 
-        if let Some(ref l) = cli_args.lang {
-            match l.to_lowercase().as_str() {
-                "en" | "english" => app.settings.language = Language::English,
-                "fr" | "french" | "francais" => app.settings.language = Language::French,
-                _ => {}
-            }
+        if let Some(lang) = cli_args.lang.as_deref().and_then(Language::parse) {
+            app.settings.language = lang;
         }
 
         if cli_args.showcase {
@@ -601,12 +597,8 @@ impl RustPassApp {
         if let Some(db_path) = cli_args.database {
             app.welcome_db_path = db_path.display().to_string();
         }
-        if let Some(ref l) = cli_args.lang {
-            match l.to_lowercase().as_str() {
-                "en" | "english" => app.settings.language = Language::English,
-                "fr" | "french" | "francais" => app.settings.language = Language::French,
-                _ => {}
-            }
+        if let Some(lang) = cli_args.lang.as_deref().and_then(Language::parse) {
+            app.settings.language = lang;
         }
 
         if cli_args.showcase {
@@ -1168,7 +1160,7 @@ impl RustPassApp {
         if save {
             let remaining = self.save_all_dirty();
             if remaining > 0 {
-                self.status_message = fill(t.st_save_remaining, &[&remaining]);
+                self.status_message = fill(t.st_save_remaining.select(remaining), &[&remaining]);
                 return;
             }
         }
@@ -1660,10 +1652,9 @@ impl RustPassApp {
             PaletteAction::OpenAppearance => self.show_appearance = true,
             PaletteAction::ToggleLanguage => {
                 self.settings.follow_system_language = false;
-                self.settings.language = match self.settings.language {
-                    Language::English => Language::French,
-                    Language::French => Language::English,
-                };
+                let previous = self.settings.language;
+                self.settings.language = previous.next_language();
+                self.refresh_showcase_status(previous);
                 self.settings.save();
             }
             PaletteAction::ShowShortcuts => {
@@ -1712,6 +1703,15 @@ impl RustPassApp {
             Err(e) => {
                 self.status_message = fill(texts(self.settings.language).st_export_failed, &[&e])
             }
+        }
+    }
+
+    fn refresh_showcase_status(&mut self, previous: Language) {
+        // Leave newer notifications (including errors) intact.
+        if previous != self.settings.language
+            && self.status_message == shortcut_label(texts(previous).st_showcase)
+        {
+            self.status_message = shortcut_label(texts(self.settings.language).st_showcase);
         }
     }
 
@@ -1809,7 +1809,7 @@ impl RustPassApp {
         let sess = VaultSession::from_unlocked(None, creds, db);
         self.sessions.push(sess);
         self.active_tab = self.sessions.len() - 1;
-        self.status_message = texts(self.settings.language).st_showcase.to_string();
+        self.status_message = shortcut_label(texts(self.settings.language).st_showcase);
     }
 }
 
@@ -1977,6 +1977,7 @@ impl RustPassApp {
             self.settings.language,
         );
         let t = texts(self.settings.language);
+        let previous_language = self.settings.language;
         let masked = self.settings.mask_passwords_by_default;
         let unlocked = self.active_session().is_some_and(|s| s.db.is_some());
         let (changed, open_vault_settings) = show_preferences(
@@ -1988,6 +1989,7 @@ impl RustPassApp {
             &self.palette,
             t,
         );
+        self.refresh_showcase_status(previous_language);
         if open_vault_settings {
             self.trigger_action(PaletteAction::OpenDbSettings);
             ctx.request_repaint();
@@ -3789,6 +3791,34 @@ mod tests {
             };
             frame_with_labels(ctx, app, vec![click]);
         }
+    }
+
+    #[test]
+    fn showcase_status_tracks_language_and_platform_until_replaced() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(&ctx, GuiCliArgs::default());
+        app.settings.language = Language::English;
+        app.open_showcase_demo_vault();
+        let shortcut = if cfg!(target_os = "macos") {
+            "Cmd+S"
+        } else {
+            "Ctrl+S"
+        };
+        assert!(app.status_message.contains(shortcut));
+        for language in [Language::French, Language::English] {
+            let previous = app.settings.language;
+            app.settings.language = language;
+            app.refresh_showcase_status(previous);
+            assert_eq!(
+                app.status_message,
+                shortcut_label(texts(language).st_showcase)
+            );
+            assert!(app.status_message.contains(shortcut));
+        }
+        app.status_message = "Save failed".into();
+        app.settings.language = Language::French;
+        app.refresh_showcase_status(Language::English);
+        assert_eq!(app.status_message, "Save failed");
     }
 
     fn accessible_showcase(ctx: &egui::Context) -> RustPassApp {

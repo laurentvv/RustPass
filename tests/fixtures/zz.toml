@@ -1,0 +1,10 @@
+name = "Test locale"
+rule = "lithuanian"
+
+[strings]
+menu_database = "Test database"
+
+[plurals.st_save_remaining]
+one = "{} one"
+few = "{} few"
+other = "{} other"

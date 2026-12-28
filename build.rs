@@ -1,6 +1,10 @@
 //! Build script: embed the procedural application icon and Windows DPI manifest into the executables.
 
+#[path = "build_support/catalog.rs"]
+mod catalog;
+
 fn main() {
+    catalog::build();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos")
         && std::env::var_os("CARGO_FEATURE_MACOS_PROTECTED_CAPTURE").is_some()
     {

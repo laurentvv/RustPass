@@ -410,24 +410,21 @@ impl RustPassApp {
 
 /// What a status code means, in a few words.
 const fn status_label(status: CheckStatus, lang: Language) -> &'static str {
-    let (en, fr) = match status {
-        CheckStatus::Ok => ("Ready", "Prêt"),
-        CheckStatus::Empty => ("Empty field", "Champ vide"),
-        CheckStatus::MissingEntry => ("Entry not found", "Entrée introuvable"),
-        CheckStatus::MissingField => ("Field not found", "Champ introuvable"),
-        CheckStatus::AmbiguousEntry => ("Several entries match", "Plusieurs entrées possibles"),
-        CheckStatus::AmbiguousField => ("Several fields match", "Plusieurs champs possibles"),
-        CheckStatus::InRecycleBin => ("In the trash", "Dans la corbeille"),
-        CheckStatus::InvalidReference => ("Invalid reference", "Référence invalide"),
-        CheckStatus::UnsupportedField => ("Unsupported field", "Champ non pris en charge"),
-        CheckStatus::Unapproved => ("Not approved yet", "Pas encore approuvé"),
-        CheckStatus::EntryChanged => ("Another entry took its place", "Remplacée par une autre"),
-        CheckStatus::Unbound => ("Not in the env file", "Absente du fichier"),
-        CheckStatus::OptionalUnset => ("Optional, not set", "Facultative, non définie"),
-        CheckStatus::InvalidValue => ("Unexpected value", "Valeur inattendue"),
-    };
-    match lang {
-        Language::English => en,
-        Language::French => fr,
+    let t = texts(lang);
+    match status {
+        CheckStatus::Ok => t.check_ok,
+        CheckStatus::Empty => t.check_empty,
+        CheckStatus::MissingEntry => t.check_missing_entry,
+        CheckStatus::MissingField => t.check_missing_field,
+        CheckStatus::AmbiguousEntry => t.check_ambiguous_entry,
+        CheckStatus::AmbiguousField => t.check_ambiguous_field,
+        CheckStatus::InRecycleBin => t.check_in_recycle_bin,
+        CheckStatus::InvalidReference => t.check_invalid_reference,
+        CheckStatus::UnsupportedField => t.check_unsupported_field,
+        CheckStatus::Unapproved => t.check_unapproved,
+        CheckStatus::EntryChanged => t.check_entry_changed,
+        CheckStatus::Unbound => t.check_unbound,
+        CheckStatus::OptionalUnset => t.check_optional_unset,
+        CheckStatus::InvalidValue => t.check_invalid_value,
     }
 }

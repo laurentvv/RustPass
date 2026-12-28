@@ -37,160 +37,134 @@ pub enum PaletteAction {
 
 struct PaletteItem {
     action: PaletteAction,
-    label_en: &'static str,
-    label_fr: &'static str,
+    label: fn(&crate::i18n::Texts) -> &'static str,
     shortcut: &'static str,
 }
 
 const ITEMS: &[PaletteItem] = &[
     PaletteItem {
         action: PaletteAction::AddEntry,
-        label_en: "Entries: New Entry",
-        label_fr: "Entrées : Nouvelle entrée",
+        label: |t| t.command_add_entry,
         shortcut: "Ctrl+I",
     },
     PaletteItem {
         action: PaletteAction::EditEntry,
-        label_en: "Entries: Edit Selected Entry",
-        label_fr: "Entrées : Modifier l'entrée sélectionnée",
+        label: |t| t.command_edit_entry,
         shortcut: "Ctrl+E",
     },
     PaletteItem {
         action: PaletteAction::CopyPassword,
-        label_en: "Entries: Copy Password (timed auto-clear)",
-        label_fr: "Entrées : Copier le mot de passe (effacement auto)",
+        label: |t| t.command_copy_password,
         shortcut: "Ctrl+C",
     },
     PaletteItem {
         action: PaletteAction::CopyUsername,
-        label_en: "Entries: Copy Username",
-        label_fr: "Entrées : Copier l'identifiant",
+        label: |t| t.command_copy_username,
         shortcut: "Ctrl+B",
     },
     PaletteItem {
         action: PaletteAction::CopyTotp,
-        label_en: "Entries: Copy 2FA / TOTP Code",
-        label_fr: "Entrées : Copier le code TOTP",
+        label: |t| t.command_copy_totp,
         shortcut: "Ctrl+T",
     },
     PaletteItem {
         action: PaletteAction::PerformAutoType,
-        label_en: "Entries: Perform Auto-Type into Previous Window",
-        label_fr: "Entrées : Saisie automatique Auto-Type",
+        label: |t| t.command_perform_auto_type,
         shortcut: "Ctrl+V",
     },
     PaletteItem {
         action: PaletteAction::OpenUrl,
-        label_en: "Entries: Open Login URL in Browser",
-        label_fr: "Entrées : Ouvrir l'URL dans le navigateur",
+        label: |t| t.command_open_url,
         shortcut: "Ctrl+U",
     },
     PaletteItem {
         action: PaletteAction::CloneEntry,
-        label_en: "Entries: Clone Selected Entry",
-        label_fr: "Entrées : Dupliquer l'entrée",
+        label: |t| t.command_clone_entry,
         shortcut: "Ctrl+K",
     },
     PaletteItem {
         action: PaletteAction::LinkEntry,
-        label_en: "Entries: Link to Another Entry",
-        label_fr: "Entrées : Lier à une autre entrée",
+        label: |t| t.command_link_entry,
         shortcut: "",
     },
     PaletteItem {
         action: PaletteAction::BackFromLink,
-        label_en: "Entries: Back from a Linked Entry",
-        label_fr: "Entrées : Revenir de l'entrée liée",
+        label: |t| t.command_back_from_link,
         shortcut: "Alt+Left",
     },
     PaletteItem {
         action: PaletteAction::DeleteEntry,
-        label_en: "Entries: Delete Entry (Move to Recycle Bin)",
-        label_fr: "Entrées : Supprimer l'entrée (Corbeille)",
+        label: |t| t.command_delete_entry,
         shortcut: "Del",
     },
     PaletteItem {
         action: PaletteAction::OpenGenerator,
-        label_en: "Tools: Password & Diceware Generator",
-        label_fr: "Outils : Générateur de mots de passe & Diceware",
+        label: |t| t.command_open_generator,
         shortcut: "Ctrl+G",
     },
     PaletteItem {
         action: PaletteAction::OpenSecurityAudit,
-        label_en: "Tools: Vault Security Health Audit",
-        label_fr: "Outils : Audit de santé sécurité du coffre",
+        label: |t| t.command_open_security_audit,
         shortcut: "",
     },
     PaletteItem {
         action: PaletteAction::OpenProjects,
-        label_en: "Tools: Projects Using This Vault",
-        label_fr: "Outils : Projets qui utilisent ce coffre",
+        label: |t| t.command_open_projects,
         shortcut: "",
     },
     PaletteItem {
         action: PaletteAction::OpenDbSettings,
-        label_en: "Database: Encryption & Argon2id Settings",
-        label_fr: "Base : Chiffrement & Paramètres Argon2id",
+        label: |t| t.command_open_db_settings,
         shortcut: "",
     },
     PaletteItem {
         action: PaletteAction::NewDatabase,
-        label_en: "Database: Create New KDBX Vault",
-        label_fr: "Base : Créer un nouveau coffre KDBX",
+        label: |t| t.command_new_database,
         shortcut: "Ctrl+N",
     },
     PaletteItem {
         action: PaletteAction::OpenDatabase,
-        label_en: "Database: Open Existing KDBX Vault",
-        label_fr: "Base : Ouvrir un coffre KDBX existant",
+        label: |t| t.command_open_database,
         shortcut: "Ctrl+O",
     },
     PaletteItem {
         action: PaletteAction::SaveDatabase,
-        label_en: "Database: Save Vault",
-        label_fr: "Base : Enregistrer le coffre",
+        label: |t| t.command_save_database,
         shortcut: "Ctrl+S",
     },
     PaletteItem {
         action: PaletteAction::LockVault,
-        label_en: "Database: Lock Active Vault",
-        label_fr: "Base : Verrouiller le coffre actif",
+        label: |t| t.command_lock_vault,
         shortcut: "Ctrl+L",
     },
     PaletteItem {
         action: PaletteAction::ExportCsv,
-        label_en: "Database: Export Vault to CSV",
-        label_fr: "Base : Exporter le coffre en CSV",
+        label: |t| t.command_export_csv,
         shortcut: "",
     },
     PaletteItem {
         action: PaletteAction::ExportXml,
-        label_en: "Database: Export Vault to KeePass XML",
-        label_fr: "Base : Exporter le coffre en XML KeePass",
+        label: |t| t.command_export_xml,
         shortcut: "",
     },
     PaletteItem {
         action: PaletteAction::ExportHtml,
-        label_en: "Database: Export Printable HTML Sheet",
-        label_fr: "Base : Exporter une fiche HTML imprimable",
+        label: |t| t.command_export_html,
         shortcut: "",
     },
     PaletteItem {
         action: PaletteAction::OpenAppearance,
-        label_en: texts(Language::English).prefs_command,
-        label_fr: texts(Language::French).prefs_command,
+        label: |t| t.prefs_command,
         shortcut: "Ctrl+,",
     },
     PaletteItem {
         action: PaletteAction::ToggleLanguage,
-        label_en: "View: Switch Language (English / Français)",
-        label_fr: "Affichage : Changer de langue (Français / English)",
+        label: |t| t.command_toggle_language,
         shortcut: "",
     },
     PaletteItem {
         action: PaletteAction::ShowShortcuts,
-        label_en: "Help: Keyboard Shortcuts Reference",
-        label_fr: "Aide : Référence des raccourcis clavier",
+        label: |t| t.command_show_shortcuts,
         shortcut: "F1",
     },
 ];
@@ -236,10 +210,7 @@ impl CommandPaletteState {
                 if q_lower.is_empty() {
                     return true;
                 }
-                let lbl = match lang {
-                    Language::English => item.label_en,
-                    Language::French => item.label_fr,
-                };
+                let lbl = (item.label)(texts(lang));
                 lbl.to_lowercase().contains(&q_lower)
                     || item.shortcut.to_lowercase().contains(&q_lower)
                     || crate::i18n::shortcut_label(item.shortcut)
@@ -300,10 +271,7 @@ impl CommandPaletteState {
                         }
                         for (idx, item) in filtered.iter().enumerate() {
                             let is_sel = idx == self.selected_index;
-                            let lbl = match lang {
-                                Language::English => item.label_en,
-                                Language::French => item.label_fr,
-                            };
+                            let lbl = (item.label)(texts(lang));
                             ui.horizontal(|ui| {
                                 let resp =
                                     ui.selectable_label(is_sel, RichText::new(lbl).size(13.5));

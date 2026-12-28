@@ -217,12 +217,12 @@ impl RustPassApp {
                 }
                 match first_err {
                     Some(e) => Err(e),
-                    None => Ok(fill(t.st_restored_all, &[&restored])),
+                    None => Ok(fill(t.st_restored_all.select(restored), &[&restored])),
                 }
             }
             VaultDbAction::EmptyTrash => db
                 .empty_recycle_bin()
-                .map(|n| fill(t.st_trash_emptied, &[&n])),
+                .map(|n| fill(t.st_trash_emptied.select(n), &[&n])),
             VaultDbAction::RenameGroup(id, name) => db
                 .rename_group_by_uuid(id, &name)
                 .map(|()| t.st_group_renamed.to_string()),

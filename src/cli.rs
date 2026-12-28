@@ -36,7 +36,7 @@ pub struct GuiCliArgs {
     #[arg(long = "open-modal")]
     pub open_modal: Option<String>,
 
-    /// Force interface language ('en' for English, 'fr' for French).
+    /// Force interface language by catalog code (for example, en or fr).
     #[arg(long = "lang")]
     pub lang: Option<String>,
 
