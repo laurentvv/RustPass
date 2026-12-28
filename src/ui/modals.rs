@@ -18,7 +18,9 @@ use crate::template::{CustomTemplate, standard_field_label};
 use crate::totp::TotpConfig;
 use crate::totp::qr::QrMatrix;
 use crate::ui::layout_editor::{Change, FieldEffect, LayoutEditor, Target, is_reserved};
-use crate::ui::markdown::render_markdown_preview;
+mod attachments;
+mod live_notes;
+mod sequence;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
 use crate::ui::vectors::Icon;
 use crate::ui::widgets::{
@@ -26,6 +28,7 @@ use crate::ui::widgets::{
     form_row, icon_button, input_field, modal_dialog, primary_button, segmented, semibold_text,
     settings_footer, settings_panes, settings_secondary, switch,
 };
+use crate::ui::widgets::{card, countdown_ring, nav_row};
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -46,15 +49,6 @@ pub enum EditorTab {
     History,
 }
 
-/// View mode for the `Notes` field in the Entry Editor modal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum NotesEditorMode {
-    #[default]
-    Source,
-    Preview,
-    Split,
-}
-
 /// Editable draft state for creating or modifying a vault `Entry`.
 pub struct EntryEditorModal {
     pub open: bool,
@@ -66,7 +60,7 @@ pub struct EntryEditorModal {
     pub otp_raw: String,
     pub tags_csv: String,
     pub active_tab: EditorTab,
-    pub notes_mode: NotesEditorMode,
+    attachment_preview: Option<attachments::Preview>,
     /// Whether the notes take the whole General tab.
     pub(crate) notes_large: bool,
     /// Whether the one-time code secret and its QR code are on screen.
@@ -128,7 +122,7 @@ impl Default for EntryEditorModal {
             otp_raw: String::new(),
             tags_csv: String::new(),
             active_tab: EditorTab::General,
-            notes_mode: NotesEditorMode::Source,
+            attachment_preview: None,
             notes_large: false,
             show_otp: false,
             new_attr_key: String::new(),
@@ -205,7 +199,7 @@ impl EntryEditorModal {
         self.qr_cache = None;
         self.error_msg = None;
         self.load_layout(version);
-        self.notes_mode = NotesEditorMode::Source;
+        self.attachment_preview = None;
         self.notes_large = false;
         self.focus_title = self.is_new;
         self.opened = Some(self.snapshot());
@@ -258,6 +252,7 @@ impl EntryEditorModal {
         self.show_otp = false;
         self.revealed.clear();
         self.qr_cache = None;
+        self.attachment_preview = None;
         self.ask_to_discard(ctx, palette, t, t.ed_hidden_draft);
     }
 
@@ -344,7 +339,7 @@ impl EntryEditorModal {
         self.qr_cache = None;
         self.error_msg = None;
         self.load_layout(version);
-        self.notes_mode = NotesEditorMode::Source;
+        self.attachment_preview = None;
         self.notes_large = false;
         self.focus_title = self.is_new;
         self.opened = Some(self.snapshot());
@@ -388,63 +383,119 @@ impl EntryEditorModal {
             ctx,
             "entry_editor",
             (title, t.ed_close),
-            if notes_only { 1040.0 } else { 740.0 },
+            if notes_only { 1040.0 } else { 972.0 },
             palette,
             |ui| {
-                let attributes = format!(
-                    "{} ({})",
-                    t.ed_tab_attributes,
-                    self.draft.custom_attributes.len()
-                );
-                let attachments = format!(
-                    "{} ({})",
-                    t.ed_tab_attachments,
-                    self.draft.attachments.len()
-                );
-                let history = format!("{} ({})", t.ed_tab_history, self.draft.history.len());
+                let wide = ui.available_width() >= 850.0;
                 let tabs = [
-                    (EditorTab::General, t.ed_tab_general),
-                    (EditorTab::Totp, t.ed_tab_totp),
-                    (EditorTab::Attributes, attributes.as_str()),
-                    (EditorTab::Attachments, attachments.as_str()),
-                    (EditorTab::AutoType, t.ed_tab_autotype),
-                    (EditorTab::History, history.as_str()),
+                    (EditorTab::General, Icon::User, t.ed_tab_general, None),
+                    (EditorTab::Totp, Icon::Clock, t.ed_tab_totp, None),
+                    (
+                        EditorTab::Attributes,
+                        Icon::Sliders,
+                        t.ed_tab_attributes,
+                        Some(self.draft.custom_attributes.len()),
+                    ),
+                    (
+                        EditorTab::Attachments,
+                        Icon::Attachment,
+                        t.ed_tab_attachments,
+                        Some(self.draft.attachments.len()),
+                    ),
+                    (EditorTab::AutoType, Icon::Keyboard, t.ed_tab_autotype, None),
+                    (
+                        EditorTab::History,
+                        Icon::Refresh,
+                        t.ed_tab_history,
+                        Some(self.draft.history.len()),
+                    ),
                 ];
                 let shown = if self.is_new { &tabs[..5] } else { &tabs[..] };
-                if let Some(tab) = segmented(ui, self.active_tab, shown, palette) {
-                    self.active_tab = tab;
+                let previous = self.active_tab;
+                if !wide && !notes_only {
+                    ui.horizontal_wrapped(|ui| {
+                        for &(page, _, label, _) in shown {
+                            ui.selectable_value(&mut self.active_tab, page, label);
+                        }
+                    });
                 }
-                ui.add_space(8.0);
-
-                egui::ScrollArea::vertical()
-                    .id_salt(("entry_editor_tab", self.active_tab as u8))
-                    .max_height(body_height)
-                    .min_scrolled_height(body_height.min(420.0))
-                    .show(ui, |ui| {
-                        egui::Frame::NONE
-                            .inner_margin(egui::Margin {
-                                right: 12,
-                                ..egui::Margin::ZERO
-                            })
-                            .show(ui, |ui| {
-                                // Same height for every tab, so the tab bar stays under the cursor.
-                                ui.set_min_height(body_height.min(EDITOR_BODY_HEIGHT));
-                                match self.active_tab {
-                                    EditorTab::General if self.notes_large => {
-                                        self.ui_notes(ui, palette, t, body_height - 56.0);
-                                    }
-                                    EditorTab::General => {
-                                        self.ui_general(ui, palette, t, gen_opts);
-                                    }
-                                    EditorTab::Totp => self.ui_totp(ctx, ui, palette, t),
-                                    EditorTab::Attributes => self.ui_attributes(ui, palette, t),
-                                    EditorTab::Attachments => self.ui_attachments(ui, palette, t),
-                                    EditorTab::AutoType => self.ui_autotype(ui, t),
-                                    EditorTab::History => self.ui_history(ui, t),
+                ui.horizontal_top(|ui| {
+                    if wide && !notes_only {
+                        ui.vertical(|ui| {
+                            ui.set_width(220.0);
+                            for &(page, icon, label, count) in shown {
+                                if nav_row(ui, icon, label, self.active_tab == page, count, palette)
+                                    .clicked()
+                                {
+                                    self.active_tab = page;
                                 }
+                            }
+                        });
+                        ui.add_space(8.0);
+                    }
+                    if previous != self.active_tab {
+                        self.attachment_preview = None;
+                        self.show_otp = false;
+                        self.qr_cache = None;
+                        self.show_password = false;
+                        self.revealed.clear();
+                    }
+                    ui.vertical(|ui| {
+                        egui::Frame::NONE
+                            .fill(palette.bg_canvas)
+                            .corner_radius(10.0)
+                            .inner_margin(14.0)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let h = body_height.min(if notes_only {
+                                    900.0
+                                } else {
+                                    EDITOR_BODY_HEIGHT
+                                });
+                                egui::ScrollArea::vertical()
+                                    .id_salt((
+                                        "entry_editor_tab",
+                                        self.active_tab as u8,
+                                        notes_only,
+                                    ))
+                                    .max_height(h)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.set_width((ui.available_width() - 10.0).max(100.0));
+                                        ui.spacing_mut().item_spacing = egui::vec2(8., 8.);
+                                        match self.active_tab {
+                                            EditorTab::General if notes_only => {
+                                                self.ui_notes(ui, palette, t, h - 58.0)
+                                            }
+                                            EditorTab::General => {
+                                                self.ui_general(ui, palette, t, gen_opts)
+                                            }
+                                            EditorTab::Totp => self.ui_totp(ctx, ui, palette, t),
+                                            EditorTab::Attributes => {
+                                                self.ui_attributes(ui, palette, t)
+                                            }
+                                            EditorTab::Attachments => {
+                                                self.ui_attachments(ui, palette, t)
+                                            }
+                                            EditorTab::AutoType => {
+                                                ui.checkbox(
+                                                    &mut self.draft.auto_type.enabled,
+                                                    t.ed_at_enable,
+                                                );
+                                                sequence::show_with_fields(
+                                                    ui,
+                                                    &mut self.draft.auto_type.default_sequence,
+                                                    palette,
+                                                    t,
+                                                    &self.draft.custom_attributes,
+                                                );
+                                            }
+                                            EditorTab::History => self.ui_history(ui, palette, t),
+                                        }
+                                    });
                             });
                     });
-
+                });
                 if let Some(ref err) = self.error_msg {
                     ui.add_space(6.0);
                     ui.colored_label(palette.danger, err);
@@ -509,6 +560,7 @@ impl EntryEditorModal {
         self.confirm_broken = None;
         self.draft = Entry::new("");
         self.load_layout(KdbxVersion::default());
+        self.attachment_preview = None;
         self.open = false;
     }
 
@@ -594,13 +646,6 @@ impl EntryEditorModal {
         let password_label = label(&self.layout.password, t.lbl_password.to_string());
         let url_label = label(&self.layout.url, t.ins_url.to_string());
 
-        form_row(ui, t.lbl_title_req, palette, |ui| {
-            let (field, _) = input_field(ui, &mut self.draft.title, false, "", None, palette);
-            if self.focus_title {
-                field.request_focus();
-                self.focus_title = false;
-            }
-        });
         if self.layout.credentials.is_some() {
             let editable = self.sections == SectionSupport::Editable;
             let (editor, target) = (&mut self.layout_editor, Target::Credentials);
@@ -609,8 +654,29 @@ impl EntryEditorModal {
                 self.change_layout(change, t);
             }
         }
-        form_row(ui, &username_label, palette, |ui| {
-            input_field(ui, &mut self.draft.username, false, "", None, palette);
+        ui.columns(2, |cols| {
+            cols[0].label(t.lbl_title_req);
+            let (field, _) = input_field(
+                &mut cols[0],
+                &mut self.draft.title,
+                false,
+                "",
+                None,
+                palette,
+            );
+            if self.focus_title {
+                field.request_focus();
+                self.focus_title = false;
+            }
+            cols[1].label(username_label);
+            input_field(
+                &mut cols[1],
+                &mut self.draft.username,
+                false,
+                "",
+                None,
+                palette,
+            );
         });
         form_row(ui, &password_label, palette, |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -655,7 +721,7 @@ impl EntryEditorModal {
         });
         self.ui_additional_urls(ui, palette, t);
 
-        self.ui_sections(ui, palette, t);
+        self.ui_notes(ui, palette, t, 166.0);
 
         form_row(ui, t.lbl_tags, palette, |ui| {
             let hint = "infra, prod, ssh";
@@ -664,8 +730,6 @@ impl EntryEditorModal {
         form_row(ui, t.lbl_expires, palette, |ui| {
             ui.checkbox(&mut self.draft.times.expires, t.ed_enable_expiry);
         });
-
-        self.ui_notes(ui, palette, t, 190.0);
     }
 
     /// Notes editor whose text area is at least `height` tall.
@@ -680,14 +744,6 @@ impl EntryEditorModal {
         ui.horizontal(|ui| {
             ui.label(RichText::new(t.lbl_notes).size(14.0));
             ui.add_space(8.0);
-            let modes = [
-                (NotesEditorMode::Source, t.md_source),
-                (NotesEditorMode::Preview, t.md_preview),
-                (NotesEditorMode::Split, t.md_split),
-            ];
-            if let Some(mode) = segmented(ui, self.notes_mode, &modes, palette) {
-                self.notes_mode = mode;
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (icon, tip) = if self.notes_large {
                     (Icon::Shrink, t.md_shrink)
@@ -703,25 +759,9 @@ impl EntryEditorModal {
             });
         });
         ui.add_space(4.0);
-        match self.notes_mode {
-            NotesEditorMode::Source => notes_source(ui, &mut self.draft.notes, height),
-            NotesEditorMode::Preview => {
-                notes_preview(ui, &self.draft.notes, palette, "ed_md_preview", height);
-            }
-            NotesEditorMode::Split => ui.columns(2, |cols| {
-                notes_source(&mut cols[0], &mut self.draft.notes, height);
-                notes_preview(
-                    &mut cols[1],
-                    &self.draft.notes,
-                    palette,
-                    "ed_md_split",
-                    height,
-                );
-            }),
-        }
+        live_notes::show(ui, &mut self.draft.notes, palette, height);
     }
 
-    /// Websites besides the main one, stored the way `KeePassXC` does.
     fn ui_additional_urls(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
         let mut removed = None;
         let mut number = 1;
@@ -838,6 +878,7 @@ impl EntryEditorModal {
                     let right_to_left = egui::Layout::right_to_left(egui::Align::Center);
                     ui.with_layout(right_to_left, |ui| {
                         let menu = editor.field_menu(ui, layout, key, editable, palette, t);
+                        ui.checkbox(&mut attr.protected, t.ed_protected);
                         change = change.take().or(menu);
                         if several_lines {
                             if secret {
@@ -970,16 +1011,32 @@ impl EntryEditorModal {
                     }
                     if let Ok((code, rem)) = cfg.generate_now() {
                         ctx.request_repaint_after(std::time::Duration::from_secs(1));
-                        ui.horizontal(|ui| {
-                            ui.label(t.ed_live_code);
-                            ui.label(
-                                RichText::new(&code)
-                                    .monospace()
-                                    .size(22.0)
-                                    .strong()
-                                    .color(palette.accent),
-                            );
-                            ui.label(fill(t.ed_totp_left, &[&rem]));
+                        card(ui, palette, |ui| {
+                            ui.add_space(12.);
+                            ui.label(semibold_text(t.ed_live_code, 15.));
+                            ui.horizontal_wrapped(|ui| {
+                                let grouped = if code.len() == 6 && code.is_ascii() {
+                                    format!("{} {}", &code[..3], &code[3..])
+                                } else {
+                                    code
+                                };
+                                ui.label(
+                                    RichText::new(grouped)
+                                        .monospace()
+                                        .size(32.)
+                                        .strong()
+                                        .color(palette.accent),
+                                );
+                                ui.add_space(10.);
+                                countdown_ring(
+                                    ui,
+                                    rem as f32 / cfg.period.max(1) as f32,
+                                    palette.accent,
+                                    palette,
+                                );
+                                ui.label(fill(t.ed_totp_left, &[&rem]));
+                            });
+                            ui.add_space(12.);
                         });
                     }
 
@@ -1010,49 +1067,20 @@ impl EntryEditorModal {
     }
 
     fn ui_attributes(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
-        let mut change = None;
-        let editable = self.sections == SectionSupport::Editable;
-        for (i, attr) in self.draft.custom_attributes.iter_mut().enumerate() {
-            let (editor, layout) = (&mut self.layout_editor, &self.layout);
-            let row = |ui: &mut egui::Ui| {
-                // Renamed from the menu: a name typed letter by letter could cross another one.
-                change = change
-                    .take()
-                    .or(editor.field_name(ui, &attr.key, palette, t));
-                let mut val = Zeroizing::new(attr.value.as_str().to_string());
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut *val)
-                            .password(attr.protected)
-                            .desired_width(240.0),
-                    )
-                    .changed()
-                {
-                    attr.value = ProtectedString::new(val.as_str());
-                }
-                ui.checkbox(&mut attr.protected, t.ed_protected);
-                let menu = editor.field_menu(ui, layout, &attr.key, editable, palette, t);
-                change = change.take().or(menu);
-            };
-            ui.push_id(("attribute", i), |ui| ui.horizontal(row));
-        }
-        if let Some(change) = change {
-            self.change_layout(change, t);
-        }
-
-        ui.separator();
-        ui.horizontal(|ui| {
+        self.ui_sections(ui, palette, t);
+        card_divider(ui, palette);
+        ui.label(semibold_text(t.lay_add_field, 15.0));
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.new_attr_key)
                     .hint_text(t.ed_attr_name_hint)
-                    .desired_width(150.0),
+                    .desired_width(155.0),
             );
             ui.add(
-                // Hidden while it is typed, like the protected values above.
                 egui::TextEdit::singleline(&mut self.new_attr_val)
                     .password(self.new_attr_protected)
                     .hint_text(t.ed_attr_value_hint)
-                    .desired_width(220.0),
+                    .desired_width(200.0),
             );
             ui.checkbox(&mut self.new_attr_protected, t.ed_protected);
             let name = self.new_attr_key.trim().to_string();
@@ -1074,75 +1102,50 @@ impl EntryEditorModal {
         });
     }
 
-    fn ui_attachments(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
-        if ui.button(t.ed_attach_file).clicked()
-            && let Some(path) = rfd::FileDialog::new().pick_file()
-            && let Ok(data) = std::fs::read(&path)
-        {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("attachment.bin")
-                .to_string();
-            self.draft.attachments.push(Attachment {
-                name,
-                data,
-                protected: true,
-            });
-        }
-        ui.add_space(6.0);
-        let mut rm = None;
-        for (idx, att) in self.draft.attachments.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&att.name).strong());
-                ui.label(format!("({} bytes)", att.data.len()));
-                if icon_button(ui, Icon::Download, palette, t.btn_export).clicked()
-                    && let Some(dest) = rfd::FileDialog::new().set_file_name(&att.name).save_file()
-                    && let Err(e) = std::fs::write(&dest, &att.data)
-                {
-                    self.error_msg = Some(crate::i18n::fill(t.st_attachment_failed, &[&e]));
-                }
-                if icon_button(ui, Icon::Trash, palette, t.btn_remove).clicked() {
-                    rm = Some(idx);
-                }
-            });
-        }
-        if let Some(i) = rm {
-            self.draft.attachments.remove(i);
-        }
-    }
-
-    fn ui_autotype(&mut self, ui: &mut egui::Ui, t: &'static Texts) {
-        ui.checkbox(&mut self.draft.auto_type.enabled, t.ed_at_enable);
-        ui.add_space(6.0);
-        ui.label(t.ed_at_seq_label);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.draft.auto_type.default_sequence)
-                .font(egui::TextStyle::Monospace)
-                .desired_width(f32::INFINITY),
-        );
-        ui.add_space(6.0);
-        ui.weak(t.ed_at_placeholders);
-    }
-
-    fn ui_history(&mut self, ui: &mut egui::Ui, t: &'static Texts) {
+    fn ui_history(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
         if self.draft.history.is_empty() {
             ui.weak(t.ed_no_history);
             return;
         }
         let mut restore_idx = None;
         for (i, snap) in self.draft.history.iter().enumerate().rev() {
-            ui.horizontal(|ui| {
-                let modified = snap.times.last_modification_time.date_and_seconds();
-                ui.label(format!("{modified} UTC"));
-                ui.label(crate::i18n::fill(
-                    t.ed_history_line,
-                    &[&snap.title, &snap.username],
-                ));
-                if ui.button(t.ed_restore).clicked() {
-                    restore_idx = Some(i);
-                }
-            });
+            let row = ui
+                .horizontal_top(|ui| {
+                    ui.add_space(24.);
+                    ui.vertical(|ui| {
+                        card(ui, palette, |ui| {
+                            ui.add_space(6.);
+                            ui.label(semibold_text(
+                                format!(
+                                    "{} UTC",
+                                    snap.times.last_modification_time.date_and_seconds()
+                                ),
+                                14.,
+                            ));
+                            ui.label(fill(t.ed_history_line, &[&snap.title, &snap.username]));
+                            if accent_button(ui, Some(Icon::Refresh), t.ed_restore, palette)
+                                .clicked()
+                            {
+                                restore_idx = Some(i);
+                            }
+                            ui.add_space(6.);
+                        })
+                    });
+                })
+                .response
+                .rect;
+            let center = row.left_center() + egui::vec2(10., 0.);
+            let top = if i + 1 == self.draft.history.len() {
+                center.y
+            } else {
+                row.top() - 4.
+            };
+            let bottom = if i == 0 { center.y } else { row.bottom() + 4. };
+            ui.painter().line_segment(
+                [egui::pos2(center.x, top), egui::pos2(center.x, bottom)],
+                egui::Stroke::new(1.5, palette.border),
+            );
+            ui.painter().circle_filled(center, 4., palette.accent);
         }
         if let Some(idx) = restore_idx {
             // Full rollback: the snapshot is a complete entry clone, so restore every
@@ -1155,6 +1158,11 @@ impl EntryEditorModal {
             self.draft.uuid = keep_uuid; // identity must stay stable
             self.draft.history = keep_history;
             self.draft.times.touch_modified();
+            self.load_layout(if self.sections == SectionSupport::Kdbx3 {
+                KdbxVersion::V3_1
+            } else {
+                KdbxVersion::default()
+            });
             self.password_plain = self.draft.password.as_str().to_string();
             self.otp_raw = self
                 .draft
@@ -1374,28 +1382,6 @@ fn reveal_icon(revealed: bool, t: &'static Texts) -> (Icon, &'static str) {
     } else {
         (Icon::Eye, t.btn_show)
     }
-}
-
-fn notes_source(ui: &mut egui::Ui, notes: &mut String, height: f32) {
-    let line = ui.text_style_height(&egui::TextStyle::Body);
-    ui.add(
-        egui::TextEdit::multiline(notes)
-            .desired_rows(((height - 16.0) / line).max(1.0) as usize)
-            .margin(egui::Margin::symmetric(10, 8))
-            .desired_width(f32::INFINITY),
-    );
-}
-
-fn notes_preview(ui: &mut egui::Ui, notes: &str, palette: &VaultPalette, id: &str, height: f32) {
-    egui::Frame::group(ui.style())
-        .inner_margin(egui::Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_min_size(egui::vec2(ui.available_width(), height - 20.0));
-            egui::ScrollArea::vertical()
-                .id_salt(id)
-                .max_height(height - 20.0)
-                .show(ui, |ui| render_markdown_preview(ui, notes, palette, id));
-        });
 }
 
 /// Vault Security Health Audit modal window.
@@ -2109,6 +2095,54 @@ mod tests {
         editor.show_otp = true;
         editor.open_edit(&entry, KdbxVersion::default());
         assert!(!editor.show_otp, "hidden again for the next entry");
+    }
+
+    #[test]
+    fn relay_tabs_preserve_a_draft_in_every_language() {
+        let mut entry = server();
+        entry.history.push(Entry::new("Earlier"));
+        entry.notes = "## Maintenance\n- [x] Test **backup**".into();
+        let ctx = egui::Context::default();
+        let options = PasswordGeneratorOptions::default();
+        for &lang in Language::ALL {
+            let mut editor = open(&entry, KdbxVersion::default());
+            let fields_before = editor.draft.custom_attributes.len();
+            for theme in [
+                crate::settings::ThemeChoice::RelayDark,
+                crate::settings::ThemeChoice::WorkspaceLight,
+            ] {
+                let palette = crate::ui::themes::apply_theme(&ctx, theme);
+                for page in [
+                    EditorTab::General,
+                    EditorTab::Totp,
+                    EditorTab::Attributes,
+                    EditorTab::Attachments,
+                    EditorTab::AutoType,
+                    EditorTab::History,
+                ] {
+                    editor.active_tab = page;
+                    for width in [820., 1240.] {
+                        let raw = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 760.),
+                            )),
+                            ..Default::default()
+                        };
+                        let mut output = ctx.run_ui(raw, |ui| {
+                            editor.ui(ui.ctx(), &palette, texts(lang), &options);
+                        });
+                        output.textures_delta.clear();
+                    }
+                }
+            }
+            assert_eq!(editor.draft.notes, entry.notes);
+            assert_eq!(
+                editor.draft.auto_type.default_sequence,
+                entry.auto_type.default_sequence
+            );
+            assert_eq!(editor.draft.custom_attributes.len(), fields_before);
+        }
     }
 
     fn texts_en() -> &'static Texts {

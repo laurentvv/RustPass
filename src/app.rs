@@ -3749,9 +3749,7 @@ mod tests {
     }
 
     #[test]
-    fn test_gui_markdown_notes_view_and_split_editor() {
-        use crate::ui::modals::NotesEditorMode;
-
+    fn test_gui_markdown_notes_view_and_live_editor() {
         let ctx = egui::Context::default();
         let mut app = RustPassApp::new_for_test(
             &ctx,
@@ -3786,14 +3784,10 @@ mod tests {
         render_pass(&mut app);
         assert!(!app.active_session().unwrap().dirty);
 
-        // Split / Preview / Source modes in Entry Editor
+        // Rendering inline and expanded notes must preserve the original Markdown.
         app.trigger_action(PaletteAction::EditEntry);
-        for mode in [
-            NotesEditorMode::Source,
-            NotesEditorMode::Preview,
-            NotesEditorMode::Split,
-        ] {
-            app.entry_editor.notes_mode = mode;
+        for expanded in [false, true, false] {
+            app.entry_editor.notes_large = expanded;
             render_pass(&mut app);
         }
         assert_eq!(app.entry_editor.draft.notes, original_notes);
@@ -4113,7 +4107,10 @@ mod tests {
         let center = egui::pos2(640.0, 400.0);
         let found = labels
             .iter()
-            .filter(|(name, _)| name == label)
+            // The wide editor footer can be farther from center than the toolbar Save.
+            .filter(|(name, pos)| {
+                name == label && (!app.entry_editor.open || label != "Save" || pos.y > center.y)
+            })
             .min_by(|(_, a), (_, b)| a.distance(center).total_cmp(&b.distance(center)));
         let pos = found
             .unwrap_or_else(|| panic!("no control named {label} in {labels:?}"))

@@ -1442,6 +1442,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2703,6 +2705,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac",
+ "image",
  "open",
  "raw-window-handle",
  "regex",
