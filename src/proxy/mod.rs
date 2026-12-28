@@ -1,9 +1,12 @@
 //! Chrome / Firefox / Edge Native Messaging framing (`u32 LE` length + UTF-8 JSON) and
 //! KeePassXC-Browser compatible protocol responder (`rustpass-proxy`).
 
+pub mod ipc;
+pub mod manifest;
+
 use crate::error::{Result, RustPassError};
 use crate::generator::PasswordGeneratorOptions;
-use crate::model::Database;
+use crate::model::{Database, Entry};
 use crypto_box::{SalsaBox, SecretKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -86,6 +89,255 @@ pub struct BrowserLoginEntry {
 struct ServerKeys {
     secret: SecretKey,
     public: crypto_box::PublicKey,
+}
+
+/// Ephemeral X25519 encrypted channel for a single connected browser extension client.
+///
+/// Handles `change-public-keys` directly and boxes/unboxes every subsequent KeePassXC-Browser
+/// action while delegating decrypted business logic to a caller-supplied dispatcher (used by the
+/// live GUI IPC server).
+#[derive(Default)]
+pub struct BrowserChannel {
+    server: Option<ServerKeys>,
+    client_pk: Option<crypto_box::PublicKey>,
+}
+
+impl BrowserChannel {
+    /// Creates a new uninitialized encrypted channel.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Processes one outer KeePassXC-Browser message on this channel.
+    ///
+    /// `dispatch` is only invoked for authenticated, decrypted inner payloads (never plaintext).
+    pub fn handle_message(
+        &mut self,
+        req_val: &Value,
+        dispatch: impl FnOnce(&Value) -> Value,
+    ) -> Value {
+        let action = req_val
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let nonce = req_val.get("nonce").and_then(Value::as_str).unwrap_or("");
+
+        if action == "change-public-keys" {
+            let mut tmp = BrowserSession {
+                db: None,
+                allow_plaintext_logins: false,
+                server: self.server.take(),
+                client_pk: self.client_pk.take(),
+                associations: HashMap::new(),
+            };
+            let resp = handle_key_exchange(req_val, &mut tmp, nonce);
+            self.server = tmp.server;
+            self.client_pk = tmp.client_pk;
+            return resp;
+        }
+
+        let msg_b64 = req_val.get("message").and_then(Value::as_str);
+        match (self.client_pk.as_ref(), self.server.as_ref(), msg_b64) {
+            (Some(client_pk), Some(server), Some(msg_b64)) => {
+                let box_ = SalsaBox::new(client_pk, &server.secret);
+                match decrypt_request(&box_, msg_b64) {
+                    Ok(inner) => {
+                        let mut response_inner = dispatch(&inner);
+                        encrypt_response_boxed(action, &box_, nonce, &mut response_inner)
+                    }
+                    Err(e) => json!({
+                        "action": action,
+                        "error": format!("decryption failed: {e}"),
+                        "errorCode": "1",
+                        "nonce": nonce,
+                    }),
+                }
+            }
+            _ => json!({
+                "action": action,
+                "error": "encrypted channel not established (send change-public-keys first); credentials are never returned in plaintext",
+                "errorCode": "15",
+                "nonce": nonce,
+            }),
+        }
+    }
+}
+
+/// Vault metadata key storing persisted browser extension associations (`id -> { name, key }`).
+pub const BROWSER_ASSOC_KEY: &str = "RustPass-Browser-Associations";
+
+/// Per-entry KDBX `CustomData` key compatible with KeePassXC (`{"Allow": [...], "Deny": [...]}`).
+pub const ENTRY_BROWSER_SETTINGS_KEY: &str = "KeePassXC-Browser Settings";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct StoredAssociation {
+    name: String,
+    key: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct EntryBrowserSettings {
+    #[serde(rename = "Allow", default)]
+    allow: Vec<String>,
+    #[serde(rename = "Deny", default)]
+    deny: Vec<String>,
+    #[serde(rename = "Realm", default)]
+    realm: String,
+}
+
+/// Computes the KeePassXC-Browser `get-databasehash` identifier for `db`.
+#[must_use]
+pub fn database_hash(db: &Database) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(db.root.uuid.as_bytes());
+    hasher.update(db.meta.database_name.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// Loads all persisted browser associations (`id -> (label, 32-byte key)`) from `db`.
+#[must_use]
+pub fn load_vault_associations(db: &Database) -> HashMap<String, (String, [u8; 32])> {
+    let Some(raw) = db.meta.custom_data.get(BROWSER_ASSOC_KEY) else {
+        return HashMap::new();
+    };
+    let Ok(map) = serde_json::from_str::<HashMap<String, StoredAssociation>>(raw) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    for (id, item) in map {
+        if let Ok(bytes) = b64_decode(&item.key)
+            && let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice())
+        {
+            out.insert(id, (item.name, arr));
+        }
+    }
+    out
+}
+
+/// Persists a browser extension association in `db.meta.custom_data`.
+pub fn save_vault_association(db: &mut Database, id: &str, name: &str, key: &[u8; 32]) {
+    let mut map: HashMap<String, StoredAssociation> = db
+        .meta
+        .custom_data
+        .get(BROWSER_ASSOC_KEY)
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    map.insert(
+        id.to_string(),
+        StoredAssociation {
+            name: name.to_string(),
+            key: b64(key),
+        },
+    );
+    if let Ok(json) = serde_json::to_string(&map) {
+        db.meta
+            .custom_data
+            .insert(BROWSER_ASSOC_KEY.to_string(), json);
+    }
+}
+
+/// Verifies a single `(id, key_b64)` pair against persisted associations in `db`.
+#[must_use]
+pub fn verify_vault_association(db: &Database, id: &str, key_b64: &str) -> bool {
+    let assocs = load_vault_associations(db);
+    let Some((_, stored)) = assocs.get(id) else {
+        return false;
+    };
+    let Ok(decoded) = b64_decode(key_b64) else {
+        return false;
+    };
+    let Ok(key_arr) = <[u8; 32]>::try_from(decoded.as_slice()) else {
+        return false;
+    };
+    constant_time_eq_32(stored, &key_arr)
+}
+
+/// Returns `true` if `inner["keys"]` contains at least one valid persisted association in `db`.
+#[must_use]
+pub fn request_has_valid_vault_association(inner: &Value, db: &Database) -> bool {
+    inner
+        .get("keys")
+        .and_then(Value::as_array)
+        .is_some_and(|keys| {
+            keys.iter().any(|item| {
+                let id = item.get("id").and_then(Value::as_str).unwrap_or("");
+                let key = item.get("key").and_then(Value::as_str).unwrap_or("");
+                verify_vault_association(db, id, key)
+            })
+        })
+}
+
+/// Decodes a 32-byte base64 `idKey` from an `associate` payload.
+pub fn decode_association_key(key_b64: &str) -> std::result::Result<[u8; 32], String> {
+    let bytes = b64_decode(key_b64)?;
+    bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| "idKey must be 32 bytes".to_string())
+}
+
+/// Extracts a normalized `scheme://host` origin from `url` for browser allow/deny decisions.
+#[must_use]
+pub fn normalize_origin(url: &str) -> Option<String> {
+    let (scheme, host) = parse_url_scheme_and_host(url)?;
+    let scheme = scheme.unwrap_or_else(|| "https".to_string());
+    Some(format!("{scheme}://{host}"))
+}
+
+/// Returns `Some(true)` if `origin` is explicitly allowed on `entry`, `Some(false)` if explicitly
+/// denied, or `None` if no decision has been recorded yet.
+#[must_use]
+pub fn entry_origin_decision(entry: &Entry, origin: &str) -> Option<bool> {
+    let raw = entry.custom_data.get(ENTRY_BROWSER_SETTINGS_KEY)?;
+    let cfg: EntryBrowserSettings = serde_json::from_str(raw).ok()?;
+    if cfg.deny.iter().any(|d| d.eq_ignore_ascii_case(origin)) {
+        return Some(false);
+    }
+    if cfg.allow.iter().any(|a| a.eq_ignore_ascii_case(origin)) {
+        return Some(true);
+    }
+    None
+}
+
+/// Records an `Allow` or `Deny` decision for `origin` in `entry.custom_data`.
+pub fn remember_entry_origin(entry: &mut Entry, origin: &str, allow: bool) {
+    let mut cfg: EntryBrowserSettings = entry
+        .custom_data
+        .get(ENTRY_BROWSER_SETTINGS_KEY)
+        .and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default();
+    cfg.allow.retain(|a| !a.eq_ignore_ascii_case(origin));
+    cfg.deny.retain(|d| !d.eq_ignore_ascii_case(origin));
+    if allow {
+        cfg.allow.push(origin.to_string());
+    } else {
+        cfg.deny.push(origin.to_string());
+    }
+    if let Ok(json) = serde_json::to_string(&cfg) {
+        entry
+            .custom_data
+            .insert(ENTRY_BROWSER_SETTINGS_KEY.to_string(), json);
+    }
+}
+
+/// Finds all active vault entries matching `target_url` (excluding the Recycle Bin and any entry
+/// whose `KeePassXC-Browser Settings` explicitly denies `target_url`'s origin).
+#[must_use]
+pub fn find_matching_browser_entries<'a>(
+    db: &'a Database,
+    target_url: &str,
+) -> Vec<(String, &'a Entry)> {
+    let origin = normalize_origin(target_url);
+    db.all_entries(false)
+        .into_iter()
+        .filter(|(_, entry)| {
+            entry_matches_target_url(&entry.url, target_url)
+                && origin
+                    .as_deref()
+                    .is_none_or(|o| entry_origin_decision(entry, o) != Some(false))
+        })
+        .collect()
 }
 
 /// Session context for processing browser requests.
