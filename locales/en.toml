@@ -636,6 +636,12 @@ conflict_reload = "Reload from Disk"
 conflict_overwrite = "Overwrite Disk"
 st_conflict_merged = "Merged external changes (+{} added, ~{} updated) and saved"
 st_reloaded = "Reloaded vault from {}"
+prefs_lock_session = "Lock when desktop session locks"
+prefs_lock_session_hint = "Lock open vaults on Win+L or screen lock."
+prefs_lock_suspend = "Lock on sleep or suspend"
+prefs_lock_suspend_hint = "Lock open vaults when the device sleeps or the lid closes."
+st_os_locked_session = "Vaults locked when desktop session locked"
+st_os_locked_suspend = "Vaults locked before system sleep"
 
 [plurals.st_save_remaining]
 one = "{} vault could not be saved"

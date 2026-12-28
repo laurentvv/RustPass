@@ -5,6 +5,7 @@ mod header;
 mod links;
 #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
 mod macos_capture;
+mod os_lock;
 mod privacy;
 mod projects;
 mod sync_conflict;
@@ -364,6 +365,14 @@ enum PendingClose {
     Quit,
 }
 
+/// Why an automatic lock of every open vault was triggered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockReason {
+    Idle,
+    SessionLocked,
+    SystemSuspend,
+}
+
 /// Timed clipboard wipe tracker.
 struct PendingClipboardClear {
     copied_secret: ProtectedString,
@@ -416,6 +425,7 @@ pub struct RustPassApp {
     close_viewport_requested: bool,
     follow_system_last_poll: Instant,
     sync_last_poll: Instant,
+    os_lock_watcher: Option<os_lock::OsLockWatcher>,
     group_rename_buf: String,
     pending_group_rename: Option<uuid::Uuid>,
     pending_group_delete: Option<uuid::Uuid>,
@@ -453,6 +463,9 @@ impl RustPassApp {
             settings.password_generator.clone(),
             settings.diceware_generator.clone(),
         );
+
+        let wake_ctx = cc.egui_ctx.clone();
+        let os_lock_watcher = os_lock::OsLockWatcher::start(move || wake_ctx.request_repaint());
 
         let mut app = Self {
             settings,
@@ -494,6 +507,7 @@ impl RustPassApp {
             close_viewport_requested: false,
             follow_system_last_poll: Instant::now(),
             sync_last_poll: Instant::now(),
+            os_lock_watcher,
             group_rename_buf: String::new(),
             pending_group_rename: None,
             pending_group_delete: None,
@@ -630,6 +644,7 @@ impl RustPassApp {
             close_viewport_requested: false,
             follow_system_last_poll: Instant::now(),
             sync_last_poll: Instant::now(),
+            os_lock_watcher: None,
             group_rename_buf: String::new(),
             pending_group_rename: None,
             pending_group_delete: None,
@@ -997,47 +1012,81 @@ impl RustPassApp {
                     .max(Duration::from_millis(250)),
             );
             if idle_for >= Duration::from_secs(idle_limit) {
-                let mut locked_any = false;
-                let mut kept_unsaved = 0usize;
-                for sess in &mut self.sessions {
-                    if sess.db.is_none() {
-                        continue;
-                    }
-                    if sess.dirty {
-                        match sess.path.clone() {
-                            // Preserve edits: save before the idle lock rather than
-                            // silently discarding or never locking at all.
-                            Some(path) => {
-                                if !sync_conflict::save_vault_for_auto_lock(sess, &path) {
-                                    kept_unsaved += 1;
-                                    continue; // keep unlocked so the user can retry saving
-                                }
-                            }
-                            None => {
-                                // Path-less vault (showcase / brand-new): locking would
-                                // silently destroy every unsaved edit.
-                                kept_unsaved += 1;
-                                continue;
-                            }
+                self.lock_all_vaults(LockReason::Idle);
+            }
+        }
+    }
+
+    /// Processes OS session-lock and system-suspend events queued by [`os_lock::OsLockWatcher`].
+    pub(super) fn poll_os_lock_events(&mut self) {
+        let Some(ref watcher) = self.os_lock_watcher else {
+            return;
+        };
+        let events = watcher.drain();
+        for event in events {
+            match event {
+                os_lock::OsLockEvent::SessionLocked if self.settings.lock_on_session_lock => {
+                    self.lock_all_vaults(LockReason::SessionLocked);
+                }
+                os_lock::OsLockEvent::SystemSuspend if self.settings.lock_on_suspend => {
+                    self.lock_all_vaults(LockReason::SystemSuspend);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Locks every unlocked vault (saving dirty file-backed vaults safely first) and wipes any
+    /// guarded secret still sitting on the clipboard.
+    fn lock_all_vaults(&mut self, reason: LockReason) {
+        let mut locked_any = false;
+        let mut kept_unsaved = 0usize;
+        for sess in &mut self.sessions {
+            if sess.db.is_none() {
+                continue;
+            }
+            if sess.dirty {
+                match sess.path.clone() {
+                    // Preserve edits: save (or merge/backup on external conflict) before locking
+                    // rather than silently discarding or leaving the vault unlocked.
+                    Some(path) => {
+                        if !sync_conflict::save_vault_for_auto_lock(sess, &path) {
+                            kept_unsaved += 1;
+                            continue; // keep unlocked so the user can retry saving
                         }
                     }
-                    sess.lock();
-                    locked_any = true;
-                }
-                if locked_any {
-                    let t = texts(self.settings.language);
-                    let draft = self.editor_hidden() && self.entry_editor.has_unsaved_draft();
-                    self.status_message = if draft {
-                        t.st_idle_locked_draft.to_string()
-                    } else {
-                        t.st_idle_locked.to_string()
-                    };
-                }
-                if kept_unsaved > 0 {
-                    self.status_message =
-                        format!("{kept_unsaved} vault(s) with unsaved changes kept unlocked");
+                    None => {
+                        // Path-less vault (showcase / brand-new): locking would silently destroy
+                        // every unsaved edit.
+                        kept_unsaved += 1;
+                        continue;
+                    }
                 }
             }
+            sess.lock();
+            locked_any = true;
+        }
+        if locked_any {
+            if let Some(guard) = self.clipboard_guard.take()
+                && let Ok(mut cb) = arboard::Clipboard::new()
+                && let Ok(curr) = cb.get_text()
+                && curr == guard.copied_secret.as_str()
+            {
+                let _ = cb.clear();
+            }
+            self.drop_stale_dialogs();
+            let t = texts(self.settings.language);
+            let draft = self.editor_hidden() && self.entry_editor.has_unsaved_draft();
+            self.status_message = match (reason, draft) {
+                (LockReason::Idle, true) => t.st_idle_locked_draft.to_string(),
+                (LockReason::Idle, false) => t.st_idle_locked.to_string(),
+                (LockReason::SessionLocked, _) => t.st_os_locked_session.to_string(),
+                (LockReason::SystemSuspend, _) => t.st_os_locked_suspend.to_string(),
+            };
+        }
+        if kept_unsaved > 0 {
+            self.status_message =
+                format!("{kept_unsaved} vault(s) with unsaved changes kept unlocked");
         }
     }
 
@@ -2199,6 +2248,7 @@ impl eframe::App for RustPassApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.poll_clipboard_and_autolock(ctx);
+        self.poll_os_lock_events();
         self.poll_external_changes(ctx);
         self.poll_privacy(ctx);
         #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
