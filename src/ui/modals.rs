@@ -25,7 +25,7 @@ mod sequence;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
 use crate::ui::vectors::Icon;
 use crate::ui::widgets::{
-    DialogResult, accent_button, card_divider, confirm_dialog, dialog_buttons, form_dialog,
+    DialogResult, accent_button, card_divider, confirm_dialog, dialog_buttons, entry_dialog,
     form_row, icon_button, input_field, modal_dialog, primary_button, segmented, semibold_text,
     settings_footer, settings_panes, settings_secondary, switch,
 };
@@ -76,6 +76,7 @@ pub struct EntryEditorModal {
     layout: Layout,
     sections: SectionSupport,
     layout_editor: LayoutEditor,
+    pending_section: Option<String>,
     /// Custom fields the entry had when it was opened: they stay even when emptied.
     original_keys: BTreeSet<String>,
     /// Custom fields typed on several lines without a section telling so.
@@ -112,6 +113,15 @@ fn empty_attribute(field: &Field) -> CustomAttribute {
     }
 }
 
+fn field_kind(protected: bool, multiline: bool) -> LineKind {
+    match (protected, multiline) {
+        (false, false) => LineKind::Text,
+        (true, false) => LineKind::Secret,
+        (false, true) => LineKind::Multiline,
+        (true, true) => LineKind::SecretMultiline,
+    }
+}
+
 impl Default for EntryEditorModal {
     fn default() -> Self {
         Self {
@@ -136,6 +146,7 @@ impl Default for EntryEditorModal {
             layout: Layout::default(),
             sections: SectionSupport::default(),
             layout_editor: LayoutEditor::default(),
+            pending_section: None,
             original_keys: BTreeSet::new(),
             multiline: BTreeSet::new(),
             revealed: BTreeSet::new(),
@@ -223,7 +234,11 @@ impl EntryEditorModal {
     /// Whether closing now would lose something typed since the editor opened.
     pub(crate) fn has_unsaved_draft(&self) -> bool {
         self.open
-            && (!self.new_attr_key.trim().is_empty()
+            && (self
+                .pending_section
+                .as_ref()
+                .is_some_and(|name| !name.trim().is_empty())
+                || !self.new_attr_key.trim().is_empty()
                 || !self.new_attr_val.is_empty()
                 || self.opened.as_ref() != Some(&self.snapshot()))
     }
@@ -286,6 +301,7 @@ impl EntryEditorModal {
 
     /// Reads the sections of the draft and forgets the previous entry.
     fn load_layout(&mut self, version: KdbxVersion) {
+        self.pending_section = None;
         self.layout_editor = LayoutEditor::default();
         self.revealed.clear();
         let attributes = &self.draft.custom_attributes;
@@ -382,10 +398,14 @@ impl EntryEditorModal {
         let notes_only = self.notes_large && self.active_tab == EditorTab::General;
         // A click outside or Escape must not throw away what was typed: only the close and
         // cancel buttons leave the editor, after a question when the draft changed.
-        let ((committed, cancelled), closed) = form_dialog(
+        let entry_name = match self.draft.title.trim() {
+            "" => t.mac_untitled.to_owned(),
+            name => name.to_owned(),
+        };
+        let ((committed, cancelled), closed) = entry_dialog(
             ctx,
-            "entry_editor",
             (title, t.ed_close),
+            &entry_name,
             if notes_only { 1040.0 } else { 972.0 },
             palette,
             |ui| {
@@ -573,6 +593,7 @@ impl EntryEditorModal {
             self.error_msg = Some(t.ed_title_required.to_string());
             return None;
         }
+        self.finish_section_name();
         // A name still being typed counts too.
         if self.layout_editor.is_renaming() {
             self.change_layout(Change::FinishRename, t);
@@ -811,6 +832,32 @@ impl EntryEditorModal {
         });
     }
 
+    // Ungrouped fields have no section record yet. Naming them creates one
+    // ordinary layout section without touching the underlying KDBX strings.
+    fn finish_section_name(&mut self) {
+        let Some(name) = self.pending_section.take() else {
+            return;
+        };
+        let title = name.trim();
+        if title.is_empty() || self.sections != SectionSupport::Editable {
+            return;
+        }
+        let fields: Vec<_> = self
+            .layout
+            .outside(&self.draft)
+            .map(|a| Field {
+                key: a.key.clone(),
+                kind: field_kind(a.protected, self.multiline.contains(&a.key)),
+            })
+            .collect();
+        if !fields.is_empty() {
+            self.layout.sections.push(crate::layout::Section {
+                title: title.to_owned(),
+                fields,
+            });
+        }
+    }
+
     /// Custom fields, grouped by section.
     fn ui_sections(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
         let editable = self.sections == SectionSupport::Editable;
@@ -841,7 +888,39 @@ impl EntryEditorModal {
                 let id = ui.make_persistent_id(("adding_field", self.draft.uuid));
                 let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
                 ui.horizontal(|ui| {
-                    ui.label(semibold_text(t.lay_no_section, 14.5).color(palette.text_primary));
+                    if !outside.is_empty() {
+                        if let Some(name) = &mut self.pending_section {
+                            let response = ui.add(
+                                egui::TextEdit::singleline(name)
+                                    .id(id.with("name"))
+                                    .hint_text(t.lay_new_section)
+                                    .desired_width((ui.available_width() - 165.).clamp(70., 320.)),
+                            );
+                            if response.lost_focus() {
+                                self.finish_section_name();
+                            }
+                        } else if editable {
+                            let title = ui
+                                .add(
+                                    egui::Label::new(
+                                        semibold_text(t.lay_no_section, 14.5)
+                                            .color(palette.text_primary),
+                                    )
+                                    .sense(egui::Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::Text)
+                                .on_hover_text(t.lay_rename);
+                            let pencil = icon_button(ui, Icon::Edit, palette, t.lay_rename);
+                            if title.clicked() || pencil.clicked() {
+                                self.pending_section = Some(String::new());
+                                ui.ctx().memory_mut(|m| m.request_focus(id.with("name")));
+                            }
+                        } else {
+                            ui.label(
+                                semibold_text(t.lay_no_section, 14.5).color(palette.text_primary),
+                            );
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if accent_button(ui, Some(Icon::Plus), t.lay_add_field, palette).clicked() {
                             open = !open;
@@ -877,7 +956,7 @@ impl EntryEditorModal {
                 None
             }
             // Nothing to explain as long as there is nothing to lose.
-            SectionSupport::Kdbx3 => (!layout.sections.is_empty()).then_some(t.lay_kdbx3),
+            SectionSupport::Kdbx3 => Some(t.lay_kdbx3),
             SectionSupport::Unreadable => Some(t.lay_unreadable),
         };
         if let Some(note) = note {
@@ -1017,12 +1096,7 @@ impl EntryEditorModal {
             && before.find(&field.key).is_none()
             && let Some(attr) = attributes.iter().find(|a| a.key == field.key)
         {
-            field.kind = match (attr.protected, self.multiline.contains(&field.key)) {
-                (false, false) => LineKind::Text,
-                (true, false) => LineKind::Secret,
-                (false, true) => LineKind::Multiline,
-                (true, true) => LineKind::SecretMultiline,
-            };
+            field.kind = field_kind(attr.protected, self.multiline.contains(&field.key));
         }
         // Outside of any section, a field that was never filled in has nothing to show.
         if removed {
@@ -2287,6 +2361,48 @@ mod tests {
 
     fn texts_en() -> &'static Texts {
         texts(Language::English)
+    }
+
+    #[test]
+    fn naming_unassigned_fields_preserves_values_and_other_metadata() {
+        let mut entry = Entry::new("ESXi-Node-01");
+        entry.set_custom_attribute("Model", "R760", false);
+        entry.set_custom_attribute("Recovery", "one\ntwo", true);
+        entry.add_additional_url("https://example.org");
+        entry
+            .custom_data
+            .insert("OtherApp.Test".into(), "opaque".into());
+        let mut editor = open(&entry, KdbxVersion::default());
+        editor.pending_section = Some("  Įranga  ".into());
+        assert!(editor.has_unsaved_draft());
+        let updated = save(&mut editor);
+        let layout = Layout::of(&updated).unwrap();
+        assert_eq!(layout.sections.len(), 1);
+        assert_eq!(layout.sections[0].title, "Įranga");
+        assert_eq!(layout.sections[0].fields.len(), 2);
+        assert_eq!(layout.sections[0].fields[1].kind, LineKind::SecretMultiline);
+        assert_eq!(updated.custom_attributes, entry.custom_attributes);
+        assert_eq!(updated.custom_data["OtherApp.Test"], "opaque");
+        assert!(!updated.custom_data["RustPass.Layout"].contains("R760"));
+        let mut editor = open(&updated, KdbxVersion::default());
+        editor.change_layout(Change::RemoveSection(0), texts_en());
+        assert_eq!(save(&mut editor), entry);
+    }
+
+    #[test]
+    fn naming_never_overwrites_unsupported_layouts() {
+        let mut entry = Entry::new("Server");
+        entry.set_custom_attribute("Rack", "12", false);
+        for version in [KdbxVersion::V3_1, KdbxVersion::default()] {
+            if version != KdbxVersion::V3_1 {
+                entry
+                    .custom_data
+                    .insert("RustPass.Layout".into(), r#"{"version":99}"#.into());
+            }
+            let mut editor = open(&entry, version);
+            editor.pending_section = Some("Test".into());
+            assert_eq!(save(&mut editor), entry);
+        }
     }
 
     #[test]
