@@ -168,7 +168,11 @@ fn show_page(
                 palette,
             );
             card_divider(ui, palette);
-            if cfg!(any(target_os = "windows", target_os = "linux")) {
+            if cfg!(any(
+                target_os = "windows",
+                target_os = "linux",
+                target_os = "macos"
+            )) {
                 switch(
                     ui,
                     &mut settings.lock_on_session_lock,

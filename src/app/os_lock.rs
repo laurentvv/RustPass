@@ -387,13 +387,20 @@ fn start_platform(
 }
 
 // ---------------------------------------------------------------------------
-// macOS / other Unix stub (macOS NSWorkspace / ScreenLock bridge to be verified on macOS)
+// macOS session lock and system sleep
 // ---------------------------------------------------------------------------
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::{WatcherGuard, start_platform};
+
+// Fallback for unsupported targets.
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 struct WatcherGuard;
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn start_platform(
     _tx: mpsc::Sender<OsLockEvent>,
     _wake: Arc<dyn Fn() + Send + Sync>,
@@ -526,6 +533,11 @@ mod tests {
                 .push(Entry::new("SavedBeforeSleep"));
             sess.mark_dirty();
         }
+        app.settings.lock_on_suspend = false;
+        tx.send(OsLockEvent::SystemSuspend).unwrap();
+        app.poll_os_lock_events();
+        assert!(app.active_session().unwrap().db.is_some());
+
         app.settings.lock_on_suspend = true;
         tx.send(OsLockEvent::SystemSuspend).unwrap();
         app.poll_os_lock_events();
