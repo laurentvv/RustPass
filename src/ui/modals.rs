@@ -770,7 +770,14 @@ impl EntryEditorModal {
             });
         });
         ui.add_space(4.0);
-        live_notes::show(ui, &mut self.draft.notes, palette, height, self.draft.uuid);
+        live_notes::show(
+            ui,
+            &mut self.draft.notes,
+            palette,
+            height,
+            self.draft.uuid,
+            t,
+        );
     }
 
     fn ui_additional_urls(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {

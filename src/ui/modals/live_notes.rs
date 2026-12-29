@@ -10,6 +10,7 @@ pub(super) fn show(
     palette: &VaultPalette,
     height: f32,
     entry: Uuid,
+    t: &Texts,
 ) {
     let id = egui::Id::unique(("relay_note", entry));
     let focused = ui.memory(|m| m.has_focus(id));
@@ -125,7 +126,7 @@ pub(super) fn show(
                                     egui::pos2(out.galley_pos.x, pos.top()),
                                     egui::vec2(out.response.rect.width(), pos.height()),
                                 );
-                                if let Some(edit) = row.edit(ui, notes, rect, id, palette) {
+                                if let Some(edit) = row.edit(ui, notes, rect, id, palette, t) {
                                     cell_change = Some(edit);
                                 }
                             }
@@ -173,6 +174,7 @@ fn hidden(base: &TextFormat) -> TextFormat {
 use std::ops::Range;
 
 struct TableRow {
+    table_start: usize,
     start: usize,
     header: bool,
     spans: Vec<Range<usize>>,
@@ -212,7 +214,130 @@ fn divider(row: &str, columns: usize) -> bool {
     })
 }
 
+#[derive(Clone, Copy)]
+enum TableAction {
+    Above,
+    Below,
+    DeleteRow,
+    Insert(usize),
+    DeleteColumn(usize),
+}
+
 impl TableRow {
+    fn actions(&self, ui: &mut egui::Ui, t: &Texts, col: usize) -> Option<TableAction> {
+        use crate::ui::widgets::{menu_item, menu_spacing, submenu};
+        use TableAction::*;
+        let mut action = None;
+        menu_spacing(ui);
+        if menu_item(ui, !self.header, Icon::ChevronUp, t.md_row_above) {
+            action = Some(Above);
+        }
+        if menu_item(ui, true, Icon::ChevronDown, t.md_row_below) {
+            action = Some(Below);
+        }
+        ui.separator();
+        let can_add = self.spans.len() < 12;
+        if menu_item(ui, can_add, Icon::ArrowLeft, t.md_col_left) {
+            action = Some(Insert(col));
+        }
+        if menu_item(ui, can_add, Icon::ChevronRight, t.md_col_right) {
+            action = Some(Insert(col + 1));
+        }
+        ui.separator();
+        submenu(ui, Icon::Trash, t.md_remove, |ui| {
+            if menu_item(ui, !self.header, Icon::Trash, t.md_remove_row) {
+                action = Some(DeleteRow);
+            }
+            if menu_item(ui, self.spans.len() > 2, Icon::Trash, t.md_remove_col) {
+                action = Some(DeleteColumn(col));
+            }
+        });
+        action
+    }
+
+    // Return one replacement so edits to a column include the header and alignment
+    // row, without touching other tables, code fences or surrounding paragraphs.
+    fn modify(
+        &self,
+        notes: &str,
+        action: TableAction,
+    ) -> Option<(Range<usize>, Zeroizing<String>)> {
+        use TableAction::*;
+        let start = self.table_start;
+        let n = self.spans.len();
+        let table = notes.get(start..)?;
+        let mut lines = table.split_inclusive('\n');
+        let first = lines.next()?;
+        let second = lines.next()?;
+        if !divider(second, n) {
+            return None;
+        }
+        let newline = if first.ends_with("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut result = Zeroizing::new(String::new());
+        if matches!(action, Above | Below | DeleteRow) {
+            if self.header && !matches!(action, Below) {
+                return None;
+            }
+            let target = if self.header {
+                start + first.len()
+            } else {
+                self.start
+            };
+            let row = notes.get(target..)?.split_inclusive('\n').next()?;
+            let end = target + row.len();
+            if matches!(action, DeleteRow) {
+                return Some((target..end, result));
+            }
+            let at = if matches!(action, Above) { target } else { end };
+            if at == end && !row.ends_with('\n') {
+                result.push_str(newline);
+            }
+            result.push('|');
+            for _ in 0..n {
+                result.push_str("  |");
+            }
+            if at == target || row.ends_with('\n') {
+                result.push_str(newline);
+            }
+            return Some((at..at, result));
+        }
+        let mut end = start;
+        for (i, line) in table.split_inclusive('\n').enumerate() {
+            let trimmed = line.trim();
+            if !trimmed.contains('|') || trimmed.starts_with("```") {
+                break;
+            }
+            let outer = trimmed.strip_prefix('|').unwrap_or(trimmed);
+            let inner = outer.strip_suffix('|').unwrap_or(outer);
+            let mut values = inner.split('|').collect::<Vec<_>>();
+            if values.len() != n || trimmed.contains("\\|") {
+                break;
+            }
+            match action {
+                Insert(col) if col <= n && n < 12 => {
+                    values.insert(col, if i == 1 { "---" } else { "  " })
+                }
+                DeleteColumn(col) if n > 2 && col < n => {
+                    values.remove(col);
+                }
+                _ => return None,
+            }
+            result.push_str(&line[..line.len() - line.trim_start().len()]);
+            result.push('|');
+            for value in values {
+                result.push_str(value);
+                result.push('|');
+            }
+            result.push_str(&line[line.trim_end().len()..]);
+            end += line.len();
+        }
+        (end > self.start).then_some((start..end, result))
+    }
+
     fn edit(
         &self,
         ui: &mut egui::Ui,
@@ -220,38 +345,39 @@ impl TableRow {
         rect: egui::Rect,
         id: egui::Id,
         palette: &VaultPalette,
+        t: &Texts,
     ) -> Option<(Range<usize>, Zeroizing<String>)> {
         let mut change = None;
         let width = rect.width() / self.spans.len() as f32;
-        let stroke = egui::Stroke::new(1., palette.border);
+        let stroke = egui::Stroke::new(1., mix(palette.bg_canvas, palette.border, 0.65));
         let painter = ui.painter().clone();
-        painter.rect_filled(
-            rect,
-            0.,
-            if self.header {
-                palette.soft_surface()
-            } else {
-                palette.bg_canvas
-            },
-        );
-        painter.rect_stroke(rect, 0., stroke, egui::StrokeKind::Inside);
+        if self.header {
+            painter.rect_filled(rect, 6., palette.soft_surface());
+        } else {
+            painter.hline(rect.x_range(), rect.bottom() - 0.5, stroke);
+        }
         for (col, span) in self.spans.iter().enumerate() {
             let cell = egui::Rect::from_min_size(
                 rect.min + egui::vec2(col as f32 * width, 0.),
                 egui::vec2(width, rect.height()),
             );
-            if col > 0 {
-                painter.vline(cell.left(), rect.y_range(), stroke);
+            let inner = cell.shrink2(egui::vec2(12_f32.min(width * 0.15), 0.));
+            if ui.rect_contains_pointer(cell) {
+                painter.rect_filled(
+                    cell.shrink(1.),
+                    5.,
+                    mix(palette.bg_canvas, palette.accent, 0.08),
+                );
             }
             let cell_id = id.with(("cell", self.start, col));
             let mut value = Zeroizing::new(notes[span.clone()].to_owned());
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt(cell_id)
-                    .max_rect(cell)
+                    .max_rect(inner)
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
-            child.shrink_clip_rect(cell);
+            child.shrink_clip_rect(inner);
             let font = if self.header {
                 egui::FontId::new(14., semibold())
             } else {
@@ -267,15 +393,23 @@ impl TableRow {
                     palette.text_primary
                 })
                 .align(egui::Align2::LEFT_CENTER)
-                .margin(egui::Margin::symmetric(7, 0))
-                .desired_width((width - 14.).max(1.))
+                .margin(0)
+                .desired_width(inner.width().max(1.))
                 .min_size(egui::vec2(0., cell.height()))
                 .show(&mut child);
+            if self.header && !out.response.has_focus() {
+                egui::Response::clone(&out.response).on_hover_text(t.md_table_actions);
+            }
+            out.response.context_menu(|ui| {
+                if let Some(action) = self.actions(ui, t, col) {
+                    change = self.modify(notes, action);
+                }
+            });
             if out.response.has_focus() {
                 painter.rect_stroke(
-                    cell,
-                    2.,
-                    egui::Stroke::new(1.5, palette.accent),
+                    cell.shrink(1.),
+                    5.,
+                    egui::Stroke::new(1., palette.accent),
                     egui::StrokeKind::Inside,
                 );
             } else {
@@ -311,6 +445,7 @@ fn styled_notes(
     code.background = palette.soft_surface();
     code.color = palette.accent;
     let mut fenced = false;
+    let mut table_start = 0;
     let mut table = 0;
     let mut separator = false;
     let mut offset = 0;
@@ -353,6 +488,7 @@ fn styled_notes(
                 .as_ref()
                 .is_some_and(|parts| lines.peek().is_some_and(|l| divider(l, parts.len())));
         if header {
+            table_start = start_byte;
             table = row.as_ref().map_or(0, Vec::len);
         }
         if let Some(spans) = row
@@ -364,10 +500,11 @@ fn styled_notes(
                 marks.push((index, Mark::Rule));
                 separator = false;
             } else {
-                fmt.line_height = Some(34.);
+                fmt.line_height = Some(37.);
                 marks.push((
                     index,
                     Mark::Row(TableRow {
+                        table_start,
                         start: start_byte,
                         header,
                         spans,
@@ -613,7 +750,14 @@ mod tests {
             };
             assert_eq!(&source[byte..byte + 1], "x");
             let original = source.clone();
-            show(ui, &mut source, &palette, 340., Uuid::nil());
+            show(
+                ui,
+                &mut source,
+                &palette,
+                340.,
+                Uuid::nil(),
+                texts(Language::English),
+            );
             assert_eq!(source, original);
         });
     }
@@ -630,7 +774,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| show(ui, notes, &palette, 360., entry));
+            let mut output = ctx.run_ui(input, |ui| {
+                show(ui, notes, &palette, 360., entry, texts(Language::English))
+            });
             output.textures_delta.clear();
         };
         frame(&mut notes, vec![]);
@@ -677,7 +823,9 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let mut output = ctx.run_ui(input, |ui| show(ui, notes, &palette, 360., entry));
+            let mut output = ctx.run_ui(input, |ui| {
+                show(ui, notes, &palette, 360., entry, texts(Language::English))
+            });
             output.textures_delta.clear();
         };
         frame(&mut notes, vec![]);
@@ -714,5 +862,53 @@ mod tests {
         }
         assert_eq!(notes, original.replace("Platform", "Šiaurės komanda"));
         assert_eq!(rect(2), before);
+        assert!(rect(1).left() - rect(0).right() >= 22.);
+        for pressed in [true, false] {
+            frame(
+                &mut notes,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Secondary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(ctx.read_response(cell(1)).unwrap().context_menu_opened());
+    }
+    #[test]
+    fn table_operations_preserve_alignment_and_surrounding_notes() {
+        use TableAction::*;
+        let head = "Žinutė\r\n";
+        let table =
+            "| Service | Owner | Status |\r\n|---|:---:|---:|\r\n| Disk | Ops | Ready |\r\n";
+        let tail = "\r\n| a | b | c |\r\n|---|---|---|";
+        let original = format!("{head}{table}{tail}");
+        let modify = |text: &str, needle: &str, action| {
+            let start = text.find(needle).unwrap();
+            let row = TableRow {
+                table_start: head.len(),
+                start,
+                header: start == head.len(),
+                spans: cells(text[start..].lines().next().unwrap(), start).unwrap(),
+            };
+            let (range, value) = row.modify(text, action).unwrap();
+            let mut next = text.to_owned();
+            next.replace_range(range, &value);
+            next
+        };
+        let expanded = modify(&original, "| Disk", Insert(1));
+        assert!(expanded.contains("|---|---|:---:|---:|"));
+        assert!(expanded.contains("| Disk |  | Ops | Ready |"));
+        assert_eq!(modify(&expanded, "| Service", DeleteColumn(1)), original);
+        for (needle, action) in [("| Disk", Above), ("| Disk", Below), ("| Service", Below)] {
+            let added = modify(&original, needle, action);
+            assert_eq!(modify(&added, "|  |", DeleteRow), original);
+        }
+        let last = "Žinutė\r\nA | B\r\n--- | ---\r\n1 | 2";
+        assert_eq!(modify(last, "1 | 2", Below), format!("{last}\r\n|  |  |"));
     }
 }
