@@ -2,6 +2,7 @@
 //! including the delimiters that reappear at the caret.
 use super::*;
 use crate::ui::fonts::semibold;
+use crate::ui::markdown::{append_code, code_surface, language_label};
 use egui::text::{CCursor, LayoutJob, TextFormat};
 
 pub(super) fn show(
@@ -46,6 +47,9 @@ pub(super) fn show(
                         job.wrap.max_width = width;
                         ui.painter().layout_job(job)
                     };
+                    // Reserve a layer below selection, glyphs and the caret.
+                    let back = ui.painter().add(egui::Shape::Noop);
+                    let mut backgrounds = Vec::new();
                     let out = egui::TextEdit::multiline(notes)
                         .id(id)
                         .frame(egui::Frame::NONE)
@@ -69,12 +73,38 @@ pub(super) fn show(
                             .galley
                             .pos_from_cursor(CCursor::new(index))
                             .translate(out.galley_pos.to_vec2());
+                        if let Mark::Code { end, label } = &mark {
+                            let bottom = out.galley.pos_from_cursor(CCursor::new(*end)).bottom()
+                                + out.galley_pos.y;
+                            let rect = egui::Rect::from_min_max(
+                                egui::pos2(out.galley_pos.x, pos.top()),
+                                egui::pos2(out.galley_pos.x + out.response.rect.width(), bottom),
+                            );
+                            if rect.intersects(painter.clip_rect()) {
+                                backgrounds.push(egui::Shape::rect_filled(
+                                    rect,
+                                    8.,
+                                    code_surface(palette),
+                                ));
+                                if !label.is_empty() {
+                                    painter.with_clip_rect(rect.shrink(3.)).text(
+                                        rect.right_top() + egui::vec2(-13., 11.),
+                                        egui::Align2::RIGHT_CENTER,
+                                        label,
+                                        egui::FontId::proportional(11.5),
+                                        palette.text_muted,
+                                    );
+                                }
+                            }
+                            continue;
+                        }
                         let center = egui::pos2(out.galley_pos.x + 8., pos.center().y);
                         let rect = egui::Rect::from_center_size(center, egui::vec2(14., 14.));
                         if !painter.clip_rect().intersects(rect.expand(16.)) {
                             continue;
                         }
                         match mark {
+                            Mark::Code { .. } => unreachable!(),
                             Mark::Task(byte, checked) => {
                                 let fill = if checked {
                                     palette.accent
@@ -139,6 +169,7 @@ pub(super) fn show(
                             }
                         }
                     }
+                    painter.set(back, egui::Shape::Vec(backgrounds));
                     // Apply only after every cell has read the original byte ranges.
                     if let Some((range, value)) = cell_change {
                         notes.replace_range(range, &value);
@@ -154,6 +185,7 @@ pub(super) fn show(
 }
 
 enum Mark {
+    Code { end: usize, label: String },
     Task(usize, bool),
     Bullet,
     Quote,
@@ -444,7 +476,7 @@ fn styled_notes(
     code.font_id.family = egui::FontFamily::Monospace;
     code.background = palette.soft_surface();
     code.color = palette.accent;
-    let mut fenced = false;
+    let mut fenced: Option<(&str, bool)> = None;
     let mut table_start = 0;
     let mut table = 0;
     let mut separator = false;
@@ -466,19 +498,42 @@ fn styled_notes(
         let index = offset;
         offset += count + 1;
         let start = line.trim_start();
-        if start.starts_with("```") {
+        if let Some(info) = start.strip_prefix("```") {
             table = 0;
-            fenced = !fenced;
-            let mut fence = code.clone();
-            if local.is_none() {
-                fence = hidden(&body);
-                fence.line_height = Some(5.);
+            let closing = fenced.is_some();
+            let active = if let Some((_, active)) = fenced.take() {
+                active
+            } else {
+                // Look ahead once per opening fence. Each block is scanned at most twice.
+                let mut end = index + count;
+                for next in lines.clone() {
+                    end += 1 + next.chars().count();
+                    if next.trim_start().starts_with("```") {
+                        break;
+                    }
+                }
+                let active = caret.is_some_and(|n| (index..=end).contains(&n));
+                let lang = language_label(info);
+                let label = if active {
+                    String::new()
+                } else {
+                    lang.chars().take(24).collect()
+                };
+                marks.push((index, Mark::Code { end, label }));
+                fenced = Some((lang, active));
+                active
+            };
+            let mut fence = if active { code.clone() } else { hidden(&body) };
+            if active {
+                fence.color = palette.text_muted;
+                fence.background = egui::Color32::TRANSPARENT;
             }
-            job.append(line, 0., fence);
+            fence.line_height = Some(if active || !closing { 23. } else { 10. });
+            job.append(line, 14., fence);
             continue;
         }
-        if fenced {
-            job.append(line, 0., code.clone());
+        if let Some((lang, _)) = fenced {
+            append_code(&mut job, line, lang, palette, 14.);
             continue;
         }
         let start_byte = job.text.len();
@@ -744,7 +799,7 @@ mod tests {
                 &mut marks,
             );
             assert_eq!(job.text, source);
-            assert_eq!(marks.len(), 5);
+            assert_eq!(marks.len(), 6);
             let Mark::Task(byte, true) = marks[0].1 else {
                 panic!()
             };
@@ -910,5 +965,75 @@ mod tests {
         }
         let last = "Žinutė\r\nA | B\r\n--- | ---\r\n1 | 2";
         assert_eq!(modify(last, "1 | 2", Below), format!("{last}\r\n|  |  |"));
+    }
+    #[test]
+    fn caret_reveals_both_fences_of_only_its_own_block() {
+        let p = crate::ui::themes::resolve_palette(crate::settings::ThemeChoice::RelayDark);
+        let source = "Žinutė\n```shell\necho \"Labas\" 42\n\n```\nAfter\n```sh\n# comment\n```";
+        let start = source[..source.find("```shell").unwrap()].chars().count();
+        let end = source[..source.find("\nAfter").unwrap()].chars().count();
+        let second = source[..source.find("# comment").unwrap()].chars().count();
+        for caret in [
+            None,
+            Some(start - 1),
+            Some(start),
+            Some(start + 11),
+            Some(end - 4),
+            Some(end),
+            Some(end + 1),
+            Some(second),
+        ] {
+            let mut marks = Vec::new();
+            let job = styled_notes(
+                source,
+                &p,
+                egui::FontId::proportional(14.),
+                caret,
+                &mut marks,
+            );
+            assert_eq!(job.text, source);
+            let first_active = caret.is_some_and(|i| (start..=end).contains(&i));
+            let second_active = caret == Some(second);
+            let labels = marks
+                .iter()
+                .map(|(_, m)| match m {
+                    Mark::Code { label, .. } => label.as_str(),
+                    _ => panic!(),
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                labels,
+                [
+                    if first_active { "" } else { "Shell" },
+                    if second_active { "" } else { "Shell" }
+                ]
+            );
+            let mut fences = Vec::new();
+            let mut colors = Vec::new();
+            for section in &job.sections {
+                let token = &job.text[section.byte_range.start.0..section.byte_range.end.0];
+                if token.starts_with("```") {
+                    fences.push(section.format.color != egui::Color32::TRANSPARENT);
+                }
+                if matches!(token, "echo" | "\"Labas\"" | "42") {
+                    colors.push(section.format.color);
+                }
+            }
+            assert_eq!(
+                fences,
+                [first_active, first_active, second_active, second_active]
+            );
+            assert_eq!(colors.len(), 3);
+            assert_eq!(colors[0], p.warning);
+            assert_eq!(colors[1], p.success);
+            assert_ne!(colors[1], colors[2]);
+        }
+    }
+    #[test]
+    fn unfinished_shell_and_unicode_stay_editable() {
+        let source = "```bash\r\necho \"Žalias 🌱\"\r\n\n# komentaras\n\necho 'rašau";
+        for (i, _) in source.char_indices().chain([(source.len(), ' ')]) {
+            assert_eq!(layout(&source[..i]).text, source[..i]);
+        }
     }
 }

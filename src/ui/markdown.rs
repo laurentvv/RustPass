@@ -360,6 +360,113 @@ fn render_inline(ui: &mut egui::Ui, text: &str, palette: &VaultPalette) {
     });
 }
 
+/// The same display-only formatter is used by the inspector and the note editor.
+pub(crate) fn language_label(info: &str) -> &str {
+    let name = info.split_whitespace().next().unwrap_or("");
+    match name.to_ascii_lowercase().as_str() {
+        "shell" | "sh" => "Shell",
+        "bash" => "Bash",
+        "zsh" => "Zsh",
+        "python" | "py" => "Python",
+        "rs" | "rust" => "Rust",
+        "json" => "JSON",
+        "yaml" | "yml" => "YAML",
+        "js" | "javascript" => "JavaScript",
+        "ts" | "typescript" => "TypeScript",
+        "sql" => "SQL",
+        "powershell" | "ps1" => "PowerShell",
+        _ => name,
+    }
+}
+
+pub(crate) fn code_surface(p: &VaultPalette) -> Color32 {
+    mix(
+        p.bg_canvas,
+        p.text_primary,
+        if p.dark { 0.065 } else { 0.045 },
+    )
+}
+
+pub(crate) fn append_code(
+    job: &mut egui::text::LayoutJob,
+    line: &str,
+    lang: &str,
+    p: &VaultPalette,
+    indent: f32,
+) {
+    let mut fmt = egui::text::TextFormat {
+        font_id: egui::FontId::monospace(14.),
+        line_height: Some(21.),
+        ..Default::default()
+    };
+    let mut gap = indent;
+    let mut token = |s: &str, color| {
+        fmt.color = color;
+        job.append(s, gap, fmt.clone());
+        gap = 0.;
+        if let Some(part) = job.sections.last_mut() {
+            part.wrap_indent = indent;
+        }
+    };
+    if !matches!(lang, "Shell" | "Bash" | "Zsh") {
+        token(line, p.text_primary);
+        return;
+    }
+    // Lexical colouring only. Always consume complete Unicode characters.
+    let mut rest = line;
+    let mut command = true;
+    while let Some(ch) = rest.chars().next() {
+        let split = |c: char| c.is_whitespace() || ";&|<>(){}\"'".contains(c);
+        let mut len = ch.len_utf8();
+        let mut color = p.text_primary;
+        if ch == '#'
+            && (rest.len() == line.len()
+                || line[..line.len() - rest.len()].ends_with(char::is_whitespace))
+        {
+            token(rest, p.text_muted);
+            break;
+        } else if ch == '"' || ch == '\'' {
+            let mut escaped = false;
+            for c in rest[len..].chars() {
+                len += c.len_utf8();
+                if !escaped && c == ch {
+                    break;
+                }
+                escaped = !escaped && ch == '"' && c == '\\';
+            }
+            color = p.success;
+            command = false;
+        } else if ch.is_whitespace() {
+            len = rest.len() - rest.trim_start().len();
+        } else if split(ch) {
+            command = ";&|({".contains(ch);
+        } else {
+            len = rest.find(split).unwrap_or(rest.len());
+            let word = &rest[..len];
+            if word.bytes().all(|b| b.is_ascii_digit()) {
+                color = if p.dark {
+                    Color32::from_rgb(193, 160, 255)
+                } else {
+                    Color32::from_rgb(111, 55, 166)
+                };
+            } else if word.starts_with('$') {
+                color = p.accent;
+            } else if command
+                || word.starts_with('-')
+                || matches!(
+                    word,
+                    "if" | "then" | "fi" | "else" | "for" | "do" | "done" | "in"
+                )
+            {
+                color = p.warning;
+            }
+            command = matches!(word, "sudo" | "then" | "do" | "else" | "if");
+        }
+        token(&rest[..len], color);
+        rest = &rest[len..];
+    }
+}
+
 /// Background of inline code and code blocks.
 fn code_fill(palette: &VaultPalette) -> Color32 {
     if palette.dark {
@@ -514,20 +621,35 @@ pub fn render_markdown_preview(
                 }
                 Block::CodeBlock { lang, code } => {
                     egui::Frame::NONE
-                        .fill(code_fill(palette))
+                        .fill(code_surface(palette))
                         .corner_radius(8.0)
                         .inner_margin(egui::Margin::symmetric(14, 11))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            if !lang.is_empty() {
-                                ui.label(RichText::new(lang).size(11.5).color(palette.text_muted));
+                            let label = language_label(lang);
+                            if !label.is_empty() {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(label)
+                                                    .size(11.5)
+                                                    .color(palette.text_muted),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
                             }
-                            ui.label(
-                                RichText::new(code)
-                                    .monospace()
-                                    .size(13.0)
-                                    .color(palette.accent),
-                            );
+                            let mut job = egui::text::LayoutJob::default();
+                            for (i, line) in code.split('\n').enumerate() {
+                                if i > 0 {
+                                    job.append("\n", 0., Default::default());
+                                }
+                                append_code(&mut job, line, label, palette, 0.);
+                            }
+                            ui.label(job);
                         });
                 }
                 Block::Table { headers, rows } => {
