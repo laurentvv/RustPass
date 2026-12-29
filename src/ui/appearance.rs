@@ -64,6 +64,7 @@ pub fn show_preferences(
                 s.lock_on_suspend,
                 s.quick_unlock_enabled,
                 s.browser_integration_enabled,
+                s.global_autotype_enabled,
                 s.clipboard_clear_seconds,
                 s.mask_passwords_by_default,
                 s.screen_privacy,
@@ -203,6 +204,16 @@ fn show_page(
                 palette,
             );
             card_divider(ui, palette);
+            if cfg!(windows) {
+                switch(
+                    ui,
+                    &mut settings.global_autotype_enabled,
+                    t.prefs_global_autotype,
+                    t.prefs_global_autotype_hint,
+                    palette,
+                );
+                card_divider(ui, palette);
+            }
             timer(
                 ui,
                 t.prefs_clipboard,

@@ -4,6 +4,10 @@
 use super::RustPassApp;
 use crate::i18n::{fill, texts};
 use crate::model::{Entry, ProtectedString};
+use crate::passkey::webauthn::{
+    MatchedPasskey, apply_passkey_to_entry, extract_credential_ids, find_matching_passkeys,
+    get_passkey_assertion, register_passkey, validate_origin_and_rpid,
+};
 use crate::proxy::ipc::{IpcBindError, IpcEndpoint, IpcServer, read_ipc_json, write_ipc_json};
 use crate::proxy::{
     BrowserChannel, database_hash, decode_association_key, entry_origin_decision,
@@ -57,6 +61,21 @@ enum ActiveBrowserPrompt {
         login: String,
         password: ProtectedString,
         update_uuid: Option<Uuid>,
+        reply_tx: mpsc::SyncSender<Value>,
+    },
+    PasskeyRegister {
+        origin: String,
+        rp_id: String,
+        username: String,
+        public_key: Value,
+        reply_tx: mpsc::SyncSender<Value>,
+    },
+    PasskeyGet {
+        origin: String,
+        rp_id: String,
+        public_key: Value,
+        candidates: Vec<MatchedPasskey>,
+        selected: usize,
         reply_tx: mpsc::SyncSender<Value>,
     },
 }
@@ -158,7 +177,9 @@ fn reply_rejected(prompt: ActiveBrowserPrompt) {
     let reply_tx = match prompt {
         ActiveBrowserPrompt::Associate { reply_tx, .. }
         | ActiveBrowserPrompt::ApproveLogins { reply_tx, .. }
-        | ActiveBrowserPrompt::SaveLogin { reply_tx, .. } => reply_tx,
+        | ActiveBrowserPrompt::SaveLogin { reply_tx, .. }
+        | ActiveBrowserPrompt::PasskeyRegister { reply_tx, .. }
+        | ActiveBrowserPrompt::PasskeyGet { reply_tx, .. } => reply_tx,
     };
     let _ = reply_tx.send(json!({
         "error": "User rejected the request",
@@ -462,6 +483,129 @@ impl RustPassApp {
                     "success": "true",
                 }));
             }
+            "passkeys-register" => {
+                let Some(db) = self.active_session().and_then(|s| s.db.as_ref()) else {
+                    let _ = req.reply_tx.send(json!({
+                        "error": "Database not opened",
+                        "errorCode": "1",
+                    }));
+                    return;
+                };
+                if !request_has_valid_vault_association(&req.inner, db) {
+                    let _ = req.reply_tx.send(json!({
+                        "error": "client is not associated",
+                        "errorCode": "8",
+                    }));
+                    return;
+                }
+                let origin = req
+                    .inner
+                    .get("origin")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let Some(public_key) = req.inner.get("publicKey").cloned() else {
+                    let _ = req.reply_tx.send(json!({
+                        "error": "passkeys-register missing publicKey",
+                        "errorCode": "1",
+                    }));
+                    return;
+                };
+                let rp_opt = public_key
+                    .get("rp")
+                    .and_then(|rp| rp.get("id"))
+                    .and_then(Value::as_str);
+                let (norm_origin, rp_id) = match validate_origin_and_rpid(&origin, rp_opt) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        let _ = req.reply_tx.send(json!({
+                            "error": e.to_string(),
+                            "errorCode": "15",
+                        }));
+                        return;
+                    }
+                };
+                let username = public_key
+                    .get("user")
+                    .and_then(|u| u.get("name").or_else(|| u.get("displayName")))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                self.browser
+                    .prompts
+                    .push_back(ActiveBrowserPrompt::PasskeyRegister {
+                        origin: norm_origin,
+                        rp_id,
+                        username,
+                        public_key,
+                        reply_tx: req.reply_tx,
+                    });
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+            }
+            "passkeys-get" => {
+                let Some(db) = self.active_session().and_then(|s| s.db.as_ref()) else {
+                    let _ = req.reply_tx.send(json!({
+                        "error": "Database not opened",
+                        "errorCode": "1",
+                    }));
+                    return;
+                };
+                if !request_has_valid_vault_association(&req.inner, db) {
+                    let _ = req.reply_tx.send(json!({
+                        "error": "client is not associated",
+                        "errorCode": "8",
+                    }));
+                    return;
+                }
+                let origin = req
+                    .inner
+                    .get("origin")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let Some(public_key) = req.inner.get("publicKey").cloned() else {
+                    let _ = req.reply_tx.send(json!({
+                        "error": "passkeys-get missing publicKey",
+                        "errorCode": "1",
+                    }));
+                    return;
+                };
+                let rp_opt = public_key.get("rpId").and_then(Value::as_str);
+                let (norm_origin, rp_id) = match validate_origin_and_rpid(&origin, rp_opt) {
+                    Ok(pair) => pair,
+                    Err(e) => {
+                        let _ = req.reply_tx.send(json!({
+                            "error": e.to_string(),
+                            "errorCode": "15",
+                        }));
+                        return;
+                    }
+                };
+                let allow_ids = extract_credential_ids(public_key.get("allowCredentials"));
+                let candidates = find_matching_passkeys(db, &rp_id, &allow_ids);
+                if candidates.is_empty() {
+                    let _ = req.reply_tx.send(json!({
+                        "error": "No matching passkey found",
+                        "errorCode": "15",
+                    }));
+                    return;
+                }
+                self.browser
+                    .prompts
+                    .push_back(ActiveBrowserPrompt::PasskeyGet {
+                        origin: norm_origin,
+                        rp_id,
+                        public_key,
+                        candidates,
+                        selected: 0,
+                        reply_tx: req.reply_tx,
+                    });
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
+            }
             other => {
                 let _ = req.reply_tx.send(json!({
                     "error": format!("Unsupported action: {other}"),
@@ -646,6 +790,137 @@ impl RustPassApp {
                     self.browser.prompts.push_front(prompt);
                 }
             }
+            ActiveBrowserPrompt::PasskeyRegister {
+                rp_id, username, ..
+            } => {
+                let mut allow = false;
+                let mut deny = false;
+                let rp_label = rp_id.clone();
+                let user_label = username.clone();
+                let ((), dismissed) = modal_dialog(
+                    ctx,
+                    "browser_passkey_register",
+                    t.passkey_register_title,
+                    480.0,
+                    &palette,
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            draw_icon(ui, Icon::Key, 18.0, palette.accent);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(fill(
+                                        t.passkey_register_body,
+                                        &[&rp_label, &user_label],
+                                    ))
+                                    .color(palette.text_primary),
+                                )
+                                .wrap(),
+                            );
+                        });
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                allow = ui
+                                    .add(primary_button(t.passkey_create_btn, &palette))
+                                    .clicked();
+                                deny = ui.add(secondary_button(t.browser_deny, &palette)).clicked();
+                            });
+                        });
+                    },
+                );
+                if allow {
+                    if let ActiveBrowserPrompt::PasskeyRegister {
+                        origin,
+                        rp_id,
+                        public_key,
+                        reply_tx,
+                        ..
+                    } = prompt
+                    {
+                        self.complete_passkey_register(origin, rp_id, public_key, reply_tx);
+                    }
+                } else if deny || dismissed {
+                    reply_rejected(prompt);
+                } else {
+                    self.browser.prompts.push_front(prompt);
+                }
+            }
+            ActiveBrowserPrompt::PasskeyGet {
+                rp_id,
+                candidates,
+                selected,
+                ..
+            } => {
+                let mut allow = false;
+                let mut deny = false;
+                let rp_label = rp_id.clone();
+                let ((), dismissed) = modal_dialog(
+                    ctx,
+                    "browser_passkey_get",
+                    t.passkey_get_title,
+                    480.0,
+                    &palette,
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            draw_icon(ui, Icon::Key, 18.0, palette.accent);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(fill(t.passkey_get_body, &[&rp_label]))
+                                        .color(palette.text_primary),
+                                )
+                                .wrap(),
+                            );
+                        });
+                        ui.add_space(10.0);
+                        for (idx, cand) in candidates.iter().enumerate() {
+                            let label = if cand.record.username.is_empty() {
+                                cand.entry_title.clone()
+                            } else {
+                                format!("{} ({})", cand.entry_title, cand.record.username)
+                            };
+                            if ui.selectable_label(*selected == idx, label).clicked() {
+                                *selected = idx;
+                            }
+                        }
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                allow = ui.add(primary_button(t.browser_allow, &palette)).clicked();
+                                deny = ui.add(secondary_button(t.browser_deny, &palette)).clicked();
+                            });
+                        });
+                    },
+                );
+                if allow {
+                    if let ActiveBrowserPrompt::PasskeyGet {
+                        origin,
+                        public_key,
+                        candidates,
+                        selected,
+                        reply_tx,
+                        ..
+                    } = prompt
+                    {
+                        if let Some(chosen) = candidates.get(selected) {
+                            self.complete_passkey_get(
+                                &chosen.record,
+                                &origin,
+                                &public_key,
+                                reply_tx,
+                            );
+                        } else {
+                            let _ = reply_tx.send(json!({
+                                "error": "No passkey selected",
+                                "errorCode": "7",
+                            }));
+                        }
+                    }
+                } else if deny || dismissed {
+                    reply_rejected(prompt);
+                } else {
+                    self.browser.prompts.push_front(prompt);
+                }
+            }
         }
     }
 
@@ -797,6 +1072,84 @@ impl RustPassApp {
             self.save_active_vault(false);
         }
     }
+
+    fn complete_passkey_register(
+        &mut self,
+        origin: String,
+        rp_id: String,
+        public_key: Value,
+        reply_tx: mpsc::SyncSender<Value>,
+    ) {
+        let auto_save = self.settings.auto_save_on_change;
+        let mut should_autosave = false;
+        let resp = if let Some(sess) = self.active_session_mut()
+            && let Some(ref mut db) = sess.db
+        {
+            match register_passkey(db, &origin, &public_key) {
+                Ok((record, webauthn_resp)) => {
+                    let existing_uuid = find_matching_browser_entries(db, &origin)
+                        .into_iter()
+                        .find(|(_, e)| {
+                            e.username.eq_ignore_ascii_case(&record.username)
+                                || record.username.is_empty()
+                        })
+                        .map(|(_, e)| e.uuid);
+                    if let Some(id) = existing_uuid
+                        && let Some(entry) = db.root.find_entry_by_uuid_mut(id)
+                    {
+                        apply_passkey_to_entry(entry, &record, &origin);
+                    } else {
+                        let mut entry = Entry::new(&rp_id);
+                        apply_passkey_to_entry(&mut entry, &record, &origin);
+                        db.root.entries.push(entry);
+                    }
+                    let hash = database_hash(db);
+                    sess.mark_dirty();
+                    should_autosave = auto_save && sess.path.is_some();
+                    json!({
+                        "version": env!("CARGO_PKG_VERSION"),
+                        "hash": hash,
+                        "response": webauthn_resp,
+                        "success": "true",
+                    })
+                }
+                Err(e) => json!({
+                    "error": e.to_string(),
+                    "errorCode": "15",
+                }),
+            }
+        } else {
+            json!({
+                "error": "Database not opened",
+                "errorCode": "1",
+            })
+        };
+        let _ = reply_tx.send(resp);
+        if should_autosave {
+            self.save_active_vault(false);
+        }
+    }
+
+    fn complete_passkey_get(
+        &mut self,
+        record: &crate::passkey::PasskeyRecord,
+        origin: &str,
+        public_key: &Value,
+        reply_tx: mpsc::SyncSender<Value>,
+    ) {
+        let resp = match get_passkey_assertion(record, origin, public_key) {
+            Ok(webauthn_resp) => json!({
+                "version": env!("CARGO_PKG_VERSION"),
+                "response": webauthn_resp,
+                "success": "true",
+            }),
+            Err(e) => json!({
+                "error": e.to_string(),
+                "errorCode": "15",
+            }),
+        };
+        let _ = reply_tx.send(resp);
+    }
 }
 
 #[cfg(test)]
@@ -933,11 +1286,48 @@ mod tests {
                 "get-logins",
                 json!({
                     "url": "https://github.com/settings",
-                    "keys": [{ "id": id, "key": id_key_b64 }],
+                    "keys": [{ "id": id.clone(), "key": id_key_b64.clone() }],
                 }),
             );
             assert_eq!(logins2["count"], 1);
             assert_eq!(logins2["entries"][0]["login"], "octo-sec");
+
+            // 6. Passkey registration + assertion over encrypted IPC
+            let pk_reg = send_boxed(
+                &mut stream,
+                "passkeys-register",
+                json!({
+                    "origin": "https://github.com",
+                    "publicKey": {
+                        "challenge": "cmVnLWNoYWxsZW5nZQ",
+                        "rp": { "id": "github.com", "name": "GitHub" },
+                        "user": { "id": "dXNlci0x", "name": "octo-sec" },
+                        "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }],
+                    },
+                    "keys": [{ "id": id.clone(), "key": id_key_b64.clone() }],
+                }),
+            );
+            assert_eq!(pk_reg["success"], "true");
+            assert_eq!(pk_reg["response"]["type"], "public-key");
+
+            let pk_get = send_boxed(
+                &mut stream,
+                "passkeys-get",
+                json!({
+                    "origin": "https://github.com",
+                    "publicKey": {
+                        "challenge": "Z2V0LWNoYWxsZW5nZQ",
+                        "rpId": "github.com",
+                    },
+                    "keys": [{ "id": id, "key": id_key_b64 }],
+                }),
+            );
+            assert_eq!(pk_get["success"], "true");
+            assert!(
+                pk_get["response"]["response"]["signature"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+            );
         });
 
         // Drive GUI event loop, approving the Associate prompt and then ApproveLogins (remember=true).
@@ -975,6 +1365,26 @@ mod tests {
                     } => {
                         app.complete_browser_save_login(url, login, password, update_uuid, reply_tx)
                     }
+                    ActiveBrowserPrompt::PasskeyRegister {
+                        origin,
+                        rp_id,
+                        public_key,
+                        reply_tx,
+                        ..
+                    } => app.complete_passkey_register(origin, rp_id, public_key, reply_tx),
+                    ActiveBrowserPrompt::PasskeyGet {
+                        origin,
+                        public_key,
+                        candidates,
+                        selected,
+                        reply_tx,
+                        ..
+                    } => app.complete_passkey_get(
+                        &candidates[selected].record,
+                        &origin,
+                        &public_key,
+                        reply_tx,
+                    ),
                 }
             }
             std::thread::sleep(Duration::from_millis(5));

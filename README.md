@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 [![Format: KDBX 4.1 / 3.1](https://img.shields.io/badge/Format-KDBX%204.1%20%7C%203.1-10B981?style=for-the-badge)](https://keepass.info/)
 [![Clippy](https://img.shields.io/badge/Clippy-0%20Warnings-brightgreen?style=for-the-badge&logo=rust)](https://github.com/rust-lang/rust-clippy)
-[![Tests Passing](https://img.shields.io/badge/Tests-206%2F206%20Passed-success?style=for-the-badge&logo=checkmarx&logoColor=white)](cargo-test)
+[![Tests Passing](https://img.shields.io/badge/Tests-225%2F225%20Passed-success?style=for-the-badge&logo=checkmarx&logoColor=white)](cargo-test)
 [![Memory Safety](https://img.shields.io/badge/Memory-Zeroize%20Protected-orange?style=for-the-badge&logo=shield&logoColor=white)](https://crates.io/crates/zeroize)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-informational?style=for-the-badge)](https://github.com/laurentvv/RustPass)
 [![Languages](https://img.shields.io/badge/Languages-English%20%7C%20Fran%C3%A7ais%20%7C%20Lietuvi%C5%B3-8B5CF6?style=for-the-badge)](#languages--translations)
@@ -168,7 +168,11 @@
 - **Unified Preferences & Vault Settings (`Ctrl+,` / `Cmd+,`):** Sidebar-organized **Preferences** (**General**, **Appearance**, **Security**, **Privacy**, **Shortcuts**, **About**) apply immediately, including the eight theme previews, system theme, density, text size, interface language, auto-save, idle auto-lock, clipboard clear timer, and password masking. **Vault Settings** share the same sidebar layout (**General** & **Security**) with staged **Apply / Cancel** actions — metadata-only edits preserve existing KDBX minor versions (such as 4.1) and KDF parameters. The header also keeps quick light/dark switching alongside the Preferences button, and the main menu, context menus, submenus, and sort/filter popups share consistent vector icons.
 - **Optional Screen Capture Exclusion:** Under **Preferences → Privacy**, you can request OS-level exclusion from screenshots and screen recordings (`WDA_EXCLUDEFROMCAPTURE` on Windows; best-effort on macOS) while keeping the live RustPass window visible and interactive.
 - **macOS Native Polish:** Themed macOS title bar with centered active database filename (hidden when locked), native `Cmd`/`Option` shortcut labels, optional system language detection, and a local `RustPass.app` packaging script.
-- **Auto-Type Integration:** Windows `SendInput` Unicode keystroke emulation (`Ctrl+V`) with real `{CLEARFIELD}` support and strict placeholder validation. It types into the previously used window once the shortcut keys are released, and types nothing if Windows did not switch to it.
+- **External Sync Conflict Detection:** Watches open `.kdbx` files on disk (mtime, size, and SHA-256) for external modifications from Syncthing, Nextcloud, OneDrive, or mobile clients. Displays a non-blocking banner and a **Reload / Merge / Overwrite** dialog before saving over external changes; if a vault auto-locks while conflicted, RustPass auto-merges or writes an encrypted sibling `*.conflict-<timestamp>.kdbx` backup so nothing is lost.
+- **OS Session Lock & Suspend Protection:** Automatically locks unlocked vaults when the OS session locks (`Win+L` on Windows, D-Bus `Lock` on Linux) or the system enters sleep/suspend (`WM_POWERBROADCAST` / `PrepareForSleep`; macOS tracking in [#80](https://github.com/laurentvv/RustPass/issues/80)).
+- **Biometric Quick Unlock (Windows Hello):** Optional session-scoped quick unlock that keeps the composite key wrapped in RAM using DPAPI `CryptProtectMemory` and wipes it on exit — nothing is ever written to disk. Re-open a locked vault with Windows Hello PIN/biometrics without retyping a long master password (macOS Touch ID tracked in [#80](https://github.com/laurentvv/RustPass/issues/80)).
+- **Auto-Type & Global Auto-Type:** Windows `SendInput` Unicode keystroke emulation (`Ctrl+V`) and **Linux X11/Wayland** typing (`xdotool --file -` / `wtype -`, with secrets piped over stdin so they never appear in process arguments), plus **Global Auto-Type** (`Ctrl+Alt+A` on Windows) with KeePassXC-compatible window-title matching and an instant keyboard picker when multiple entries match. Supports `{CLEARFIELD}`, strict placeholder validation, and aborts if focus did not return to the target window.
+- **WebAuthn / FIDO2 Passkeys (`KPEX_PASSKEY_*`):** Pure-Rust **ES256 (P-256)** and **EdDSA (Ed25519)** passkeys stored in KeePassXC 2.7.7+-compatible `KPEX_PASSKEY_*` KDBX 4 attributes (private key PEM always stored protected in the inner stream and never displayed). Exposed over the encrypted browser IPC (`passkeys-register` and `passkeys-get`) with explicit GUI approval popups and a dedicated read-only **Passkey** card in the Entry Inspector.
 - **Timed Clipboard Clearing:** Configurable clipboard clearing timer (default 12s) with active countdown — a newer copy is never wiped.
 - **Protected GUI Clipboard:** Copy/cut from text fields uses the same timed clearing and Windows history/monitoring exclusions as the copy buttons. Native paste is supported. Automatic publication of selected text to the Linux PRIMARY selection is disabled.
 - **Idle Auto-Lock:** Unlocked vaults lock after configurable inactivity, saving unsaved edits first and closing the audit report and the vault settings; every close path (window ×, `Alt+F4`, tab ×, `Ctrl+N/W/Q`, menus) waits for a running save and confirms before discarding unsaved changes.
@@ -214,7 +218,7 @@
   sudo apt install libxkbcommon0 libxkbcommon-x11-0 libegl1 libgl1
   ```
 
-  File dialogs use the desktop portal (`xdg-desktop-portal`). Auto-Type is Windows only.
+  File dialogs use the desktop portal (`xdg-desktop-portal`). Linux Auto-Type uses `xdotool` (X11) or `wtype` (Wayland) when installed.
 
 ### Build from Source
 
@@ -472,12 +476,14 @@ $ rp read --profile dev rp://Monitoring/Grafana/API_TOKEN
 
 ## Browser Integration (`rustpass-proxy`)
 
-`rustpass-proxy` is a native messaging host communicating over standard input/output using length-prefixed `u32 LE` JSON packets:
+RustPass supports live **GUI ↔ Browser** auto-fill and **WebAuthn Passkeys** with the standard **KeePassXC-Browser** extension (Chrome, Edge, Firefox):
 
-1. **Manifest Generation:**
-   `rustpass-proxy --print-chromium-manifest` prints a ready-to-register manifest (register it under `HKCU\Software\Google\Chrome\NativeMessagingHosts\org.keepassxc.keepassxc_browser`).
-2. **Encrypted Channel (KeePassXC-Browser v7 protocol):**
-   `change-public-keys` performs a real X25519 key exchange (ephemeral server keypair per process, via `crypto_box`/NaCl box), and every later action — `associate`, `test-associate`, `get-databasehash`, `generate-password`, **`get-logins`** — travels inside a NaCl box (`base64(nonce || box(json))`, response nonce = client nonce + 1). Credentials are only ever emitted encrypted. Associations (id → idKey) are stored for the proxy process lifetime; plaintext responses require the explicit `RUSTPASS_ALLOW_PLAINTEXT_LOGINS=1` test opt-in (loudly warned on stderr).
+1. **One-Command Manifest Installer:**
+   Enable **Browser Integration** in **Preferences → Security** (or run `rustpass-proxy --install-manifest chrome|edge|firefox`) to register the Native Messaging host automatically. `rustpass-proxy --print-chromium-manifest` also prints the raw manifest JSON for manual setups.
+2. **Live GUI IPC Server (Named Pipe / Unix Domain Socket):**
+   When enabled, `rustpass` listens on the standard per-user KeePassXC browser pipe/socket (`org.keepassxc.KeePassXC.BrowserServer_*`) with automatic cohabitation conflict detection if KeePassXC is already running. `rustpass-proxy` relays `u32 LE` JSON Native Messaging frames directly to the unlocked GUI vault.
+3. **Encrypted Channel & GUI Approval Popups (KeePassXC-Browser v7 protocol):**
+   `change-public-keys` performs an ephemeral X25519 key exchange (`crypto_box`/NaCl box), and every subsequent action — `associate`, `test-associate`, `get-databasehash`, `generate-password`, `get-logins`, **`passkeys-register`**, and **`passkeys-get`** — travels encrypted (`base64(nonce || box(json))`, response nonce = client nonce + 1). Associations are persisted in the KDBX database, and every association, credential request, and passkey registration/assertion requires explicit user confirmation in the GUI. Plaintext responses are disabled by default and require the explicit `RUSTPASS_ALLOW_PLAINTEXT_LOGINS=1` test opt-in.
 
 ---
 
@@ -527,16 +533,18 @@ RustPass/
 ├── GLOSSARY.md              # Shared UI terminology reference across languages
 ├── src/
 │   ├── app.rs               # egui/eframe 0.38 desktop application loop
-│   ├── app/                 # Header and vault views (sidebar, list, detail) and start screens
-│   ├── audit.rs             # Security health audit scanner
-│   ├── autotype.rs          # Unicode Auto-Type sequence parser
+│   ├── app/                 # Header, vault views, browser IPC, OS lock & sync conflict modals
+│   ├── autotype/            # Unicode Auto-Type, Global Auto-Type hotkey, window matcher & Linux backend
+│   ├── biometric/           # Session-scoped biometric quick unlock (Windows Hello / DPAPI)
 │   ├── cli.rs               # CLI commands & argument parsing
 │   ├── crypto/              # Argon2id, AES, ChaCha20, and XML v2.0 KeyFiles
-│   ├── generator.rs         # CSPRNG & EFF Diceware passphrase generators
-│   ├── io.rs                # CSV & XML import/export engines
+│   ├── generator/           # CSPRNG & EFF Diceware passphrase generators
+│   ├── health/              # Security health audit scanner
+│   ├── io/                  # CSV & XML import/export engines
 │   ├── kdbx/                # KDBX 3.1 & 4.1 parsers, serializers, and block streams
-│   ├── proxy.rs             # Browser Native Messaging host
-│   ├── search.rs            # Structured search query parser
+│   ├── passkey/             # WebAuthn / FIDO2 ES256 & Ed25519 passkeys (KPEX_PASSKEY_*)
+│   ├── proxy/               # Browser Native Messaging host, manifest installer & IPC relay
+│   ├── search/              # Structured search query parser
 │   ├── layout.rs            # Sections of an entry, stored in its CustomData
 │   ├── links.rs             # Links between entries, stored in their CustomData
 │   ├── runner.rs            # Programs started with approved values, output masking
