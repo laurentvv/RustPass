@@ -881,22 +881,26 @@ impl EntryEditorModal {
         }
 
         let outside: Vec<String> = layout.outside(&self.draft).map(|a| a.key.clone()).collect();
-        {
+        let id = ui.make_persistent_id(("adding_field", self.draft.uuid));
+        let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        let adding = open || !self.new_attr_key.is_empty() || !self.new_attr_val.is_empty();
+        if !outside.is_empty() || adding {
             card(ui, palette, |ui| {
                 ui.spacing_mut().item_spacing.y = 7.;
                 ui.add_space(8.);
-                let id = ui.make_persistent_id(("adding_field", self.draft.uuid));
-                let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
                 ui.horizontal(|ui| {
                     if !outside.is_empty() {
                         if let Some(name) = &mut self.pending_section {
-                            let response = ui.add(
+                            let (_, done) = super::layout_editor::section_input(
+                                ui,
                                 egui::TextEdit::singleline(name)
                                     .id(id.with("name"))
                                     .hint_text(t.lay_new_section)
-                                    .desired_width((ui.available_width() - 165.).clamp(70., 320.)),
+                                    .desired_width((ui.available_width() - 220.).clamp(70., 320.)),
+                                palette,
+                                t,
                             );
-                            if response.lost_focus() {
+                            if done {
                                 self.finish_section_name();
                             }
                         } else if editable {
@@ -943,10 +947,12 @@ impl EntryEditorModal {
                         open = false;
                     }
                 }
-                ui.data_mut(|d| d.insert_temp(id, open));
                 ui.add_space(6.);
             });
+        } else if accent_button(ui, Some(Icon::Plus), t.lay_add_field, palette).clicked() {
+            open = true;
         }
+        ui.data_mut(|d| d.insert_temp(id, open));
         ui.add_space(4.0);
         let note = match self.sections {
             SectionSupport::Editable => {
@@ -2357,6 +2363,33 @@ mod tests {
             );
             assert_eq!(editor.draft.custom_attributes.len(), fields_before);
         }
+    }
+
+    #[test]
+    fn naming_all_fields_leaves_one_card_and_removing_an_empty_section_keeps_it() {
+        let ctx = egui::Context::default();
+        let palette = crate::ui::themes::apply_theme(&ctx, crate::settings::ThemeChoice::RelayDark);
+        let mut entry = Entry::new("Server");
+        entry.set_custom_attribute("Model", "R760", false);
+        let mut editor = open(&entry, KdbxVersion::default());
+        let cards = |editor: &mut EntryEditorModal| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(700.);
+                editor.ui_sections(ui, &palette, texts_en());
+            });
+            output.textures_delta.clear();
+            output.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == palette.bg_surface && r.stroke.color == palette.border)).count()
+        };
+        assert_eq!(cards(&mut editor), 1);
+        editor.pending_section = Some("Hardware".into());
+        editor.finish_section_name();
+        assert_eq!(cards(&mut editor), 1);
+        editor.change_layout(Change::AddSection, texts_en());
+        assert_eq!(cards(&mut editor), 2);
+        editor.change_layout(Change::FinishRename, texts_en());
+        editor.change_layout(Change::RemoveSection(1), texts_en());
+        assert_eq!(cards(&mut editor), 1);
+        assert_eq!(editor.draft.custom_attributes, entry.custom_attributes);
     }
 
     fn texts_en() -> &'static Texts {

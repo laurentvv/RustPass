@@ -69,6 +69,30 @@ pub const fn kinds(t: &'static Texts) -> [(LineKind, &'static str); 5] {
     ]
 }
 
+/// Keep the confirmation action inside the title field.
+pub(super) fn section_input(
+    ui: &mut egui::Ui,
+    field: egui::TextEdit<'_>,
+    palette: &VaultPalette,
+    t: &'static Texts,
+) -> (egui::Response, bool) {
+    egui::Frame::new()
+        .fill(palette.bg_canvas)
+        .stroke((1., palette.border))
+        .corner_radius(7.)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let response = ui.add(field.frame(egui::Frame::NONE));
+                let apply = icon_button(ui, Icon::Check, palette, t.dbs_apply);
+                let done = response.lost_focus() || apply.clicked();
+                (response, done)
+            })
+            .inner
+        })
+        .inner
+}
+
 struct Rename {
     target: Target,
     text: String,
@@ -116,15 +140,44 @@ impl LayoutEditor {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.set_min_height(30.0);
-            if self.renaming(target) {
-                change = self.rename_field(ui, 320.0);
-                return;
+            let editing = self.renaming(target);
+            if let Some(rename) = self.rename.as_mut().filter(|_| editing) {
+                let width = (ui.available_width() - 115.).clamp(70., 320.);
+                let field = egui::TextEdit::singleline(&mut rename.text).desired_width(width);
+                let (response, done) = section_input(ui, field, palette, t);
+                if std::mem::take(&mut rename.focus) {
+                    focus_selected(ui, &response, &rename.text);
+                    response.scroll_to_me(None);
+                }
+                change = done.then_some(Change::FinishRename);
+            } else {
+                ui.add_sized(
+                    [(ui.available_width() - 220.).clamp(48., 320.), 30.],
+                    egui::Label::new(semibold_text(title, 14.5).color(palette.text_primary))
+                        .halign(Align::Min)
+                        .truncate(),
+                );
             }
-            ui.label(semibold_text(title, 14.5).color(palette.text_primary));
             if !editable {
                 return;
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if !self.template
+                    && let Target::Section(index) = *target
+                {
+                    let tip = if layout.sections[index].fields.is_empty() {
+                        t.lay_delete_section
+                    } else {
+                        t.lay_remove_section
+                    };
+                    if icon_button(ui, Icon::Trash, palette, tip).clicked() {
+                        self.rename = None;
+                        change = Some(Change::RemoveSection(index));
+                    }
+                }
+                if editing {
+                    return;
+                }
                 let tip = fill(t.lay_section_menu, &[&title]);
                 let more = icon_button(ui, Icon::More, palette, &tip);
                 egui::Popup::menu(&more).show(|ui| {
