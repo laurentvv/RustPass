@@ -1,15 +1,8 @@
-//! Render inactive blocks with the vault renderer. Only the focused block edits source.
+//! A single editable Markdown buffer. Decorations preserve character indices,
+//! including the delimiters that reappear at the caret.
 use super::*;
 use crate::ui::fonts::semibold;
-use crate::ui::markdown::render_markdown_preview;
-use egui::text::{LayoutJob, TextFormat};
-use std::ops::Range;
-
-#[derive(Clone)]
-struct Active {
-    range: Range<usize>,
-    fresh: bool,
-}
+use egui::text::{CCursor, LayoutJob, TextFormat};
 
 pub(super) fn show(
     ui: &mut egui::Ui,
@@ -18,195 +11,184 @@ pub(super) fn show(
     height: f32,
     entry: Uuid,
 ) {
-    let id = ui.make_persistent_id(("live_notes", entry));
-    let mut active = ui
-        .ctx()
-        .data(|data| data.get_temp::<Active>(id))
-        .filter(|a| notes.get(a.range.clone()).is_some());
-    let mut clicked = None;
-    let mut change = None;
-    egui::Frame::group(ui.style())
-        .fill(palette.bg_surface)
-        .inner_margin(egui::Margin::same(8))
+    let id = egui::Id::unique(("relay_note", entry));
+    let focused = ui.memory(|m| m.has_focus(id));
+    let caret = egui::TextEdit::load_state(ui.ctx(), id)
+        .and_then(|s| s.cursor.char_range())
+        .filter(|_| focused)
+        .map(|r| r.primary.index.0);
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    egui::Frame::NONE
+        .fill(palette.bg_canvas)
+        .inner_margin(12.)
+        .stroke(egui::Stroke::new(
+            1.,
+            if focused {
+                palette.accent
+            } else {
+                palette.border
+            },
+        ))
+        .corner_radius(9.)
         .show(ui, |ui| {
-            let height = (height - 18.0).max(24.0);
+            let height = (height - 26.).max(24.);
             egui::ScrollArea::vertical()
-                .id_salt(id)
+                .id_salt(id.with("scroll"))
                 .max_height(height)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let mut ranges = Vec::new();
-                    if let Some(a) = &active {
-                        blocks(&notes[..a.range.start], 0, &mut ranges);
-                        ranges.push(a.range.clone());
-                        blocks(&notes[a.range.end..], a.range.end, &mut ranges);
-                    } else {
-                        blocks(notes, 0, &mut ranges);
+                    let mut marks = Vec::new();
+                    let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
+                        marks.clear();
+                        let mut job = styled_notes(
+                            text.as_str(),
+                            palette,
+                            body.clone(),
+                            caret,
+                            &mut marks,
+                            ui,
+                            width,
+                        );
+                        job.wrap.max_width = width;
+                        ui.painter().layout_job(job)
+                    };
+                    let out = egui::TextEdit::multiline(notes)
+                        .id(id)
+                        .frame(egui::Frame::NONE)
+                        .margin(0)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(1)
+                        .min_size(egui::vec2(0., height))
+                        .layouter(&mut layout)
+                        .show(ui);
+                    let next = out
+                        .cursor_range
+                        .filter(|_| out.response.has_focus())
+                        .map(|r| r.primary.index.0);
+                    if next != caret {
+                        ui.ctx().request_repaint();
                     }
-                    let append = notes.len()..notes.len();
-                    if ranges.last() != Some(&append) {
-                        ranges.push(append.clone());
-                    }
-                    let top = ui.cursor().top();
-                    for range in ranges {
-                        let source = &notes[range.clone()];
-                        if let Some(a) = active.as_mut().filter(|a| a.range == range) {
-                            let mut draft = Zeroizing::new(source.to_owned());
-                            if a.fresh {
-                                // Never carry selection or undo history to a different block.
-                                egui::TextEdit::store_state(ui.ctx(), id, Default::default());
-                                ui.ctx().memory_mut(|m| m.request_focus(id));
-                                a.fresh = false;
+                    let painter = ui.painter().with_clip_rect(out.text_clip_rect);
+                    for (index, mark) in marks {
+                        let pos = out
+                            .galley
+                            .pos_from_cursor(CCursor::new(index))
+                            .translate(out.galley_pos.to_vec2());
+                        let center = egui::pos2(out.galley_pos.x + 8., pos.center().y);
+                        let rect = egui::Rect::from_center_size(center, egui::vec2(14., 14.));
+                        if !painter.clip_rect().intersects(rect) {
+                            continue;
+                        }
+                        match mark {
+                            Mark::Task(byte, checked) => {
+                                let fill = if checked {
+                                    palette.accent
+                                } else {
+                                    palette.bg_canvas
+                                };
+                                painter.rect_filled(rect, 3., fill);
+                                painter.rect_stroke(
+                                    rect,
+                                    3.,
+                                    egui::Stroke::new(1., palette.accent),
+                                    egui::StrokeKind::Inside,
+                                );
+                                if checked {
+                                    painter.add(egui::Shape::line(
+                                        vec![
+                                            center + egui::vec2(-4., 0.),
+                                            center + egui::vec2(-1., 3.),
+                                            center + egui::vec2(4., -3.),
+                                        ],
+                                        egui::Stroke::new(1.6, palette.on_accent),
+                                    ));
+                                }
+                                if ui
+                                    .interact(rect, id.with(("task", index)), egui::Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                    && !out.response.changed()
+                                {
+                                    notes.replace_range(
+                                        byte..byte + 1,
+                                        if checked { " " } else { "x" },
+                                    );
+                                    ui.ctx().request_repaint();
+                                }
                             }
-                            let response = edit(ui, &mut draft, palette, id);
-                            if response.changed() {
-                                change = Some((range, draft));
+                            Mark::Bullet => {
+                                painter.circle_filled(center, 2.5, palette.accent);
                             }
-                            if !response.has_focus() && !ui.input(|i| i.pointer.primary_down()) {
-                                active = None;
-                                ui.ctx().request_repaint();
+                            Mark::Quote => {
+                                painter.vline(
+                                    center.x - 5.,
+                                    pos.y_range(),
+                                    egui::Stroke::new(3., palette.accent),
+                                );
                             }
-                        } else {
-                            let row_id = id.with(range.start);
-                            let response = ui
-                                .scope(|ui| {
-                                    ui.set_width(ui.available_width());
-                                    if source.trim().is_empty() {
-                                        let remaining = if range == append {
-                                            height - (ui.cursor().top() - top)
-                                        } else {
-                                            0.0
-                                        };
-                                        ui.set_min_height(
-                                            remaining
-                                                .max(ui.text_style_height(&egui::TextStyle::Body)),
-                                        );
-                                    } else {
-                                        // Only the editing target handles clicks here, including on links.
-                                        let opacity = ui.opacity();
-                                        ui.disable();
-                                        ui.set_opacity(opacity);
-                                        render_markdown_preview(ui, source, palette, row_id);
-                                    }
-                                })
-                                .response;
-                            if ui
-                                .interact(response.rect, row_id, egui::Sense::click())
-                                .on_hover_cursor(egui::CursorIcon::Text)
-                                .clicked()
-                            {
-                                clicked = Some(range);
+                            Mark::Rule => {
+                                painter.hline(
+                                    out.text_clip_rect.x_range(),
+                                    center.y,
+                                    egui::Stroke::new(1., palette.border),
+                                );
                             }
                         }
                     }
+                    if !out.response.has_focus() {
+                        let mut state = out.state;
+                        state.clear_undoer();
+                        state.store(ui.ctx(), id);
+                    }
                 });
         });
-    if let Some((range, draft)) = change {
-        let updated = replace(notes, range, &draft);
-        if let Some(a) = &mut active {
-            a.range = updated;
-        }
-        // A simultaneous paste may have invalidated the clicked byte offsets.
-        clicked = None;
-    }
-    if let Some(range) = clicked {
-        active = Some(Active { range, fresh: true });
-        ui.ctx().request_repaint();
-    }
-    ui.ctx().data_mut(|data| {
-        if let Some(active) = active {
-            data.insert_temp(id, active);
-        } else {
-            data.remove::<Active>(id);
-            data.remove::<egui::text_edit::TextEditState>(id);
-        }
-    });
 }
 
-// Keep surrounding whitespace and CRLF intact. Clicking below the last block alone
-// must never add a newline or mark the entry dirty.
-fn replace(notes: &mut String, range: Range<usize>, draft: &str) -> Range<usize> {
-    if range.start == notes.len() && !notes.is_empty() && !draft.is_empty() {
-        let newline = if notes.contains("\r\n") { "\r\n" } else { "\n" };
-        if !notes.ends_with('\n') {
-            notes.push_str(newline);
-        }
-        if !notes.ends_with("\n\n") && !notes.ends_with("\n\r\n") {
-            notes.push_str(newline);
-        }
-        let start = notes.len();
-        notes.push_str(draft);
-        return start..notes.len();
-    }
-    let start = range.start;
-    notes.replace_range(range, draft);
-    start..start + draft.len()
+enum Mark {
+    Task(usize, bool),
+    Bullet,
+    Quote,
+    Rule,
 }
 
-// Identify editable source spans without reconstructing text from the preview AST.
-fn blocks(source: &str, offset: usize, out: &mut Vec<Range<usize>>) {
-    let mut lines = source.split_inclusive('\n').peekable();
-    let mut cursor = offset;
-    while let Some(first) = lines.next() {
-        let start = cursor;
-        cursor += first.len();
-        let head = first.trim();
-        let mut last = first;
-        if head.starts_with("```") {
-            for next in lines.by_ref() {
-                cursor += next.len();
-                last = next;
-                if next.trim_start().starts_with("```") {
-                    break;
-                }
-            }
-        } else if head.starts_with('>') || head.contains('|') {
-            let quote = head.starts_with('>');
-            while let Some(next) = lines.next_if(|s| {
-                if quote {
-                    s.trim_start().starts_with('>')
-                } else {
-                    s.contains('|')
-                }
-            }) {
-                cursor += next.len();
-                last = next;
-            }
-        }
-        let ending = last.len() - last.trim_end_matches(['\n', '\r']).len();
-        // The suffix of an active range starts with its own line ending.
-        if !(offset > 0 && start == offset && first.len() == ending) {
-            out.push(start..cursor - ending);
-        }
+// Keep the original text for TextEdit's selection, copy and undo operations.
+fn hidden(base: &TextFormat) -> TextFormat {
+    TextFormat {
+        font_id: egui::FontId::proportional(0.1),
+        color: egui::Color32::TRANSPARENT,
+        line_height: base.line_height,
+        ..Default::default()
     }
 }
 
-fn edit(
-    ui: &mut egui::Ui,
-    notes: &mut String,
+fn cells(row: &str) -> Option<Vec<&str>> {
+    let inner = row.strip_prefix('|')?.strip_suffix('|')?;
+    if inner.contains("\\|") || inner.matches('|').count() >= 12 {
+        return None;
+    }
+    Some(inner.split('|').collect())
+}
+fn divider(row: &str) -> bool {
+    cells(row).is_some_and(|parts| {
+        parts.iter().all(|part| {
+            let s = part.trim().trim_matches(':');
+            !s.is_empty() && s.bytes().all(|b| b == b'-')
+        })
+    })
+}
+
+fn styled_notes(
+    source: &str,
     palette: &VaultPalette,
-    id: egui::Id,
-) -> egui::Response {
-    let body = egui::TextStyle::Body.resolve(ui.style());
-    let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
-        let mut job = styled_notes(text.as_str(), palette, body.clone());
-        job.wrap.max_width = width;
-        ui.painter().layout_job(job)
-    };
-    ui.add(
-        egui::TextEdit::multiline(notes)
-            .id(id)
-            .desired_rows(1)
-            .desired_width(f32::INFINITY)
-            .layouter(&mut layout),
-    )
-}
-
-// The read-only renderer trims whitespace and substitutes images. TextEdit needs every
-// character, including unfinished delimiters, for selection, undo and IME cursor positions.
-fn styled_notes(source: &str, palette: &VaultPalette, font_id: egui::FontId) -> LayoutJob {
+    font_id: egui::FontId,
+    caret: Option<usize>,
+    marks: &mut Vec<(usize, Mark)>,
+    ui: &egui::Ui,
+    width: f32,
+) -> LayoutJob {
     let mut job = LayoutJob::default();
     let body = TextFormat {
+        line_height: Some(font_id.size + 8.),
         font_id,
         color: palette.text_primary,
         ..Default::default()
@@ -214,60 +196,152 @@ fn styled_notes(source: &str, palette: &VaultPalette, font_id: egui::FontId) -> 
     let mut code = body.clone();
     code.font_id.family = egui::FontFamily::Monospace;
     code.background = palette.soft_surface();
+    code.color = palette.accent;
     let mut fenced = false;
-    for (index, line) in source.split('\n').enumerate() {
-        if index > 0 {
-            job.append("\n", 0.0, body.clone());
+    let mut table = 0;
+    let mut offset = 0;
+    let mut lines = source.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        if offset > 0 {
+            let mut newline = body.clone();
+            if line.is_empty() {
+                newline.line_height = Some(8.);
+            }
+            job.append("\n", 0., newline);
         }
+        let count = line.chars().count();
+        let local = caret
+            .and_then(|n| n.checked_sub(offset))
+            .filter(|n| *n <= count)
+            .map(|n| line.char_indices().nth(n).map_or(line.len(), |(i, _)| i));
+        let index = offset;
+        offset += count + 1;
         let start = line.trim_start();
         if start.starts_with("```") {
+            table = 0;
             fenced = !fenced;
             let mut fence = code.clone();
-            fence.color = palette.text_muted;
-            job.append(line, 0.0, fence);
-        } else if fenced {
-            job.append(line, 0.0, code.clone());
-        } else {
-            let mut style = body.clone();
-            let hashes = start.bytes().take_while(|&b| b == b'#').count();
-            let mut marker = 0;
-            if (1..=4).contains(&hashes) && start[hashes..].starts_with(' ') {
-                style.font_id.family = semibold();
-                style.font_id.size += [9.0, 6.0, 4.0, 2.0][hashes - 1];
-                marker = hashes + 1;
-            } else if start.starts_with('>') {
-                style.italics = true;
-                style.color = palette.text_muted;
-                marker = 1;
-            } else if start.starts_with("- ") || start.starts_with("* ") {
-                marker = 2;
-                let item = &start[2..];
-                if item.starts_with("[x] ") || item.starts_with("[X] ") {
-                    marker += 4;
-                    style.color = palette.text_muted;
-                    style.strikethrough = egui::Stroke::new(1.0, style.color);
-                } else if item.starts_with("[ ] ") {
-                    marker += 4;
-                }
+            if local.is_none() {
+                fence = hidden(&body);
+                fence.line_height = Some(5.);
             }
-            let cut = line.len() - start.len() + marker;
-            if cut > 0 {
-                let mut prefix = body.clone();
-                prefix.color = palette.accent;
-                job.append(&line[..cut], 0.0, prefix);
-            }
-            inline(&mut job, &line[cut..], &style, &code, palette);
+            job.append(line, 0., fence);
+            continue;
         }
+        if fenced {
+            job.append(line, 0., code.clone());
+            continue;
+        }
+        let row = cells(line);
+        let header = row.is_some() && lines.peek().is_some_and(|l| divider(l));
+        if header || row.is_none() {
+            table = row.as_ref().map_or(0, Vec::len);
+        }
+        if let Some(parts) = row
+            && parts.len() == table
+            && local.is_none()
+        {
+            if divider(line) {
+                let mut fmt = hidden(&body);
+                fmt.line_height = Some(6.);
+                marks.push((index, Mark::Rule));
+                job.append(line, 0., fmt);
+                continue;
+            }
+            let mut fmt = body.clone();
+            fmt.line_height = Some(28.);
+            if header {
+                fmt.font_id.family = semibold();
+                fmt.color = palette.accent;
+            }
+            let col = (width - 12.) / table as f32;
+            let widths = ui.fonts_mut(|fonts| {
+                parts
+                    .iter()
+                    .map(|part| {
+                        fonts
+                            .layout_no_wrap((*part).to_owned(), fmt.font_id.clone(), fmt.color)
+                            .size()
+                            .x
+                    })
+                    .collect::<Vec<_>>()
+            });
+            if widths.iter().all(|w| *w + 4. < col) {
+                let mut gap = 0.;
+                for (part, w) in parts.iter().zip(widths) {
+                    job.append("|", gap, hidden(&body));
+                    job.append(part, 0., fmt.clone());
+                    gap = col - w;
+                }
+                job.append("|", 0., hidden(&body));
+                continue;
+            }
+        }
+        let mut style = body.clone();
+        let hashes = start.bytes().take_while(|&b| b == b'#').count();
+        let indent = line.len() - start.len();
+        let mut marker = 0;
+        let mut mark = None;
+        if (1..=6).contains(&hashes) && start[hashes..].starts_with(' ') {
+            style.font_id.family = semibold();
+            style.font_id.size += [9., 6., 4., 2., 1., 0.][hashes - 1];
+            style.line_height = Some(style.font_id.size + 10.);
+            marker = hashes + 1;
+        } else if start.starts_with('>') {
+            style.color = palette.text_muted;
+            marker = if start.starts_with("> ") { 2 } else { 1 };
+            mark = Some(Mark::Quote);
+        } else if start.starts_with("- ") || start.starts_with("* ") {
+            marker = 2;
+            let item = &start[2..];
+            let checked = item.starts_with("[x] ") || item.starts_with("[X] ");
+            if checked || item.starts_with("[ ] ") {
+                marker += 4;
+                mark = Some(Mark::Task(job.text.len() + indent + 3, checked));
+                if checked {
+                    style.color = palette.text_muted;
+                    style.strikethrough = egui::Stroke::new(1., style.color);
+                }
+            } else {
+                mark = Some(Mark::Bullet);
+            }
+        }
+        let cut = indent + marker;
+        if indent > 0 {
+            job.append(&line[..indent], 0., body.clone());
+        }
+        if marker > 0 {
+            let show = local.is_some_and(|n| n < cut);
+            let mut fmt = if show { body.clone() } else { hidden(&body) };
+            if show {
+                fmt.color = palette.accent;
+            }
+            let gap = if !show && let Some(m) = mark {
+                marks.push((index, m));
+                22.
+            } else {
+                0.
+            };
+            job.append(&line[indent..cut], gap, fmt);
+        }
+        inline(
+            &mut job,
+            &line[cut..],
+            &style,
+            &code,
+            palette,
+            local.and_then(|n| n.checked_sub(cut)),
+        );
     }
     job
 }
-
 fn inline(
     job: &mut LayoutJob,
     line: &str,
     base: &TextFormat,
     code: &TextFormat,
     palette: &VaultPalette,
+    caret: Option<usize>,
 ) {
     let mut syntax = base.clone();
     syntax.color = palette.text_muted;
@@ -319,10 +393,18 @@ fn inline(
             suffix += url.len() + 2;
         }
         job.append(&rest[..pos], 0.0, base.clone());
-        job.append(open, 0.0, syntax.clone());
+        let begin = line.len() - rest.len() + pos;
+        let visible =
+            caret.is_some_and(|n| (begin..=begin + open.len() + value.len() + suffix).contains(&n));
+        let delimiter = if visible {
+            syntax.clone()
+        } else {
+            hidden(base)
+        };
+        job.append(open, 0., delimiter.clone());
         job.append(value, 0.0, style);
         let end = open.len() + value.len();
-        job.append(&tail[end..end + suffix], 0.0, syntax.clone());
+        job.append(&tail[end..end + suffix], 0.0, delimiter);
         rest = &tail[end + suffix..];
         from = 0;
     }
@@ -333,51 +415,21 @@ fn inline(
 mod tests {
     use super::*;
 
-    #[test]
-    fn table_fence_quote_and_task_have_independent_edit_ranges() {
-        let source = "# Heading\r\n\r\n| A | B |\r\n|---|---|\r\n| α | β |\r\n```sh\r\n\r\n# code\r\n```\r\n> a\r\n> b\r\n- [ ] task\r\n";
-        let mut ranges = Vec::new();
-        blocks(source, 0, &mut ranges);
-        let parts: Vec<_> = ranges.iter().map(|r| &source[r.clone()]).collect();
-        assert_eq!(
-            parts,
-            [
-                "# Heading",
-                "",
-                "| A | B |\r\n|---|---|\r\n| α | β |",
-                "```sh\r\n\r\n# code\r\n```",
-                "> a\r\n> b",
-                "- [ ] task"
-            ]
-        );
-        let mut edited = source.to_owned();
-        let span = replace(&mut edited, ranges[2].clone(), "Žinutė\n\n**new**");
-        assert_eq!(&edited[span.clone()], "Žinutė\n\n**new**");
-        assert_eq!(edited, source.replace(parts[2], "Žinutė\n\n**new**"));
-        let mut suffix = Vec::new();
-        blocks(&edited[span.end..], span.end, &mut suffix);
-        assert_eq!(&edited[suffix[0].clone()], parts[3]);
-    }
-
-    #[test]
-    fn adding_a_paragraph_preserves_existing_line_endings() {
-        for (source, expected) in [
-            ("", "abc"),
-            ("first", "first\n\nabc"),
-            ("first\r\n", "first\r\n\r\nabc"),
-            ("first\n\n", "first\n\nabc"),
-        ] {
-            let mut notes = source.to_owned();
-            let end = notes.len();
-            let span = replace(&mut notes, end..end, "a");
-            replace(&mut notes, span, "abc");
-            assert_eq!(notes, expected);
-        }
-    }
-
     fn layout(text: &str) -> LayoutJob {
         let palette = crate::ui::themes::resolve_palette(crate::settings::ThemeChoice::RelayDark);
-        styled_notes(text, &palette, egui::FontId::proportional(14.0))
+        let mut result = LayoutJob::default();
+        egui::__run_test_ui(|ui| {
+            result = styled_notes(
+                text,
+                &palette,
+                egui::FontId::proportional(14.),
+                None,
+                &mut vec![],
+                ui,
+                650.,
+            );
+        });
+        result
     }
 
     #[test]
@@ -405,5 +457,109 @@ mod tests {
             format("**literal**").font_id.family,
             egui::FontFamily::Monospace
         );
+    }
+
+    #[test]
+    fn only_the_expression_at_the_caret_exposes_delimiters() {
+        let palette = crate::ui::themes::resolve_palette(crate::settings::ThemeChoice::RelayDark);
+        egui::__run_test_ui(|ui| {
+            let source = "Ž **bold** and `code`";
+            let job = styled_notes(
+                source,
+                &palette,
+                egui::FontId::proportional(14.),
+                Some(5),
+                &mut vec![],
+                ui,
+                650.,
+            );
+            assert_eq!(job.text, source);
+            for section in &job.sections {
+                let part = &job.text[section.byte_range.start.0..section.byte_range.end.0];
+                if part == "**" {
+                    assert_ne!(section.format.color, egui::Color32::TRANSPARENT);
+                }
+                if part == "`" {
+                    assert_eq!(section.format.color, egui::Color32::TRANSPARENT);
+                }
+            }
+        });
+    }
+    #[test]
+    fn decorations_keep_the_buffer_and_utf8_task_offset_intact() {
+        let palette = crate::ui::themes::resolve_palette(crate::settings::ThemeChoice::RelayDark);
+        egui::__run_test_ui(|ui| {
+            let mut source = "Žodis **bold**
+
+- [x] done
+> quote
+| A | B |
+|---|---|
+| a | b |
+```sh
+- [ ] literal
+```"
+            .to_owned();
+            let mut marks = Vec::new();
+            let job = styled_notes(
+                &source,
+                &palette,
+                egui::FontId::proportional(14.),
+                None,
+                &mut marks,
+                ui,
+                650.,
+            );
+            assert_eq!(job.text, source);
+            assert_eq!(marks.len(), 3);
+            let Mark::Task(byte, true) = marks[0].1 else {
+                panic!()
+            };
+            assert_eq!(&source[byte..byte + 1], "x");
+            let original = source.clone();
+            show(ui, &mut source, &palette, 340., Uuid::nil());
+            assert_eq!(source, original);
+        });
+    }
+    #[test]
+    fn replace_and_undo_across_markdown_blocks() {
+        let ctx = egui::Context::default();
+        let palette = crate::ui::themes::resolve_palette(crate::settings::ThemeChoice::RelayDark);
+        let entry = Uuid::nil();
+        let id = egui::Id::unique(("relay_note", entry));
+        let original = "Žinutė **bold**\n\n- [x] done\n> quote";
+        let mut notes = original.to_owned();
+        let frame = |notes: &mut String, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(ui, notes, &palette, 360., entry));
+            output.textures_delta.clear();
+        };
+        frame(&mut notes, vec![]);
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame(&mut notes, vec![]);
+        let mut state = egui::TextEdit::load_state(&ctx, id).unwrap();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                CCursor::new(7usize),
+                CCursor::end_of_str(original),
+            )));
+        state.store(&ctx, id);
+        frame(&mut notes, vec![egui::Event::Text("nauja".into())]);
+        assert_eq!(notes, "Žinutė nauja");
+        frame(
+            &mut notes,
+            vec![egui::Event::Key {
+                key: egui::Key::Z,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+        );
+        assert_eq!(notes, original);
     }
 }
