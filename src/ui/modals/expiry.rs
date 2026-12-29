@@ -249,7 +249,8 @@ fn calendar(
         .find(|&day| choose(expiry, *month, day).is_some())?;
     let mut selection = None;
     let now = today.date();
-    for row in 0..((days + offset + 6) / 7) {
+    // Reserve six weeks so an upward-opening popup keeps its arrows under the pointer.
+    for row in 0..6 {
         ui.horizontal(|ui| {
             for col in 0..7 {
                 let day = row * 7 + col + 1 - offset;
@@ -344,11 +345,11 @@ mod tests {
             output.textures_delta.clear();
             output.shapes
         };
-        for target in ["2027-01-28", "29"] {
-            for _ in 0..3 {
-                frame(vec![]);
-            }
-            let pos = frame(vec![])
+        for _ in 0..3 {
+            frame(vec![]);
+        }
+        let locate = |shapes: &[egui::epaint::ClippedShape], target: &str| {
+            shapes
                 .iter()
                 .find_map(|s| match &s.shape {
                     egui::Shape::Text(text) if text.galley.text() == target => {
@@ -356,7 +357,10 @@ mod tests {
                     }
                     _ => None,
                 })
-                .expect("visible control");
+                .unwrap_or_else(|| panic!("missing {target}"))
+        };
+        let field = locate(&frame(vec![]), "2027-01-28");
+        let mut click = |pos: egui::Pos2| {
             frame(vec![egui::Event::PointerMoved(pos)]);
             for pressed in [true, false] {
                 frame(vec![egui::Event::PointerButton {
@@ -366,7 +370,27 @@ mod tests {
                     modifiers: egui::Modifiers::NONE,
                 }]);
             }
+            for _ in 0..3 {
+                frame(vec![]);
+            }
+            frame(vec![])
+        };
+        let mut shapes = click(field);
+        // The popup opens above the field. Keep clicking the same points across
+        // four-, five- and six-week months, allowing the popup to settle each time.
+        let y = locate(&shapes, "January").y;
+        let prev = egui::pos2(locate(&shapes, "Mo").x, y);
+        let next = egui::pos2(locate(&shapes, "Su").x, y);
+        for (pos, months) in [
+            (next, ["February", "March", "April", "May"]),
+            (prev, ["April", "March", "February", "January"]),
+        ] {
+            for name in months {
+                shapes = click(pos);
+                assert_eq!(locate(&shapes, name).y, y, "{name}");
+            }
         }
+        click(locate(&shapes, "29"));
         assert_eq!(date.iso8601(), "2027-01-29T13:39:11Z");
     }
 
