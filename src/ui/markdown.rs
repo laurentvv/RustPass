@@ -379,6 +379,58 @@ pub(crate) fn language_label(info: &str) -> &str {
     }
 }
 
+/// The app's ClipboardOutput hook routes CopyText through its timed clipboard.
+pub(crate) fn code_caption(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    anchor: egui::Pos2,
+    label: &str,
+    code: &str,
+    p: &VaultPalette,
+) {
+    let text = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(11.5),
+        p.text_muted,
+    );
+    let rect = egui::Align2::RIGHT_TOP.anchor_size(anchor, text.size());
+    let hit = rect.expand2(vec2(7., 5.));
+    let mut color = p.text_muted;
+    if !code.is_empty() {
+        let response = ui
+            .interact(hit, id, Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        // Keep the underlying editor from revealing the fence before release.
+        if response.is_pointer_button_down_on() {
+            response.request_focus();
+        }
+        if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
+            ui.painter().rect_filled(
+                hit,
+                4.,
+                mix(
+                    code_surface(p),
+                    p.accent,
+                    if response.is_pointer_button_down_on() {
+                        0.25
+                    } else {
+                        0.13
+                    },
+                ),
+            );
+            color = p.accent;
+        }
+        if response.clicked() {
+            ui.ctx().copy_text(code.to_owned());
+            if response.hovered() {
+                response.surrender_focus();
+            }
+        }
+    }
+    ui.painter()
+        .galley_with_override_text_color(rect.min, text, color);
+}
+
 pub(crate) fn code_surface(p: &VaultPalette) -> Color32 {
     mix(
         p.bg_canvas,
@@ -623,23 +675,19 @@ pub fn render_markdown_preview(
                     egui::Frame::NONE
                         .fill(code_surface(palette))
                         .corner_radius(8.0)
-                        .inner_margin(egui::Margin::symmetric(14, 11))
+                        .inner_margin(egui::Margin::same(12))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             let label = language_label(lang);
                             if !label.is_empty() {
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(label)
-                                                    .size(11.5)
-                                                    .color(palette.text_muted),
-                                            )
-                                            .truncate(),
-                                        );
-                                    },
+                                let (_, row) = ui.allocate_space(vec2(ui.available_width(), 16.));
+                                code_caption(
+                                    ui,
+                                    ui.make_persistent_id(("code_caption", idx)),
+                                    row.right_top(),
+                                    label,
+                                    code,
+                                    palette,
                                 );
                             }
                             let mut job = egui::text::LayoutJob::default();

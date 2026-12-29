@@ -2,7 +2,7 @@
 //! including the delimiters that reappear at the caret.
 use super::*;
 use crate::ui::fonts::semibold;
-use crate::ui::markdown::{append_code, code_surface, language_label};
+use crate::ui::markdown::{append_code, code_caption, code_surface, language_label};
 use egui::text::{CCursor, LayoutJob, TextFormat};
 
 pub(super) fn show(
@@ -75,7 +75,12 @@ pub(super) fn show(
                             .galley
                             .pos_from_cursor(CCursor::new(index))
                             .translate(out.galley_pos.to_vec2());
-                        if let Mark::Code { end, label } = &mark {
+                        if let Mark::Code {
+                            end,
+                            label,
+                            content,
+                        } = &mark
+                        {
                             let bottom = out.galley.pos_from_cursor(CCursor::new(*end)).bottom()
                                 + out.galley_pos.y;
                             let rect = egui::Rect::from_min_max(
@@ -89,12 +94,14 @@ pub(super) fn show(
                                     code_surface(palette),
                                 ));
                                 if !label.is_empty() {
-                                    painter.with_clip_rect(rect.shrink(3.)).text(
-                                        rect.right_top() + egui::vec2(-13., 9.),
-                                        egui::Align2::RIGHT_CENTER,
+                                    let anchor = rect.right_top() + egui::vec2(-12., 12.);
+                                    code_caption(
+                                        ui,
+                                        id.with(("code_caption", index)),
+                                        anchor,
                                         label,
-                                        egui::FontId::proportional(11.5),
-                                        palette.text_muted,
+                                        &notes[content.clone()],
+                                        palette,
                                     );
                                 }
                             }
@@ -180,7 +187,11 @@ pub(super) fn show(
 }
 
 enum Mark {
-    Code { end: usize, label: String },
+    Code {
+        end: usize,
+        label: String,
+        content: Range<usize>,
+    },
     Task(usize, bool),
     Bullet,
     Quote,
@@ -501,11 +512,21 @@ fn styled_notes(
             } else {
                 // Look ahead once per opening fence. Each block is scanned at most twice.
                 let mut end = index + count;
+                let from = (job.text.len() + line.len() + 1).min(source.len());
+                let mut until = from;
+                let mut next_start = from;
                 for next in lines.clone() {
                     end += 1 + next.chars().count();
                     if next.trim_start().starts_with("```") {
+                        if until > from && source.as_bytes()[until - 1] == b'\r' {
+                            until -= 1;
+                        }
                         break;
                     }
+                    // Preserve indentation and internal line endings, but exclude
+                    // the newline separating the final line from its fence.
+                    until = next_start + next.len();
+                    next_start = until + 1;
                 }
                 let active = caret.is_some_and(|n| (index..=end).contains(&n));
                 let lang = language_label(info);
@@ -514,7 +535,14 @@ fn styled_notes(
                 } else {
                     lang.chars().take(24).collect()
                 };
-                marks.push((index, Mark::Code { end, label }));
+                marks.push((
+                    index,
+                    Mark::Code {
+                        end,
+                        label,
+                        content: from..until,
+                    },
+                ));
                 fenced = Some((lang, active));
                 active
             };
@@ -1093,5 +1121,57 @@ mod tests {
             .map(|s| s.format.line_height)
             .collect();
         assert_eq!(fences, [Some(10.), Some(10.)]);
+    }
+    #[test]
+    fn caption_copies_only_the_clicked_block_without_entering_edit_mode() {
+        let ctx = egui::Context::default();
+        let p = crate::ui::themes::resolve_palette(crate::settings::ThemeChoice::RelayDark);
+        let entry = Uuid::nil();
+        let original = "Žinutė\n```sh\nother\n```\n\n```shell\r\n  echo Žodis\r\n\r\n  echo test\r\n```\r\nAfter";
+        let mut notes = original.to_owned();
+        let offset = original[..original.find("```shell").unwrap()]
+            .chars()
+            .count();
+        let editor = egui::Id::unique(("relay_note", entry));
+        let caption = editor.with(("code_caption", offset));
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(800., 520.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| show(ui, &mut notes, &p, 420., entry, texts(Language::English)),
+            );
+            out.textures_delta.clear();
+            out.platform_output
+        };
+        frame(vec![]);
+        frame(vec![]);
+        let pos = ctx.read_response(caption).unwrap().rect.center();
+        let hover = frame(vec![egui::Event::PointerMoved(pos)]);
+        assert_eq!(hover.cursor_icon, egui::CursorIcon::PointingHand);
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![click(true)]);
+        let out = frame(vec![click(false)]);
+        let copied = out
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(copied, ["  echo Žodis\r\n\r\n  echo test"]);
+        assert!(!ctx.memory(|m| m.has_focus(editor)));
+        assert_eq!(notes, original);
     }
 }
