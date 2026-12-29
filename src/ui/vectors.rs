@@ -115,6 +115,8 @@ icons! {
     ],
     ArrowLeft => [Path("M19 12H5M12 19l-7-7 7-7")],
     ExternalLink => [Path("M7 7h10v10M7 17 17 7")],
+    Calendar => [Rect(3.0, 5.0, 18.0, 16.0, 2.0), Path("M8 3v4M16 3v4M3 10h18")],
+    ChevronLeft => [Path("m15 18-6-6 6-6")],
     ChevronRight => [Path("m9 18 6-6-6-6")],
     ChevronUp => [Path("m6 15 6-6 6 6")],
     ChevronDown => [Path("m6 9 6 6 6-6")],
