@@ -66,7 +66,9 @@ pub(super) fn show(
                     if next != caret {
                         ui.ctx().request_repaint();
                     }
-                    let painter = ui.painter().with_clip_rect(out.text_clip_rect);
+                    // TextEdit clips glyphs to the measured text. Block decorations
+                    // span the full editor even when all the lines are short.
+                    let painter = ui.painter().with_clip_rect(out.response.rect);
                     let mut cell_change = None;
                     for (index, mark) in marks {
                         let pos = out
@@ -88,7 +90,7 @@ pub(super) fn show(
                                 ));
                                 if !label.is_empty() {
                                     painter.with_clip_rect(rect.shrink(3.)).text(
-                                        rect.right_top() + egui::vec2(-13., 11.),
+                                        rect.right_top() + egui::vec2(-13., 9.),
                                         egui::Align2::RIGHT_CENTER,
                                         label,
                                         egui::FontId::proportional(11.5),
@@ -160,13 +162,6 @@ pub(super) fn show(
                                     cell_change = Some(edit);
                                 }
                             }
-                            Mark::Rule => {
-                                painter.hline(
-                                    out.text_clip_rect.x_range(),
-                                    center.y,
-                                    egui::Stroke::new(1., palette.border),
-                                );
-                            }
                         }
                     }
                     painter.set(back, egui::Shape::Vec(backgrounds));
@@ -189,7 +184,6 @@ enum Mark {
     Task(usize, bool),
     Bullet,
     Quote,
-    Rule,
     Row(TableRow),
 }
 
@@ -500,7 +494,8 @@ fn styled_notes(
         let start = line.trim_start();
         if let Some(info) = start.strip_prefix("```") {
             table = 0;
-            let closing = fenced.is_some();
+            let named =
+                fenced.map_or_else(|| !info.trim().is_empty(), |(lang, _)| !lang.is_empty());
             let active = if let Some((_, active)) = fenced.take() {
                 active
             } else {
@@ -528,7 +523,15 @@ fn styled_notes(
                 fence.color = palette.text_muted;
                 fence.background = egui::Color32::TRANSPARENT;
             }
-            fence.line_height = Some(if active || !closing { 23. } else { 10. });
+            // Reserve the same space above and below. Named blocks need
+            // a little more room for the language caption on the right.
+            fence.line_height = Some(if active {
+                23.
+            } else if named {
+                14.
+            } else {
+                10.
+            });
             job.append(line, 14., fence);
             continue;
         }
@@ -552,7 +555,6 @@ fn styled_notes(
             let mut fmt = hidden(&body);
             if separator {
                 fmt.line_height = Some(2.);
-                marks.push((index, Mark::Rule));
                 separator = false;
             } else {
                 fmt.line_height = Some(37.);
@@ -799,7 +801,7 @@ mod tests {
                 &mut marks,
             );
             assert_eq!(job.text, source);
-            assert_eq!(marks.len(), 6);
+            assert_eq!(marks.len(), 5);
             let Mark::Task(byte, true) = marks[0].1 else {
                 panic!()
             };
@@ -1035,5 +1037,61 @@ mod tests {
         for (i, _) in source.char_indices().chain([(source.len(), ' ')]) {
             assert_eq!(layout(&source[..i]).text, source[..i]);
         }
+    }
+    #[test]
+    fn short_code_after_a_table_uses_the_editor_width_and_balanced_insets() {
+        let ctx = egui::Context::default();
+        let p = crate::ui::themes::resolve_palette(crate::settings::ThemeChoice::RelayDark);
+        let mut notes =
+            String::from("| A | B | C |\n|---|---|---|\n| a | b | c |\n\n```\necho\n```");
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000., 500.),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                show(
+                    ui,
+                    &mut notes,
+                    &p,
+                    400.,
+                    Uuid::nil(),
+                    texts(Language::English),
+                );
+            },
+        );
+        output.textures_delta.clear();
+        fn find(shape: &egui::Shape, fill: egui::Color32) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().find_map(|s| find(s, fill)),
+                egui::Shape::Rect(r) if r.fill == fill => Some(r.rect),
+                _ => None,
+            }
+        }
+        let visible = |color| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| find(&s.shape, color).map(|rect| rect.intersect(s.clip_rect)))
+                .unwrap()
+        };
+        let header = visible(p.soft_surface());
+        let block = visible(code_surface(&p));
+        assert!(header.width() > 850.);
+        assert!(
+            (block.width() - header.width()).abs() < 1.,
+            "{block:?} vs {header:?}"
+        );
+        let job = layout(&notes);
+        let fences: Vec<_> = job
+            .sections
+            .iter()
+            .filter(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == "```")
+            .map(|s| s.format.line_height)
+            .collect();
+        assert_eq!(fences, [Some(10.), Some(10.)]);
     }
 }
