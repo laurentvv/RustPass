@@ -1587,6 +1587,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2899,6 +2901,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac 0.13.0",
+ "image",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",

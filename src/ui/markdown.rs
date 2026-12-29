@@ -360,6 +360,166 @@ fn render_inline(ui: &mut egui::Ui, text: &str, palette: &VaultPalette) {
     });
 }
 
+/// The same display-only formatter is used by the inspector and the note editor.
+pub(crate) fn language_label(info: &str) -> &str {
+    let name = info.split_whitespace().next().unwrap_or("");
+    match name.to_ascii_lowercase().as_str() {
+        "shell" | "sh" => "Shell",
+        "bash" => "Bash",
+        "zsh" => "Zsh",
+        "python" | "py" => "Python",
+        "rs" | "rust" => "Rust",
+        "json" => "JSON",
+        "yaml" | "yml" => "YAML",
+        "js" | "javascript" => "JavaScript",
+        "ts" | "typescript" => "TypeScript",
+        "sql" => "SQL",
+        "powershell" | "ps1" => "PowerShell",
+        _ => name,
+    }
+}
+
+/// The app's ClipboardOutput hook routes CopyText through its timed clipboard.
+pub(crate) fn code_caption(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    anchor: egui::Pos2,
+    label: &str,
+    code: &str,
+    p: &VaultPalette,
+) -> f32 {
+    let text = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(11.5),
+        p.text_muted,
+    );
+    let rect = egui::Align2::RIGHT_TOP.anchor_size(anchor, text.size());
+    let hit = rect.expand2(vec2(7., 5.));
+    let mut color = p.text_muted;
+    if !code.is_empty() {
+        let response = ui
+            .interact(hit, id, Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        // Keep the underlying editor from revealing the fence before release.
+        if response.is_pointer_button_down_on() {
+            response.request_focus();
+        }
+        if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
+            ui.painter().rect_filled(
+                hit,
+                4.,
+                mix(
+                    code_surface(p),
+                    p.accent,
+                    if response.is_pointer_button_down_on() {
+                        0.25
+                    } else {
+                        0.13
+                    },
+                ),
+            );
+            color = p.accent;
+        }
+        if response.clicked() {
+            ui.ctx().copy_text(code.to_owned());
+            if response.hovered() {
+                response.surrender_focus();
+            }
+        }
+    }
+    ui.painter()
+        .galley_with_override_text_color(rect.min, text, color);
+    rect.width()
+}
+
+pub(crate) fn code_surface(p: &VaultPalette) -> Color32 {
+    mix(
+        p.bg_canvas,
+        p.text_primary,
+        if p.dark { 0.065 } else { 0.045 },
+    )
+}
+
+pub(crate) fn append_code(
+    job: &mut egui::text::LayoutJob,
+    line: &str,
+    lang: &str,
+    p: &VaultPalette,
+    indent: f32,
+) {
+    let mut fmt = egui::text::TextFormat {
+        font_id: egui::FontId::monospace(14.),
+        line_height: Some(21.),
+        ..Default::default()
+    };
+    let mut gap = indent;
+    let mut token = |s: &str, color| {
+        fmt.color = color;
+        job.append(s, gap, fmt.clone());
+        gap = 0.;
+        if let Some(part) = job.sections.last_mut() {
+            part.wrap_indent = indent;
+        }
+    };
+    if !matches!(lang, "Shell" | "Bash" | "Zsh") {
+        token(line, p.text_primary);
+        return;
+    }
+    // Lexical colouring only. Always consume complete Unicode characters.
+    let mut rest = line;
+    let mut command = true;
+    while let Some(ch) = rest.chars().next() {
+        let split = |c: char| c.is_whitespace() || ";&|<>(){}\"'".contains(c);
+        let mut len = ch.len_utf8();
+        let mut color = p.text_primary;
+        if ch == '#'
+            && (rest.len() == line.len()
+                || line[..line.len() - rest.len()].ends_with(char::is_whitespace))
+        {
+            token(rest, p.text_muted);
+            break;
+        } else if ch == '"' || ch == '\'' {
+            let mut escaped = false;
+            for c in rest[len..].chars() {
+                len += c.len_utf8();
+                if !escaped && c == ch {
+                    break;
+                }
+                escaped = !escaped && ch == '"' && c == '\\';
+            }
+            color = p.success;
+            command = false;
+        } else if ch.is_whitespace() {
+            len = rest.len() - rest.trim_start().len();
+        } else if split(ch) {
+            command = ";&|({".contains(ch);
+        } else {
+            len = rest.find(split).unwrap_or(rest.len());
+            let word = &rest[..len];
+            if word.bytes().all(|b| b.is_ascii_digit()) {
+                color = if p.dark {
+                    Color32::from_rgb(193, 160, 255)
+                } else {
+                    Color32::from_rgb(111, 55, 166)
+                };
+            } else if word.starts_with('$') {
+                color = p.accent;
+            } else if command
+                || word.starts_with('-')
+                || matches!(
+                    word,
+                    "if" | "then" | "fi" | "else" | "for" | "do" | "done" | "in"
+                )
+            {
+                color = p.warning;
+            }
+            command = matches!(word, "sudo" | "then" | "do" | "else" | "if");
+        }
+        token(&rest[..len], color);
+        rest = &rest[len..];
+    }
+}
+
 /// Background of inline code and code blocks.
 fn code_fill(palette: &VaultPalette) -> Color32 {
     if palette.dark {
@@ -513,21 +673,42 @@ pub fn render_markdown_preview(
                     ui.painter().rect_filled(bar, 1.5, palette.accent);
                 }
                 Block::CodeBlock { lang, code } => {
+                    let label = language_label(lang);
+                    let inset = if label.is_empty() { 10 } else { 14 };
                     egui::Frame::NONE
-                        .fill(code_fill(palette))
+                        .fill(code_surface(palette))
                         .corner_radius(8.0)
-                        .inner_margin(egui::Margin::symmetric(14, 11))
+                        .inner_margin(egui::Margin::symmetric(14, inset))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            if !lang.is_empty() {
-                                ui.label(RichText::new(lang).size(11.5).color(palette.text_muted));
+                            let width = ui.available_width();
+                            ui.set_width(width);
+                            // The caption shares the first line without consuming a row.
+                            let reserved = if label.is_empty() {
+                                0.
+                            } else {
+                                let anchor =
+                                    ui.available_rect_before_wrap().right_top() + vec2(2., -2.);
+                                let caption = label.chars().take(24).collect::<String>();
+                                code_caption(
+                                    ui,
+                                    ui.make_persistent_id(("code_caption", idx)),
+                                    anchor,
+                                    &caption,
+                                    code,
+                                    palette,
+                                ) + 14.
+                            };
+                            let mut job = egui::text::LayoutJob::default();
+                            for (i, line) in code.split('\n').enumerate() {
+                                if i > 0 {
+                                    job.append("\n", 0., Default::default());
+                                }
+                                append_code(&mut job, line, label, palette, 0.);
                             }
-                            ui.label(
-                                RichText::new(code)
-                                    .monospace()
-                                    .size(13.0)
-                                    .color(palette.accent),
-                            );
+                            ui.scope(|ui| {
+                                ui.set_width((width - reserved).max(1.));
+                                ui.add(egui::Label::new(job).wrap());
+                            });
                         });
                 }
                 Block::Table { headers, rows } => {
@@ -642,5 +823,44 @@ kubectl get nodes
         assert!(!is_safe_http_url("javascript:alert(1)"));
         assert!(!is_safe_http_url("file:///C:/Windows/System32/calc.exe"));
         assert!(!is_safe_http_url("https://example.org/a b"));
+    }
+    #[test]
+    fn preview_caption_shares_the_first_line_without_covering_code() {
+        let p = crate::ui::themes::resolve_palette(crate::settings::ThemeChoice::RelayDark);
+        for line in [
+            "echo demo",
+            "echo alpha beta gamma delta epsilon zeta eta theta iota kappa lambda",
+        ] {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300., 420.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    render_markdown_preview(ui, &format!("```shell\n{line}\n```"), &p, "preview");
+                },
+            );
+            output.textures_delta.clear();
+            let bounds = |text: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == text => {
+                            Some(t.galley.rect.translate(t.pos.to_vec2()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let caption = bounds("Shell");
+            let command = bounds(line);
+            assert!(
+                (command.top() - caption.top()).abs() <= 4.,
+                "{command:?} {caption:?}"
+            );
+            assert!(command.right() + 7. <= caption.left());
+        }
     }
 }

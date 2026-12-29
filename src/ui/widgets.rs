@@ -720,7 +720,7 @@ pub fn modal_dialog<R>(
     palette: &VaultPalette,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
-    let (result, closed, dismissed) = dialog(ctx, id, (title, "Esc"), width, palette, add);
+    let (result, closed, dismissed) = dialog(ctx, id, (title, "Esc", None), width, palette, add);
     (result, closed || dismissed)
 }
 
@@ -734,7 +734,26 @@ pub fn form_dialog<R>(
     palette: &VaultPalette,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> (R, bool) {
-    let (result, closed, _) = dialog(ctx, id, labels, width, palette, add);
+    let (result, closed, _) = dialog(ctx, id, (labels.0, labels.1, None), width, palette, add);
+    (result, closed)
+}
+
+pub(crate) fn entry_dialog<R>(
+    ctx: &egui::Context,
+    labels: (&str, &str),
+    entry: &str,
+    width: f32,
+    palette: &VaultPalette,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (R, bool) {
+    let (result, closed, _) = dialog(
+        ctx,
+        "entry_editor",
+        (labels.0, labels.1, Some(entry)),
+        width,
+        palette,
+        add,
+    );
     (result, closed)
 }
 
@@ -743,7 +762,7 @@ pub fn form_dialog<R>(
 fn dialog<R>(
     ctx: &egui::Context,
     id: &str,
-    (title, close): (&str, &str),
+    (title, close, subtitle): (&str, &str, Option<&str>),
     width: f32,
     palette: &VaultPalette,
     add: impl FnOnce(&mut Ui) -> R,
@@ -758,7 +777,44 @@ fn dialog<R>(
             ui.set_width(width.min(ctx.content_rect().width() - 72.0));
             let closed = ui
                 .horizontal(|ui| {
-                    ui.label(semibold_text(title, 19.0).color(palette.text_primary));
+                    if let Some(name) = subtitle {
+                        let (tile, _) = ui.allocate_exact_size(vec2(40., 40.), Sense::hover());
+                        ui.painter().rect_filled(tile, 10., palette.bg_surface);
+                        ui.painter().rect_stroke(
+                            tile,
+                            10.,
+                            Stroke::new(1., palette.border),
+                            egui::StrokeKind::Inside,
+                        );
+                        paint_icon(
+                            ui.painter(),
+                            Rect::from_center_size(tile.center(), vec2(22., 22.)),
+                            Icon::Key,
+                            palette.accent,
+                        );
+                        ui.add_space(6.);
+                        let width = (ui.available_width() - 50.).max(1.);
+                        ui.vertical(|ui| {
+                            ui.set_width(width);
+                            ui.spacing_mut().item_spacing.y = 1.;
+                            ui.add(
+                                egui::Label::new(
+                                    semibold_text(title, 19.).color(palette.text_primary),
+                                )
+                                .truncate(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(name)
+                                        .size(13.)
+                                        .color(palette.text_muted),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    } else {
+                        ui.label(semibold_text(title, 19.0).color(palette.text_primary));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         icon_button(ui, Icon::Close, palette, close).clicked()
                     })

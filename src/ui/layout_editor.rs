@@ -29,7 +29,7 @@ pub enum Change {
     /// `true` moves the section down.
     MoveSection(usize, bool),
     RemoveSection(usize),
-    AddField(usize, LineKind),
+    AddField(Option<usize>, LineKind),
     MoveField(String, bool),
     /// Moves the field to a section, or out of all of them.
     MoveFieldTo(String, Option<usize>),
@@ -67,6 +67,35 @@ pub const fn kinds(t: &'static Texts) -> [(LineKind, &'static str); 5] {
         (LineKind::Multiline, t.lay_kind_multiline),
         (LineKind::SecretMultiline, t.lay_kind_secret_multiline),
     ]
+}
+
+/// Keep the confirmation action inside the title field.
+pub(super) fn section_input(
+    ui: &mut egui::Ui,
+    field: egui::TextEdit<'_>,
+    palette: &VaultPalette,
+    t: &'static Texts,
+) -> (egui::Response, bool) {
+    egui::Frame::new()
+        .fill(palette.bg_canvas)
+        .stroke((1., palette.border))
+        .corner_radius(7.)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let response = ui.add(
+                    field
+                        .frame(egui::Frame::NONE)
+                        .min_size(vec2(0., 30.))
+                        .align(egui::Align2::LEFT_CENTER),
+                );
+                let apply = icon_button(ui, Icon::Check, palette, t.dbs_apply);
+                let done = response.lost_focus() || apply.clicked();
+                (response, done)
+            })
+            .inner
+        })
+        .inner
 }
 
 struct Rename {
@@ -116,15 +145,49 @@ impl LayoutEditor {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.set_min_height(30.0);
-            if self.renaming(target) {
-                change = self.rename_field(ui, 320.0);
-                return;
+            let editing = self.renaming(target);
+            if let Some(rename) = self.rename.as_mut().filter(|_| editing) {
+                let width = (ui.available_width() - 115.).clamp(70., 320.);
+                let field = egui::TextEdit::singleline(&mut rename.text).desired_width(width);
+                let (response, done) = section_input(ui, field, palette, t);
+                if std::mem::take(&mut rename.focus) {
+                    focus_selected(ui, &response, &rename.text);
+                    response.scroll_to_me(None);
+                }
+                change = done.then_some(Change::FinishRename);
+            } else {
+                ui.allocate_ui_with_layout(
+                    vec2((ui.available_width() - 220.).clamp(48., 320.), 30.),
+                    egui::Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                semibold_text(title, 14.5).color(palette.text_primary),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
             }
-            ui.label(semibold_text(title, 14.5).color(palette.text_primary));
             if !editable {
                 return;
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if !self.template
+                    && let Target::Section(index) = *target
+                {
+                    let tip = if layout.sections[index].fields.is_empty() {
+                        t.lay_delete_section
+                    } else {
+                        t.lay_remove_section
+                    };
+                    if icon_button(ui, Icon::Trash, palette, tip).clicked() {
+                        change = Some(Change::RemoveSection(index));
+                    }
+                }
+                if editing {
+                    return;
+                }
                 let tip = fill(t.lay_section_menu, &[&title]);
                 let more = icon_button(ui, Icon::More, palette, &tip);
                 egui::Popup::menu(&more).show(|ui| {
@@ -164,6 +227,11 @@ impl LayoutEditor {
                         item(ui, true, Icon::Trash, label, remove);
                     }
                 });
+                if !self.template
+                    && let Target::Section(index) = *target
+                {
+                    change = change.take().or(self.add_field(ui, index, palette, t));
+                }
             });
         });
         change
@@ -189,7 +257,7 @@ impl LayoutEditor {
                 .inner;
         }
         let label = attribute_label(key, t.lang);
-        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
         let text = RichText::new(label)
             .font(FontId::proportional(14.0))
             .color(palette.text_primary);
@@ -197,8 +265,11 @@ impl LayoutEditor {
         let layout = egui::Layout::left_to_right(Align::Center);
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
         inner.add(egui::Label::new(text).truncate().selectable(false));
-        response.on_hover_text(label);
-        None
+        response
+            .on_hover_text(label)
+            .on_hover_cursor(egui::CursorIcon::Text)
+            .clicked()
+            .then_some(Change::StartRename(target))
     }
 
     /// Menu of the field `key`. Without `editable`, the field can only be deleted.
@@ -290,7 +361,7 @@ impl LayoutEditor {
                     LineKind::SecretMultiline => Icon::Lock,
                 };
                 if menu_item(ui, true, icon, label) {
-                    change = Some(Change::AddField(index, kind));
+                    change = Some(Change::AddField(Some(index), kind));
                 }
             }
         });
@@ -334,7 +405,9 @@ impl LayoutEditor {
                     key = format!("{} {number}", t.lay_new_field);
                 }
                 let field = Field { key, kind };
-                layout.sections[index].fields.push(field.clone());
+                if let Some(index) = index {
+                    layout.sections[index].fields.push(field.clone());
+                }
                 self.start_rename(layout, Target::Field(field.key.clone()), t.lang);
                 return Ok(FieldEffect::Added(field));
             }
@@ -446,6 +519,72 @@ impl LayoutEditor {
 mod tests {
     use super::*;
     use crate::i18n::texts;
+
+    #[test]
+    fn editing_section_title_centers_the_text_in_the_input() {
+        let ctx = egui::Context::default();
+        let palette = crate::ui::themes::apply_theme(&ctx, crate::settings::ThemeChoice::RelayDark);
+        let mut name = "Hardware".to_owned();
+        let mut center = 0.;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let (response, _) = section_input(
+                ui,
+                egui::TextEdit::singleline(&mut name),
+                &palette,
+                texts(Language::English),
+            );
+            center = response.rect.center().y;
+        });
+        output.textures_delta.clear();
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(text) if text.galley.text() == name => {
+                    Some(text.pos.y + text.galley.size().y / 2.)
+                }
+                _ => None,
+            })
+            .expect("title");
+        assert!((text - center).abs() <= 1., "expected {center}, got {text}");
+    }
+
+    #[test]
+    fn saved_section_title_starts_at_the_left_edge() {
+        let ctx = egui::Context::default();
+        let palette = crate::ui::themes::apply_theme(&ctx, crate::settings::ThemeChoice::RelayDark);
+        let mut layout = Layout::default();
+        layout.sections.push(Section {
+            title: "Hardware".into(),
+            fields: vec![],
+        });
+        let mut editor = LayoutEditor::default();
+        for width in [420., 660.] {
+            let mut left = 0.;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width);
+                left = ui.cursor().left();
+                editor.heading(
+                    ui,
+                    &layout,
+                    &Target::Section(0),
+                    true,
+                    &palette,
+                    texts(Language::English),
+                );
+            });
+            output.textures_delta.clear();
+            let x = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Hardware" => Some(text.pos.x),
+                    _ => None,
+                })
+                .expect("section title");
+            assert!((x - left).abs() < 1., "expected {left}, got {x}");
+        }
+    }
 
     fn rename(layout: &mut Layout, target: Target, name: &str) -> Result<FieldEffect, String> {
         let t = texts(Language::French);
