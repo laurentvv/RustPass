@@ -29,7 +29,7 @@ pub enum Change {
     /// `true` moves the section down.
     MoveSection(usize, bool),
     RemoveSection(usize),
-    AddField(usize, LineKind),
+    AddField(Option<usize>, LineKind),
     MoveField(String, bool),
     /// Moves the field to a section, or out of all of them.
     MoveFieldTo(String, Option<usize>),
@@ -83,7 +83,12 @@ pub(super) fn section_input(
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                let response = ui.add(field.frame(egui::Frame::NONE));
+                let response = ui.add(
+                    field
+                        .frame(egui::Frame::NONE)
+                        .min_size(vec2(0., 30.))
+                        .align(egui::Align2::LEFT_CENTER),
+                );
                 let apply = icon_button(ui, Icon::Check, palette, t.dbs_apply);
                 let done = response.lost_focus() || apply.clicked();
                 (response, done)
@@ -177,7 +182,6 @@ impl LayoutEditor {
                         t.lay_remove_section
                     };
                     if icon_button(ui, Icon::Trash, palette, tip).clicked() {
-                        self.rename = None;
                         change = Some(Change::RemoveSection(index));
                     }
                 }
@@ -357,7 +361,7 @@ impl LayoutEditor {
                     LineKind::SecretMultiline => Icon::Lock,
                 };
                 if menu_item(ui, true, icon, label) {
-                    change = Some(Change::AddField(index, kind));
+                    change = Some(Change::AddField(Some(index), kind));
                 }
             }
         });
@@ -401,7 +405,9 @@ impl LayoutEditor {
                     key = format!("{} {number}", t.lay_new_field);
                 }
                 let field = Field { key, kind };
-                layout.sections[index].fields.push(field.clone());
+                if let Some(index) = index {
+                    layout.sections[index].fields.push(field.clone());
+                }
                 self.start_rename(layout, Target::Field(field.key.clone()), t.lang);
                 return Ok(FieldEffect::Added(field));
             }
@@ -513,6 +519,35 @@ impl LayoutEditor {
 mod tests {
     use super::*;
     use crate::i18n::texts;
+
+    #[test]
+    fn editing_section_title_centers_the_text_in_the_input() {
+        let ctx = egui::Context::default();
+        let palette = crate::ui::themes::apply_theme(&ctx, crate::settings::ThemeChoice::RelayDark);
+        let mut name = "Hardware".to_owned();
+        let mut center = 0.;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let (response, _) = section_input(
+                ui,
+                egui::TextEdit::singleline(&mut name),
+                &palette,
+                texts(Language::English),
+            );
+            center = response.rect.center().y;
+        });
+        output.textures_delta.clear();
+        let text = output
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(text) if text.galley.text() == name => {
+                    Some(text.pos.y + text.galley.size().y / 2.)
+                }
+                _ => None,
+            })
+            .expect("title");
+        assert!((text - center).abs() <= 1., "expected {center}, got {text}");
+    }
 
     #[test]
     fn saved_section_title_starts_at_the_left_edge() {

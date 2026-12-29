@@ -17,7 +17,7 @@ use crate::reference::profile::Usage;
 use crate::template::{CustomTemplate, standard_field_label};
 use crate::totp::TotpConfig;
 use crate::totp::qr::QrMatrix;
-use crate::ui::layout_editor::{Change, FieldEffect, LayoutEditor, Target, is_reserved};
+use crate::ui::layout_editor::{Change, FieldEffect, LayoutEditor, Target};
 mod attachments;
 mod expiry;
 mod live_notes;
@@ -67,9 +67,6 @@ pub struct EntryEditorModal {
     pub(crate) notes_large: bool,
     /// Whether the one-time code secret and its QR code are on screen.
     show_otp: bool,
-    pub new_attr_key: String,
-    pub new_attr_val: String,
-    pub new_attr_protected: bool,
     pub qr_cache: Option<(String, TextureHandle)>,
     pub error_msg: Option<String>,
     /// Sections of the entry, or of the template a new entry was started from.
@@ -138,9 +135,6 @@ impl Default for EntryEditorModal {
             attachment_preview: None,
             notes_large: false,
             show_otp: false,
-            new_attr_key: String::new(),
-            new_attr_val: String::new(),
-            new_attr_protected: true,
             qr_cache: None,
             error_msg: None,
             layout: Layout::default(),
@@ -238,8 +232,6 @@ impl EntryEditorModal {
                 .pending_section
                 .as_ref()
                 .is_some_and(|name| !name.trim().is_empty())
-                || !self.new_attr_key.trim().is_empty()
-                || !self.new_attr_val.is_empty()
                 || self.opened.as_ref() != Some(&self.snapshot()))
     }
 
@@ -574,9 +566,6 @@ impl EntryEditorModal {
     fn close(&mut self) {
         zeroize::Zeroize::zeroize(&mut self.password_plain);
         zeroize::Zeroize::zeroize(&mut self.otp_raw);
-        zeroize::Zeroize::zeroize(&mut self.new_attr_val);
-        self.new_attr_key.clear();
-        self.new_attr_protected = true;
         self.opened = None;
         self.confirm_discard = false;
         self.used_by.clear();
@@ -881,53 +870,48 @@ impl EntryEditorModal {
         }
 
         let outside: Vec<String> = layout.outside(&self.draft).map(|a| a.key.clone()).collect();
-        let id = ui.make_persistent_id(("adding_field", self.draft.uuid));
-        let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-        let adding = open || !self.new_attr_key.is_empty() || !self.new_attr_val.is_empty();
-        if !outside.is_empty() || adding {
+        if !outside.is_empty() {
+            let id = ui.make_persistent_id(("unassigned", self.draft.uuid));
             card(ui, palette, |ui| {
                 ui.spacing_mut().item_spacing.y = 7.;
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
-                    if !outside.is_empty() {
-                        if let Some(name) = &mut self.pending_section {
-                            let (_, done) = super::layout_editor::section_input(
-                                ui,
-                                egui::TextEdit::singleline(name)
-                                    .id(id.with("name"))
-                                    .hint_text(t.lay_new_section)
-                                    .desired_width((ui.available_width() - 220.).clamp(70., 320.)),
-                                palette,
-                                t,
-                            );
-                            if done {
-                                self.finish_section_name();
-                            }
-                        } else if editable {
-                            let title = ui
-                                .add(
-                                    egui::Label::new(
-                                        semibold_text(t.lay_no_section, 14.5)
-                                            .color(palette.text_primary),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::Text)
-                                .on_hover_text(t.lay_rename);
-                            let pencil = icon_button(ui, Icon::Edit, palette, t.lay_rename);
-                            if title.clicked() || pencil.clicked() {
-                                self.pending_section = Some(String::new());
-                                ui.ctx().memory_mut(|m| m.request_focus(id.with("name")));
-                            }
-                        } else {
-                            ui.label(
-                                semibold_text(t.lay_no_section, 14.5).color(palette.text_primary),
-                            );
+                    if let Some(name) = &mut self.pending_section {
+                        let (_, done) = super::layout_editor::section_input(
+                            ui,
+                            egui::TextEdit::singleline(name)
+                                .id(id.with("name"))
+                                .hint_text(t.lay_new_section)
+                                .desired_width((ui.available_width() - 220.).clamp(70., 320.)),
+                            palette,
+                            t,
+                        );
+                        if done {
+                            self.finish_section_name();
                         }
+                        return;
+                    } else if editable {
+                        let title = ui
+                            .add(
+                                egui::Label::new(
+                                    semibold_text(t.lay_no_section, 14.5)
+                                        .color(palette.text_primary),
+                                )
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::Text)
+                            .on_hover_text(t.lay_rename);
+                        let pencil = icon_button(ui, Icon::Edit, palette, t.lay_rename);
+                        if title.clicked() || pencil.clicked() {
+                            self.pending_section = Some(String::new());
+                            ui.ctx().memory_mut(|m| m.request_focus(id.with("name")));
+                        }
+                    } else {
+                        ui.label(semibold_text(t.lay_no_section, 14.5).color(palette.text_primary));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if accent_button(ui, Some(Icon::Plus), t.lay_add_field, palette).clicked() {
-                            open = !open;
+                            change = Some(Change::AddField(None, LineKind::Secret));
                         }
                     });
                 });
@@ -940,19 +924,13 @@ impl EntryEditorModal {
                     change = change.take().or(self.ui_field(ui, key, kind, palette, t));
                 }
 
-                if open || !self.new_attr_key.is_empty() || !self.new_attr_val.is_empty() {
-                    let count = self.draft.custom_attributes.len();
-                    self.add_loose_field(ui, t);
-                    if self.draft.custom_attributes.len() != count {
-                        open = false;
-                    }
-                }
                 ui.add_space(6.);
             });
-        } else if accent_button(ui, Some(Icon::Plus), t.lay_add_field, palette).clicked() {
-            open = true;
+        } else if layout.sections.is_empty()
+            && accent_button(ui, Some(Icon::Plus), t.lay_add_field, palette).clicked()
+        {
+            change = Some(Change::AddField(None, LineKind::Secret));
         }
-        ui.data_mut(|d| d.insert_temp(id, open));
         ui.add_space(4.0);
         let note = match self.sections {
             SectionSupport::Editable => {
@@ -1064,13 +1042,20 @@ impl EntryEditorModal {
 
     /// Applies a change of the sections and carries it over to the values.
     fn change_layout(&mut self, change: Change, t: &'static Texts) {
+        // A click on another action can also end the active rename.
+        if change != Change::FinishRename && self.layout_editor.is_renaming() {
+            self.change_layout(Change::FinishRename, t);
+            if self.error_msg.is_some() {
+                return;
+            }
+        }
         self.error_msg = None;
         let attributes = &mut self.draft.custom_attributes;
         let moved = match &change {
             Change::MoveFieldTo(key, Some(_)) => Some(key.clone()),
             _ => None,
         };
-        let removed = matches!(change, Change::RemoveSection(_) | Change::MoveFieldTo(..));
+        let removed = matches!(change, Change::RemoveSection(_));
         let taken = |name: &str| {
             let mut names = attributes.iter().map(|a| a.key.to_lowercase());
             names.any(|n| n == name.to_lowercase())
@@ -1104,7 +1089,8 @@ impl EntryEditorModal {
         {
             field.kind = field_kind(attr.protected, self.multiline.contains(&field.key));
         }
-        // Outside of any section, a field that was never filled in has nothing to show.
+        // Drop empty template placeholders only when removing their section.
+        // Moving a single field to "No section" must keep even an empty row.
         if removed {
             for field in before
                 .fields()
@@ -1287,39 +1273,6 @@ impl EntryEditorModal {
         ui.label(semibold_text(t.ed_tab_attributes, 21.));
         ui.weak(t.ed_fields_intro);
         self.ui_sections(ui, palette, t);
-    }
-
-    fn add_loose_field(&mut self, ui: &mut egui::Ui, t: &'static Texts) {
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.new_attr_key)
-                    .hint_text(t.ed_attr_name_hint)
-                    .desired_width(155.0),
-            );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.new_attr_val)
-                    .password(self.new_attr_protected)
-                    .hint_text(t.ed_attr_value_hint)
-                    .desired_width(200.0),
-            );
-            ui.checkbox(&mut self.new_attr_protected, t.ed_protected);
-            let name = self.new_attr_key.trim().to_string();
-            if ui.button(t.btn_add).clicked() && !name.is_empty() {
-                let mut names = self.draft.custom_attributes.iter().map(|a| &a.key);
-                if is_reserved(&name) || names.any(|n| n.to_lowercase() == name.to_lowercase()) {
-                    self.error_msg = Some(fill(t.lay_name_taken, &[&name]));
-                    return;
-                }
-                self.error_msg = None;
-                self.draft.custom_attributes.push(CustomAttribute {
-                    key: name,
-                    value: ProtectedString::new(self.new_attr_val.clone()),
-                    protected: self.new_attr_protected,
-                });
-                self.new_attr_key.clear();
-                self.new_attr_val.clear();
-            }
-        });
     }
 
     fn ui_history(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &'static Texts) {
@@ -2366,6 +2319,31 @@ mod tests {
     }
 
     #[test]
+    fn adding_fields_targets_only_the_chosen_section() {
+        let t = texts_en();
+        let mut editor = open(&Entry::new("Server"), KdbxVersion::default());
+        for _ in 0..2 {
+            editor.change_layout(Change::AddSection, t);
+        }
+        for index in [1, 1, 0] {
+            editor.change_layout(Change::AddField(Some(index), LineKind::Secret), t);
+        }
+        assert_eq!(editor.layout.outside(&editor.draft).count(), 0);
+        assert_eq!(editor.layout.sections[1].fields.len(), 2);
+        assert_eq!(editor.layout.sections[0].fields.len(), 1);
+        let key = editor.layout.sections[1].fields[0].key.clone();
+        editor.change_layout(Change::MoveFieldTo(key.clone(), None), t);
+        assert_eq!(
+            editor.layout.outside(&editor.draft).next().unwrap().key,
+            key
+        );
+        editor.draft.set_custom_attribute(&key, "sample", true);
+        let saved = save(&mut editor);
+        assert_eq!(saved.get_attribute(&key), Some("sample"));
+        assert_eq!(Layout::of(&saved).unwrap().sections[1].fields.len(), 1);
+    }
+
+    #[test]
     fn naming_all_fields_leaves_one_card_and_removing_an_empty_section_keeps_it() {
         let ctx = egui::Context::default();
         let palette = crate::ui::themes::apply_theme(&ctx, crate::settings::ThemeChoice::RelayDark);
@@ -2464,7 +2442,7 @@ mod tests {
         editor.change_layout(Change::AddSection, t);
         editor.change_layout(Change::FinishRename, t);
         editor.change_layout(Change::MoveFieldTo("PEM".into(), Some(0)), t);
-        editor.change_layout(Change::AddField(0, LineKind::Secret), t);
+        editor.change_layout(Change::AddField(Some(0), LineKind::Secret), t);
         let entry = save(&mut editor);
         let layout = Layout::of(&entry).expect("readable");
         let kinds: Vec<_> = layout.fields().map(|f| f.kind).collect();

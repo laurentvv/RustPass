@@ -4288,12 +4288,14 @@ mod tests {
         assert!(!app.active_session().unwrap().dirty);
         assert!(!app.intercept_window_close());
 
-        // A field typed but not added yet counts too, and does not come back later.
+        // A new field in the draft counts too, and does not come back later.
         app.trigger_action(PaletteAction::EditEntry);
-        app.entry_editor.new_attr_val = "not added yet".to_string();
+        app.entry_editor
+            .draft
+            .set_custom_attribute("Draft key", "not saved yet", true);
         click_label(&ctx, &mut app, "Cancel");
         click_label(&ctx, &mut app, "Discard draft");
-        assert!(!app.entry_editor.open && app.entry_editor.new_attr_val.is_empty());
+        assert!(!app.entry_editor.open && app.entry_editor.draft.custom_attributes.is_empty());
     }
 
     /// Lets the vault in front lock by inactivity; returns its content to unlock it again.
@@ -4483,14 +4485,39 @@ mod tests {
     }
 
     #[test]
+    fn test_gui_add_field_twice_keeps_both_rows() {
+        let ctx = egui::Context::default();
+        let mut app = accessible_showcase(&ctx);
+        app.trigger_action(PaletteAction::EditEntry);
+        app.entry_editor.open_edit(
+            &crate::model::Entry::new("Server"),
+            crate::model::KdbxVersion::default(),
+        );
+        app.entry_editor.active_tab = crate::ui::modals::EditorTab::Attributes;
+        click_label(&ctx, &mut app, "Add a field");
+        assert_eq!(app.entry_editor.draft.custom_attributes.len(), 1);
+        assert!(app.entry_editor.draft.custom_attributes[0].protected);
+        let key = app.entry_editor.draft.custom_attributes[0].key.clone();
+        app.entry_editor
+            .draft
+            .set_custom_attribute(&key, "sample", true);
+        click_label(&ctx, &mut app, "Add a field");
+        let fields = &app.entry_editor.draft.custom_attributes;
+        assert_eq!(fields.len(), 2);
+        assert_ne!(fields[0].key, fields[1].key);
+        assert_eq!(fields[0].value.as_str(), "sample");
+    }
+
+    #[test]
     fn test_gui_new_protected_field_is_masked_while_typed() {
         let ctx = egui::Context::default();
         let mut app = accessible_showcase(&ctx);
         app.trigger_action(PaletteAction::EditEntry);
         app.entry_editor.active_tab = crate::ui::modals::EditorTab::Attributes;
-        app.entry_editor.new_attr_val = "dummy-new-secret".to_string();
         let mut painted = |protected| {
-            app.entry_editor.new_attr_protected = protected;
+            app.entry_editor
+                .draft
+                .set_custom_attribute("Draft key", "dummy-new-secret", protected);
             painted_text(&ctx, &mut app)
         };
         assert!(!painted(true).contains("dummy-new-secret"));
