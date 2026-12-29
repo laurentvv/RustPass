@@ -387,7 +387,7 @@ pub(crate) fn code_caption(
     label: &str,
     code: &str,
     p: &VaultPalette,
-) {
+) -> f32 {
     let text = ui.painter().layout_no_wrap(
         label.to_owned(),
         egui::FontId::proportional(11.5),
@@ -429,6 +429,7 @@ pub(crate) fn code_caption(
     }
     ui.painter()
         .galley_with_override_text_color(rect.min, text, color);
+    rect.width()
 }
 
 pub(crate) fn code_surface(p: &VaultPalette) -> Color32 {
@@ -672,24 +673,31 @@ pub fn render_markdown_preview(
                     ui.painter().rect_filled(bar, 1.5, palette.accent);
                 }
                 Block::CodeBlock { lang, code } => {
+                    let label = language_label(lang);
+                    let inset = if label.is_empty() { 10 } else { 14 };
                     egui::Frame::NONE
                         .fill(code_surface(palette))
                         .corner_radius(8.0)
-                        .inner_margin(egui::Margin::same(12))
+                        .inner_margin(egui::Margin::symmetric(14, inset))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            let label = language_label(lang);
-                            if !label.is_empty() {
-                                let (_, row) = ui.allocate_space(vec2(ui.available_width(), 16.));
+                            let width = ui.available_width();
+                            ui.set_width(width);
+                            // The caption shares the first line without consuming a row.
+                            let reserved = if label.is_empty() {
+                                0.
+                            } else {
+                                let anchor =
+                                    ui.available_rect_before_wrap().right_top() + vec2(2., -2.);
+                                let caption = label.chars().take(24).collect::<String>();
                                 code_caption(
                                     ui,
                                     ui.make_persistent_id(("code_caption", idx)),
-                                    row.right_top(),
-                                    label,
+                                    anchor,
+                                    &caption,
                                     code,
                                     palette,
-                                );
-                            }
+                                ) + 14.
+                            };
                             let mut job = egui::text::LayoutJob::default();
                             for (i, line) in code.split('\n').enumerate() {
                                 if i > 0 {
@@ -697,7 +705,10 @@ pub fn render_markdown_preview(
                                 }
                                 append_code(&mut job, line, label, palette, 0.);
                             }
-                            ui.label(job);
+                            ui.scope(|ui| {
+                                ui.set_width((width - reserved).max(1.));
+                                ui.add(egui::Label::new(job).wrap());
+                            });
                         });
                 }
                 Block::Table { headers, rows } => {
@@ -812,5 +823,44 @@ kubectl get nodes
         assert!(!is_safe_http_url("javascript:alert(1)"));
         assert!(!is_safe_http_url("file:///C:/Windows/System32/calc.exe"));
         assert!(!is_safe_http_url("https://example.org/a b"));
+    }
+    #[test]
+    fn preview_caption_shares_the_first_line_without_covering_code() {
+        let p = crate::ui::themes::resolve_palette(crate::settings::ThemeChoice::RelayDark);
+        for line in [
+            "echo demo",
+            "echo alpha beta gamma delta epsilon zeta eta theta iota kappa lambda",
+        ] {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(300., 420.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    render_markdown_preview(ui, &format!("```shell\n{line}\n```"), &p, "preview");
+                },
+            );
+            output.textures_delta.clear();
+            let bounds = |text: &str| {
+                output
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        Shape::Text(t) if t.galley.text() == text => {
+                            Some(t.galley.rect.translate(t.pos.to_vec2()))
+                        }
+                        _ => None,
+                    })
+                    .unwrap()
+            };
+            let caption = bounds("Shell");
+            let command = bounds(line);
+            assert!(
+                (command.top() - caption.top()).abs() <= 4.,
+                "{command:?} {caption:?}"
+            );
+            assert!(command.right() + 7. <= caption.left());
+        }
     }
 }
