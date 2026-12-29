@@ -151,11 +151,17 @@ impl LayoutEditor {
                 }
                 change = done.then_some(Change::FinishRename);
             } else {
-                ui.add_sized(
-                    [(ui.available_width() - 220.).clamp(48., 320.), 30.],
-                    egui::Label::new(semibold_text(title, 14.5).color(palette.text_primary))
-                        .halign(Align::Min)
-                        .truncate(),
+                ui.allocate_ui_with_layout(
+                    vec2((ui.available_width() - 220.).clamp(48., 320.), 30.),
+                    egui::Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                semibold_text(title, 14.5).color(palette.text_primary),
+                            )
+                            .truncate(),
+                        );
+                    },
                 );
             }
             if !editable {
@@ -507,6 +513,43 @@ impl LayoutEditor {
 mod tests {
     use super::*;
     use crate::i18n::texts;
+
+    #[test]
+    fn saved_section_title_starts_at_the_left_edge() {
+        let ctx = egui::Context::default();
+        let palette = crate::ui::themes::apply_theme(&ctx, crate::settings::ThemeChoice::RelayDark);
+        let mut layout = Layout::default();
+        layout.sections.push(Section {
+            title: "Hardware".into(),
+            fields: vec![],
+        });
+        let mut editor = LayoutEditor::default();
+        for width in [420., 660.] {
+            let mut left = 0.;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width);
+                left = ui.cursor().left();
+                editor.heading(
+                    ui,
+                    &layout,
+                    &Target::Section(0),
+                    true,
+                    &palette,
+                    texts(Language::English),
+                );
+            });
+            output.textures_delta.clear();
+            let x = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Hardware" => Some(text.pos.x),
+                    _ => None,
+                })
+                .expect("section title");
+            assert!((x - left).abs() < 1., "expected {left}, got {x}");
+        }
+    }
 
     fn rename(layout: &mut Layout, target: Target, name: &str) -> Result<FieldEffect, String> {
         let t = texts(Language::French);
