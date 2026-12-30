@@ -119,6 +119,7 @@ Linux is checked from Windows through WSL (Ubuntu): copy the tree inside WSL, th
 - **[2026-12-25] `--config` in the GUI** — `RustPassApp::new` honors `--config <PATH>` via `AppSettings::load_for` so isolated runs never overwrite the user's `settings.json`; tests still use `RustPassApp::new_for_test` (`in_memory: true`) and offscreen `Context::run_ui`.
 - **[2026-12-24] `Ctrl+C` / `Ctrl+V` in egui** — They arrive as `Event::Copy` / `Event::Paste`, never as key presses: `consume_shortcut` cannot see them.
 - **[2026-12-25] `rp` in PowerShell** — There, `rp` alone is the built-in alias of `Remove-ItemProperty`. Write `rp.exe` or `rustpass-cli` in anything meant for PowerShell, tests included.
+- **[2026-12-30] Orphan `assets` branch** — Never delete, merge, or force-push the `assets` branch (protected by GitHub Ruleset `30882855`). It hosts lightweight WebP screenshots referenced from GitHub Issues and PRs (`https://raw.githubusercontent.com/laurentvv/RustPass/assets/...`); add new screenshots via a temporary `git worktree` and fast-forward push only.
 
 ### References
 - REAP Inventory & Coverage Matrix: `docs/inventory.md`
