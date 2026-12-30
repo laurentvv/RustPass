@@ -233,7 +233,10 @@ impl RustPassApp {
             let (field, _) =
                 input_field(ui, &mut picker.query, false, t.lnk_search, None, &palette);
             // The arrows belong to the list, so the keyboard stays in the search field.
-            field.request_focus();
+            // Guard with `has_focus()` so we don't interrupt active IME composition each frame.
+            if !field.has_focus() {
+                field.request_focus();
+            }
             if field.changed() {
                 picker.index = 0;
             }
