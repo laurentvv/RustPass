@@ -717,6 +717,24 @@ pub(super) fn setting(
     palette: &VaultPalette,
     control: impl FnOnce(&mut Ui),
 ) {
+    setting_row(
+        ui,
+        semibold_text(title, 15.0),
+        hint,
+        control_width,
+        palette,
+        control,
+    );
+}
+
+fn setting_row(
+    ui: &mut Ui,
+    title: RichText,
+    hint: &str,
+    control_width: f32,
+    palette: &VaultPalette,
+    control: impl FnOnce(&mut Ui),
+) {
     ui.add_space(5.0);
     let width = ui.available_width();
     let label_width = (width - control_width - ui.spacing().item_spacing.x).max(80.0);
@@ -729,7 +747,7 @@ pub(super) fn setting(
         let labels = ui.allocate_ui_with_layout(vec2(label_width, 32.0), layout, |ui| {
             ui.set_width(label_width);
             ui.spacing_mut().item_spacing.y = 4.0;
-            let label = semibold_text(title, 15.0).color(palette.text_primary);
+            let label = title.color(palette.text_primary);
             ui.add(egui::Label::new(label).selectable(false).wrap());
             if !hint.is_empty() {
                 let text = RichText::new(hint).size(13.0).color(palette.text_muted);
@@ -749,12 +767,54 @@ pub(super) fn switch(
     hint: &str,
     palette: &VaultPalette,
 ) {
-    // A single accessible target covers both the caption and the switch.
-    let row = ui.scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+    switch_row(ui, value, title, palette, |ui| {
         setting(ui, title, hint, 46.0, palette, |ui| {
             ui.allocate_space(vec2(42.0, 24.0));
         });
     });
+}
+
+/// Subordinate preference with an inset caption and the same switch column as its parent.
+pub(super) fn nested_switch(
+    ui: &mut Ui,
+    value: &mut bool,
+    title: &str,
+    hint: &str,
+    icon: Icon,
+    palette: &VaultPalette,
+) {
+    switch_row(ui, value, title, palette, |ui| {
+        let frame = egui::Frame::NONE
+            .fill(mix(palette.bg_canvas, palette.accent, 0.06))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin {
+                left: 36,
+                ..Default::default()
+            })
+            .show(ui, |ui| {
+                setting_row(ui, semibold_text(title, 14.0), hint, 46.0, palette, |ui| {
+                    ui.allocate_space(vec2(42.0, 24.0));
+                });
+            });
+        let center = frame.response.rect.left_top() + vec2(18.0, 14.0);
+        paint_icon(
+            ui.painter(),
+            Rect::from_center_size(center, Vec2::splat(16.0)),
+            icon,
+            palette.accent,
+        );
+    });
+}
+
+fn switch_row(
+    ui: &mut Ui,
+    value: &mut bool,
+    title: &str,
+    palette: &VaultPalette,
+    contents: impl FnOnce(&mut Ui),
+) {
+    // A single accessible target covers both the caption and the switch.
+    let row = ui.scope_builder(UiBuilder::new().sense(Sense::click()), contents);
     let mut response = row.response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         *value = !*value;

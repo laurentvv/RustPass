@@ -5,8 +5,8 @@ use crate::settings::{AppSettings, ThemeChoice, UiDensity};
 use crate::ui::themes::{VaultPalette, concrete_theme, resolve_palette};
 use crate::ui::vectors::{Icon, paint_icon};
 use crate::ui::widgets::{
-    card_divider, icon_button, modal_dialog, segmented, semibold_text, setting, settings_footer,
-    settings_panes, settings_secondary, switch,
+    card_divider, icon_button, modal_dialog, nested_switch, segmented, semibold_text, setting,
+    settings_footer, settings_panes, settings_secondary, switch,
 };
 use eframe::egui::{
     self, Align, Align2, FontId, Layout, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
@@ -113,6 +113,26 @@ pub fn show_preferences(
     (before != snapshot(settings), vault)
 }
 
+fn touch_id_settings(ui: &mut Ui, settings: &mut AppSettings, palette: &VaultPalette, t: &Texts) {
+    switch(
+        ui,
+        &mut settings.quick_unlock_enabled,
+        t.prefs_touch_id,
+        t.prefs_touch_id_hint,
+        palette,
+    );
+    if settings.quick_unlock_enabled {
+        nested_switch(
+            ui,
+            &mut settings.allow_mac_password,
+            t.prefs_mac_password,
+            t.prefs_mac_password_hint,
+            Icon::Key,
+            palette,
+        );
+    }
+}
+
 fn show_page(
     ui: &mut Ui,
     state: &mut Preferences,
@@ -191,26 +211,17 @@ fn show_page(
                 );
                 card_divider(ui, palette);
             }
-            if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
-                let (label, hint) = if cfg!(target_os = "macos") {
-                    (t.prefs_touch_id, t.prefs_touch_id_hint)
-                } else if cfg!(target_os = "linux") {
+            if cfg!(target_os = "macos") {
+                touch_id_settings(ui, settings, palette, t);
+                card_divider(ui, palette);
+            } else if cfg!(any(windows, target_os = "linux")) {
+                let (label, hint) = if cfg!(target_os = "linux") {
                     (t.prefs_fingerprint, t.prefs_fingerprint_hint)
                 } else {
                     (t.prefs_quick_unlock, t.prefs_quick_unlock_hint)
                 };
                 switch(ui, &mut settings.quick_unlock_enabled, label, hint, palette);
                 card_divider(ui, palette);
-                if cfg!(target_os = "macos") && settings.quick_unlock_enabled {
-                    switch(
-                        ui,
-                        &mut settings.allow_mac_password,
-                        t.prefs_mac_password,
-                        t.prefs_mac_password_hint,
-                        palette,
-                    );
-                    card_divider(ui, palette);
-                }
             }
             switch(
                 ui,
@@ -599,6 +610,41 @@ fn text_size_stepper(ui: &mut Ui, pct: &mut u16, palette: &VaultPalette, t: &Tex
 mod tests {
     use super::*;
     use crate::i18n::{Language, texts};
+
+    #[test]
+    fn mac_password_is_nested_under_enabled_touch_id() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::configure_fonts(&ctx);
+        for &lang in Language::ALL {
+            let t = texts(lang);
+            for enabled in [false, true] {
+                let mut settings = AppSettings {
+                    quick_unlock_enabled: enabled,
+                    in_memory: true,
+                    ..Default::default()
+                };
+                let palette = resolve_palette(ThemeChoice::RelayDark);
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.set_width(420.0);
+                    touch_id_settings(ui, &mut settings, &palette, t);
+                });
+                output.textures_delta.clear();
+                let location = |label: &str| {
+                    output.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
+                        _ => None,
+                    })
+                };
+                let parent = location(t.prefs_touch_id).unwrap();
+                let child = location(t.prefs_mac_password);
+                assert_eq!(child.is_some(), enabled);
+                if let Some(child) = child {
+                    assert!(child.x > parent.x && child.y > parent.y);
+                }
+                assert!(!settings.allow_mac_password);
+            }
+        }
+    }
 
     #[test]
     fn theme_grid_reserves_space_for_outlines_and_wraps_narrow_rows() {
