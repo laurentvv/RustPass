@@ -83,7 +83,7 @@ pub fn show_preferences(
     ];
     let mut vault = false;
     let mut done = false;
-    let (_, dismissed) = modal_dialog(ctx, "preferences", t.prefs_title, 780.0, palette, |ui| {
+    let (_, dismissed) = modal_dialog(ctx, "preferences", t.prefs_title, 880.0, palette, |ui| {
         settings_panes(
             ui,
             palette,
@@ -142,6 +142,10 @@ fn show_page(
     t: &Texts,
 ) -> bool {
     let mut vault = false;
+    // Leave room for the floating scrollbar without shifting controls when it appears.
+    if matches!(state.page, Page::General | Page::Security | Page::Privacy) {
+        ui.set_width((ui.available_width() - 16.0).max(1.0));
+    }
     match state.page {
         Page::General => {
             setting(ui, t.prefs_language, "", 160.0, palette, |ui| {
@@ -640,6 +644,31 @@ mod tests {
                 assert_eq!(child.is_some(), enabled);
                 if let Some(child) = child {
                     assert!(child.x > parent.x && child.y > parent.y);
+                    let tracks: Vec<_> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(r) if r.rect.size() == vec2(42.0, 24.0) => {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(tracks.len(), 2);
+                    assert_eq!(tracks[0].right(), tracks[1].right());
+                    let background = output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(r)
+                                if r.rect.contains(child) && r.rect.height() < 200.0 =>
+                            {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("nested row background");
+                    assert!(background.right() - tracks[1].right() >= 12.0);
                 }
                 assert!(!settings.allow_mac_password);
             }

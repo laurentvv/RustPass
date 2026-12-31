@@ -787,8 +787,14 @@ pub(super) fn nested_switch(
         let frame = egui::Frame::NONE
             .fill(mix(palette.bg_canvas, palette.accent, 0.06))
             .corner_radius(8.0)
+            // Extend the tint into the preferences gutter without moving the switch.
             .inner_margin(egui::Margin {
                 left: 36,
+                right: 12,
+                ..Default::default()
+            })
+            .outer_margin(egui::Margin {
+                right: -12,
                 ..Default::default()
             })
             .show(ui, |ui| {
