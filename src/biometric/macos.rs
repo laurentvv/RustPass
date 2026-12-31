@@ -1,5 +1,5 @@
-//! Touch ID gates the private key operation itself. No persistent Keychain item.
-use super::{BiometricError, Zeroizing};
+//! macOS authentication gates the private key operation itself. No persistent Keychain item.
+use super::{BiometricError, QuickUnlockPolicy, Zeroizing};
 use objc2_local_authentication::{LABiometryType, LAContext, LAPolicy};
 use security_framework::{
     access_control::{ProtectionMode, SecAccessControl},
@@ -7,6 +7,7 @@ use security_framework::{
 };
 use security_framework_sys::access_control::{
     kSecAccessControlBiometryCurrentSet, kSecAccessControlPrivateKeyUsage,
+    kSecAccessControlUserPresence,
 };
 
 pub(super) fn platform_is_available() -> bool {
@@ -43,7 +44,7 @@ fn availability(sealing: bool) -> bool {
         }
         // A closed lid can return LAErrorSystemCancel (-4) while Touch ID is
         // still configured. Only permit trying to create the protected key.
-        // Decryption always requires the original biometric access control.
+        // Decryption always requires the access control chosen at lock time.
         kind == LABiometryType::TouchID
             && (policy.is_ok() || (sealing && policy.is_err_and(|e| e.code() == -4)))
     })
@@ -57,11 +58,19 @@ pub(super) struct WrappedKey {
     ciphertext: Vec<u8>,
 }
 
+fn access_flags(policy: QuickUnlockPolicy) -> usize {
+    let authentication = match policy {
+        QuickUnlockPolicy::Standard => kSecAccessControlBiometryCurrentSet,
+        QuickUnlockPolicy::MacUserPresence => kSecAccessControlUserPresence,
+    };
+    authentication | kSecAccessControlPrivateKeyUsage
+}
+
 impl WrappedKey {
-    pub(super) fn seal(key: &[u8; 32]) -> Result<Self, BiometricError> {
+    pub(super) fn seal(key: &[u8; 32], policy: QuickUnlockPolicy) -> Result<Self, BiometricError> {
         let access = SecAccessControl::create_with_protection(
             Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
-            kSecAccessControlBiometryCurrentSet | kSecAccessControlPrivateKeyUsage,
+            access_flags(policy),
         )
         .map_err(|_error| {
             #[cfg(test)]
@@ -144,8 +153,8 @@ fn only_user_cancellation_is_silent() {
 #[ignore = "requires a Mac with enrolled Touch ID and manual cancellation"]
 fn touch_id_cancel() {
     assert!(platform_is_available());
-    let wrapped =
-        WrappedKey::seal(&[0x52; 32]).expect("Secure Enclave key creation and encryption");
+    let wrapped = WrappedKey::seal(&[0x52; 32], QuickUnlockPolicy::Standard)
+        .expect("Secure Enclave key creation and encryption");
     eprintln!("Select Cancel in the Touch ID dialog.");
     assert_eq!(wrapped.open().err(), Some(BiometricError::Cancelled));
 }
@@ -159,7 +168,8 @@ fn touch_id_round_trip() {
         "Touch ID unavailable. See LocalAuthentication diagnostics above."
     );
     let key = [0x52; 32];
-    let wrapped = WrappedKey::seal(&key).expect("Secure Enclave key creation and encryption");
+    let wrapped = WrappedKey::seal(&key, QuickUnlockPolicy::Standard)
+        .expect("Secure Enclave key creation and encryption");
     assert_ne!(wrapped.ciphertext.as_slice(), key);
     assert_eq!(*wrapped.open().expect("Touch ID approval"), key);
 }
@@ -253,7 +263,8 @@ fn touch_id_after_opening_lid() {
         "Touch ID is not configured or the OS denied sealing"
     );
     let key = [0x52; 32];
-    let wrapped = WrappedKey::seal(&key).expect("Create protected token with lid closed");
+    let wrapped = WrappedKey::seal(&key, QuickUnlockPolicy::Standard)
+        .expect("Create protected token with lid closed");
     eprintln!("Open the lid now, then approve Touch ID when prompted.");
     wait_for_lid(false);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
@@ -268,4 +279,27 @@ fn touch_id_after_opening_lid() {
         *wrapped.open().expect("Touch ID approval after opening lid"),
         key
     );
+}
+
+#[test]
+fn password_fallback_requires_explicit_opt_in() {
+    assert_eq!(
+        access_flags(QuickUnlockPolicy::Standard),
+        kSecAccessControlBiometryCurrentSet | kSecAccessControlPrivateKeyUsage
+    );
+    assert_eq!(
+        access_flags(QuickUnlockPolicy::MacUserPresence),
+        kSecAccessControlUserPresence | kSecAccessControlPrivateKeyUsage
+    );
+}
+
+#[test]
+#[ignore = "interactive: choose Use Password or leave the MacBook lid closed"]
+fn mac_password_round_trip() {
+    assert!(can_seal(), "Touch ID must be configured on this Mac");
+    let key = [0x52; 32];
+    let wrapped = WrappedKey::seal(&key, QuickUnlockPolicy::MacUserPresence)
+        .expect("Create a Secure Enclave key allowing macOS authentication");
+    eprintln!("Use your Mac login password in the macOS dialog. Do not type it in the terminal.");
+    assert_eq!(*wrapped.open().expect("macOS approval"), key);
 }

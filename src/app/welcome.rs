@@ -1,7 +1,7 @@
 //! Start screens: recent databases, unlock, create, and the locked tab.
 
 use super::{BackgroundVaultOp, RustPassApp, WelcomeMode};
-use crate::biometric::BiometricError;
+use crate::biometric::{BiometricError, QuickUnlockPolicy};
 use crate::crypto::kdf::MasterCredentials;
 use crate::crypto::keyfile::write_new_keyfile;
 use crate::generator::estimate_password;
@@ -389,7 +389,11 @@ impl RustPassApp {
                         .inner
                         .clicked();
                     unlock = (clicked || enter) && !busy;
-                    if (waiting_for_biometrics || self.biometric_probe.available)
+                    let mac_password = sess
+                        .sealed_quick_unlock
+                        .as_ref()
+                        .is_some_and(|token| token.policy == QuickUnlockPolicy::MacUserPresence);
+                    if (waiting_for_biometrics || self.biometric_probe.available || mac_password)
                         && sess
                             .sealed_quick_unlock
                             .as_ref()
@@ -398,7 +402,13 @@ impl RustPassApp {
                         ui.add_space(8.0);
                         let response = ui
                             .add_enabled_ui(!busy || waiting_for_biometrics, |ui| {
-                                let (label, instruction, icon) = if cfg!(target_os = "macos") {
+                                let (label, instruction, icon) = if mac_password {
+                                    (
+                                        t.mac_password_button,
+                                        t.mac_password_waiting,
+                                        Icon::Fingerprint,
+                                    )
+                                } else if cfg!(target_os = "macos") {
                                     (t.touch_id_button, t.touch_id_waiting, Icon::Fingerprint)
                                 } else if cfg!(target_os = "linux") {
                                     (

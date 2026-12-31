@@ -51,10 +51,17 @@ impl fmt::Display for BiometricError {
 
 impl std::error::Error for BiometricError {}
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum QuickUnlockPolicy {
+    Standard,
+    MacUserPresence,
+}
+
 /// Session-only encrypted composite key held in RAM while a vault tab is locked.
 #[derive(Clone)]
 pub struct SealedQuickUnlock {
     pub(crate) token_id: Uuid,
+    pub(crate) policy: QuickUnlockPolicy,
     vault_path: PathBuf,
     database_id: Uuid,
     #[cfg(all(target_os = "macos", not(test)))]
@@ -78,6 +85,22 @@ impl SealedQuickUnlock {
         composite_key: &[u8; 32],
         ttl: Duration,
     ) -> Result<Self, BiometricError> {
+        Self::seal_with_policy(
+            vault_path,
+            database_id,
+            composite_key,
+            ttl,
+            QuickUnlockPolicy::Standard,
+        )
+    }
+
+    pub(crate) fn seal_with_policy(
+        vault_path: PathBuf,
+        database_id: Uuid,
+        composite_key: &[u8; 32],
+        ttl: Duration,
+        policy: QuickUnlockPolicy,
+    ) -> Result<Self, BiometricError> {
         #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
         let (protected_key, os_protected) = {
             let mut buf = Zeroizing::new(*composite_key);
@@ -86,10 +109,11 @@ impl SealedQuickUnlock {
         };
         Ok(Self {
             token_id: Uuid::new_v4(),
+            policy,
             vault_path,
             database_id,
             #[cfg(all(target_os = "macos", not(test)))]
-            wrapped: macos::WrappedKey::seal(composite_key)?,
+            wrapped: macos::WrappedKey::seal(composite_key, policy)?,
             #[cfg(all(target_os = "linux", not(test)))]
             wrapped: linux::WrappedKey::seal(composite_key, ttl)?,
             #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]

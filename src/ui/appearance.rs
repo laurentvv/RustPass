@@ -63,6 +63,7 @@ pub fn show_preferences(
                 s.lock_on_session_lock,
                 s.lock_on_suspend,
                 s.quick_unlock_enabled,
+                s.allow_mac_password,
                 s.browser_integration_enabled,
                 s.global_autotype_enabled,
                 s.clipboard_clear_seconds,
@@ -200,6 +201,16 @@ fn show_page(
                 };
                 switch(ui, &mut settings.quick_unlock_enabled, label, hint, palette);
                 card_divider(ui, palette);
+                if cfg!(target_os = "macos") && settings.quick_unlock_enabled {
+                    switch(
+                        ui,
+                        &mut settings.allow_mac_password,
+                        t.prefs_mac_password,
+                        t.prefs_mac_password_hint,
+                        palette,
+                    );
+                    card_divider(ui, palette);
+                }
             }
             switch(
                 ui,

@@ -17,7 +17,8 @@ mod welcome;
 
 use crate::autotype::{compile_autotype_sequence, execute_autotype};
 use crate::biometric::{
-    BiometricError, BiometricVerifier, QUICK_UNLOCK_TTL, SealedQuickUnlock, SystemBiometricVerifier,
+    BiometricError, BiometricVerifier, QUICK_UNLOCK_TTL, QuickUnlockPolicy, SealedQuickUnlock,
+    SystemBiometricVerifier,
 };
 use crate::cli::GuiCliArgs;
 use crate::crypto::kdf::MasterCredentials;
@@ -239,15 +240,22 @@ impl VaultSession {
     }
 
     fn lock(&mut self) {
-        self.lock_with_quick_unlock(false);
+        self.lock_with_quick_unlock(None);
     }
 
-    fn lock_with_quick_unlock(&mut self, enable_quick_unlock: bool) {
-        self.sealed_quick_unlock = if enable_quick_unlock
+    fn lock_with_quick_unlock(&mut self, policy: Option<QuickUnlockPolicy>) {
+        self.sealed_quick_unlock = if let Some(policy) = policy
             && let (Some(path), Some(db)) = (self.path.as_ref(), self.db.as_ref())
             && let Ok(key) = self.credentials.composite_key()
         {
-            SealedQuickUnlock::seal(path.clone(), db.root.uuid, &key, QUICK_UNLOCK_TTL).ok()
+            SealedQuickUnlock::seal_with_policy(
+                path.clone(),
+                db.root.uuid,
+                &key,
+                QUICK_UNLOCK_TTL,
+                policy,
+            )
+            .ok()
         } else {
             None
         };
@@ -324,6 +332,23 @@ impl BiometricProbe {
         } else {
             interval
         });
+    }
+
+    fn policy(
+        &self,
+        settings: &AppSettings,
+        verifier: &dyn BiometricVerifier,
+    ) -> Option<QuickUnlockPolicy> {
+        if !settings.quick_unlock_enabled || !self.can_seal(verifier) {
+            return None;
+        }
+        Some(
+            if cfg!(target_os = "macos") && settings.allow_mac_password {
+                QuickUnlockPolicy::MacUserPresence
+            } else {
+                QuickUnlockPolicy::Standard
+            },
+        )
     }
 
     fn can_seal(&self, verifier: &dyn BiometricVerifier) -> bool {
@@ -1005,10 +1030,11 @@ impl RustPassApp {
                                     texts(self.settings.language).dbs_changed.to_owned();
                                 return;
                             }
-                            let allow_quick = self.settings.quick_unlock_enabled
-                                && self.biometric_probe.can_seal(self.biometric.as_ref());
+                            let policy = self
+                                .biometric_probe
+                                .policy(&self.settings, self.biometric.as_ref());
                             if lock_now {
-                                sess.lock_with_quick_unlock(allow_quick);
+                                sess.lock_with_quick_unlock(policy);
                             }
                             self.settings.record_recent(dest.clone());
                             self.status_message =
@@ -1071,10 +1097,11 @@ impl RustPassApp {
                             sess.dirty = false;
                             sync_conflict::set_fingerprint(sess, Some(fp));
                             sess.invalidate_search_cache();
-                            let allow_quick = self.settings.quick_unlock_enabled
-                                && self.biometric_probe.can_seal(self.biometric.as_ref());
+                            let policy = self
+                                .biometric_probe
+                                .policy(&self.settings, self.biometric.as_ref());
                             if lock_now {
-                                sess.lock_with_quick_unlock(allow_quick);
+                                sess.lock_with_quick_unlock(policy);
                             }
                             self.settings.record_recent(dest.clone());
                             self.status_message = fill(
@@ -1247,8 +1274,9 @@ impl RustPassApp {
         if let Some(BackgroundVaultOp::QuickUnlockTab { cancelled, .. }) = &self.bg_op {
             cancelled.store(true, std::sync::atomic::Ordering::Release);
         }
-        let allow_quick = self.settings.quick_unlock_enabled
-            && self.biometric_probe.can_seal(self.biometric.as_ref());
+        let policy = self
+            .biometric_probe
+            .policy(&self.settings, self.biometric.as_ref());
         let mut locked_any = false;
         // A password change temporarily moves the database to a worker.
         // Honour a lock request even if verification subsequently fails.
@@ -1285,7 +1313,7 @@ impl RustPassApp {
                     }
                 }
             }
-            sess.lock_with_quick_unlock(allow_quick);
+            sess.lock_with_quick_unlock(policy);
             locked_any = true;
         }
         if locked_any {
@@ -1333,10 +1361,11 @@ impl RustPassApp {
                 sess.lock_after_save = false;
             }
         } else {
-            let allow_quick = self.settings.quick_unlock_enabled
-                && self.biometric_probe.can_seal(self.biometric.as_ref());
+            let policy = self
+                .biometric_probe
+                .policy(&self.settings, self.biometric.as_ref());
             if let Some(sess) = self.sessions.get_mut(self.active_tab) {
-                sess.lock_with_quick_unlock(allow_quick);
+                sess.lock_with_quick_unlock(policy);
             }
             self.status_message = t.locked_title.to_string();
         }
@@ -2449,6 +2478,7 @@ impl RustPassApp {
         );
         let t = texts(self.settings.language);
         let previous_language = self.settings.language;
+        let previous_mac_password = self.settings.allow_mac_password;
         let masked = self.settings.mask_passwords_by_default;
         let unlocked = self.active_session().is_some_and(|s| s.db.is_some());
         let (changed, open_vault_settings) = show_preferences(
@@ -2466,7 +2496,10 @@ impl RustPassApp {
             ctx.request_repaint();
         }
         if changed {
-            if !self.settings.quick_unlock_enabled {
+            // A key's access constraints cannot change after creation.
+            if !self.settings.quick_unlock_enabled
+                || self.settings.allow_mac_password != previous_mac_password
+            {
                 self.biometric_probe = BiometricProbe::default();
                 if let Some(BackgroundVaultOp::QuickUnlockTab { cancelled, .. }) = &self.bg_op {
                     cancelled.store(true, std::sync::atomic::Ordering::Release);
@@ -2515,10 +2548,12 @@ impl eframe::App for RustPassApp {
                     session.sealed_quick_unlock = None;
                 }
             }
-            let locked = self
-                .sessions
-                .iter()
-                .any(|s| s.sealed_quick_unlock.is_some());
+            // Password-capable tokens remain usable when the built-in reader is covered.
+            let locked = self.sessions.iter().any(|s| {
+                s.sealed_quick_unlock
+                    .as_ref()
+                    .is_some_and(|token| token.policy == QuickUnlockPolicy::Standard)
+            });
             if locked
                 || (cfg!(any(windows, target_os = "linux"))
                     && self.sessions.iter().any(|s| s.db.is_some()))
@@ -2711,6 +2746,37 @@ mod tests {
     use crate::generator::estimate_password;
     use crate::model::KdbxVersion;
     use crate::model::{CipherAlgorithm, CustomAttribute};
+
+    #[test]
+    fn mac_password_never_enables_quick_unlock_by_itself() {
+        struct Reader;
+        impl BiometricVerifier for Reader {
+            fn is_available(&self) -> bool {
+                true
+            }
+            fn verify(&self, _: &str) -> Result<(), BiometricError> {
+                panic!("no authentication at lock time")
+            }
+        }
+        let probe = BiometricProbe::default();
+        let mut settings = AppSettings {
+            allow_mac_password: true,
+            ..Default::default()
+        };
+        assert_eq!(probe.policy(&settings, &Reader), None);
+        settings.quick_unlock_enabled = true;
+        let expected = if cfg!(target_os = "macos") {
+            QuickUnlockPolicy::MacUserPresence
+        } else {
+            QuickUnlockPolicy::Standard
+        };
+        assert_eq!(probe.policy(&settings, &Reader), Some(expected));
+        settings.allow_mac_password = false;
+        assert_eq!(
+            probe.policy(&settings, &Reader),
+            Some(QuickUnlockPolicy::Standard)
+        );
+    }
 
     #[test]
     fn biometric_probe_tracks_sensor_loss_and_return_while_locked() {
