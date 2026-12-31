@@ -372,6 +372,19 @@ mod tests {
     }
 
     #[test]
+    fn mac_password_opt_in_round_trips() {
+        let settings = AppSettings {
+            quick_unlock_enabled: true,
+            allow_mac_password: true,
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_value(settings).expect("serialize opt-in");
+        assert_eq!(json["allow_mac_password"], true);
+        let read: AppSettings = serde_json::from_value(json).expect("read opt-in");
+        assert!(read.quick_unlock_enabled && read.allow_mac_password);
+    }
+
+    #[test]
     fn in_memory_settings_never_reach_the_disk() {
         let on_disk = || AppSettings::config_path().and_then(|p| std::fs::read(p).ok());
         let before = on_disk();
