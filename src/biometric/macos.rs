@@ -14,10 +14,26 @@ pub(super) fn platform_is_available() -> bool {
     // Apple populates biometryType only after evaluating policy availability.
     objc2::rc::autoreleasepool(|_| unsafe {
         let context = LAContext::new();
-        context
-            .canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics)
-            .is_ok()
-            && context.biometryType() == LABiometryType::TouchID
+        let policy =
+            context.canEvaluatePolicy_error(LAPolicy::DeviceOwnerAuthenticationWithBiometrics);
+        let kind = context.biometryType();
+        #[cfg(test)]
+        {
+            eprintln!(
+                "LocalAuthentication: biometryType={} (Touch ID={})",
+                kind.0,
+                LABiometryType::TouchID.0
+            );
+            if let Err(error) = &policy {
+                eprintln!(
+                    "canEvaluatePolicy failed: {} ({}) {}",
+                    error.domain(),
+                    error.code(),
+                    error.localizedDescription()
+                );
+            }
+        }
+        policy.is_ok() && kind == LABiometryType::TouchID
     })
 }
 
@@ -35,7 +51,11 @@ impl WrappedKey {
             Some(ProtectionMode::AccessibleWhenUnlockedThisDeviceOnly),
             kSecAccessControlBiometryCurrentSet | kSecAccessControlPrivateKeyUsage,
         )
-        .map_err(|_| BiometricError::Unavailable)?;
+        .map_err(|_error| {
+            #[cfg(test)]
+            eprintln!("access control failed: {_error:?}");
+            BiometricError::Unavailable
+        })?;
         // Leaving location unset sets kSecAttrIsPermanent=false on both keys.
         let private = SecKey::new(
             GenerateKeyOptions::default()
@@ -44,11 +64,17 @@ impl WrappedKey {
                 .set_token(Token::SecureEnclave)
                 .set_access_control(access),
         )
-        .map_err(|_| BiometricError::Unavailable)?;
+        .map_err(|_error| {
+            #[cfg(test)]
+            eprintln!("Secure Enclave key generation failed: {_error:?}");
+            BiometricError::Unavailable
+        })?;
         let public = private.public_key().ok_or(BiometricError::Unavailable)?;
-        let ciphertext = public
-            .encrypt_data(ALGORITHM, key)
-            .map_err(|_| BiometricError::Unavailable)?;
+        let ciphertext = public.encrypt_data(ALGORITHM, key).map_err(|_error| {
+            #[cfg(test)]
+            eprintln!("encryption failed: {_error:?}");
+            BiometricError::Unavailable
+        })?;
         Ok(Self {
             private,
             ciphertext,
@@ -59,9 +85,13 @@ impl WrappedKey {
         let bytes = Zeroizing::new(
             self.private
                 .decrypt_data(ALGORITHM, &self.ciphertext)
-                .map_err(|err| match err.code() {
-                    -128 => BiometricError::Cancelled,
-                    _ => BiometricError::Unavailable,
+                .map_err(|err| {
+                    #[cfg(test)]
+                    eprintln!("Touch ID decryption failed: {err:?}");
+                    match err.code() {
+                        -128 => BiometricError::Cancelled,
+                        _ => BiometricError::Unavailable,
+                    }
                 })?,
         );
         let mut out = Zeroizing::new([0; 32]);
@@ -77,7 +107,10 @@ impl WrappedKey {
 #[test]
 #[ignore = "requires a Mac with enrolled Touch ID and interactive approval"]
 fn touch_id_round_trip() {
-    assert!(platform_is_available());
+    assert!(
+        platform_is_available(),
+        "Touch ID unavailable. See LocalAuthentication diagnostics above."
+    );
     let key = [0x52; 32];
     let wrapped = WrappedKey::seal(&key).expect("Secure Enclave key creation and encryption");
     assert_ne!(wrapped.ciphertext.as_slice(), key);
