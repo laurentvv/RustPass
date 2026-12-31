@@ -164,12 +164,89 @@ fn touch_id_round_trip() {
     assert_eq!(*wrapped.open().expect("Touch ID approval"), key);
 }
 
+// Only the interactive test needs the physical lid position. The app uses
+// LocalAuthentication so that a working external sensor stays usable.
+#[cfg(test)]
+fn parse_lid_closed(output: &str) -> Option<bool> {
+    output.lines().find_map(|line| {
+        let (_, value) = line.split_once("\"AppleClamshellState\"")?;
+        match value.trim().strip_prefix('=')?.trim() {
+            "Yes" => Some(true),
+            "No" => Some(false),
+            _ => None,
+        }
+    })
+}
+
 #[test]
-#[ignore = "start with the lid closed and an external display, then open the lid"]
+fn lid_state_is_independent_of_sleep_policy() {
+    assert_eq!(
+        parse_lid_closed(r#""AppleClamshellCausesSleep" = Yes"#),
+        None
+    );
+    assert_eq!(
+        parse_lid_closed(r#"  | "AppleClamshellState" = No"#),
+        Some(false)
+    );
+    assert_eq!(
+        parse_lid_closed(r#""AppleClamshellState" = Yes"#),
+        Some(true)
+    );
+    assert_eq!(parse_lid_closed(""), None);
+}
+
+#[cfg(test)]
+fn wait_for_lid(closed: bool) {
+    use std::time::{Duration, Instant};
+    let state = if closed { "closed" } else { "open" };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let output = std::process::Command::new("/usr/sbin/ioreg")
+            .args([
+                "-r",
+                "-k",
+                "AppleClamshellState",
+                "-d",
+                "4",
+                "-l",
+                "-w",
+                "0",
+            ])
+            .output()
+            .expect("Run ioreg");
+        let detected = parse_lid_closed(&String::from_utf8_lossy(&output.stdout));
+        if detected == Some(closed) {
+            eprintln!("Lid detected as {state}.");
+            return;
+        }
+        if detected.is_none() {
+            eprintln!(
+                "Lid status unavailable. Type {state} and press Return to confirm the lid is {state}."
+            );
+            let mut answer = String::new();
+            std::io::stdin()
+                .read_line(&mut answer)
+                .expect("Read lid confirmation");
+            assert_eq!(answer.trim(), state, "Lid position not confirmed");
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Timed out waiting for lid to be {state}"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+#[test]
+#[ignore = "requires a MacBook, an external display and interactive Touch ID approval"]
 fn touch_id_after_opening_lid() {
-    assert!(
-        !platform_is_available(),
-        "Test needs an unavailable built-in sensor"
+    eprintln!("Close the lid now. Keep the Mac awake on an external display.");
+    wait_for_lid(true);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    eprintln!(
+        "Touch ID available with lid closed: {}",
+        platform_is_available()
     );
     assert!(
         can_seal(),
@@ -177,7 +254,8 @@ fn touch_id_after_opening_lid() {
     );
     let key = [0x52; 32];
     let wrapped = WrappedKey::seal(&key).expect("Create protected token with lid closed");
-    eprintln!("Open the lid within 45 seconds, then approve Touch ID.");
+    eprintln!("Open the lid now, then approve Touch ID when prompted.");
+    wait_for_lid(false);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
     while !platform_is_available() {
         assert!(
