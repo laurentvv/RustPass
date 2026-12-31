@@ -99,7 +99,7 @@ cargo test
 cargo build --release
 ```
 
-Linux is checked from Windows through WSL (Ubuntu): copy the tree inside WSL, then run the same commands with `--locked`. WSLg shows the desktop app. A change to `Cargo.toml` is not done before that build passes, because Windows needs none of the X11/Wayland features and hides their absence.
+Linux is checked from Windows through WSL (Ubuntu): copy the tree inside WSL (WITHOUT any `target/` directory), then run the same commands with `--locked`. Always clean the Cargo target dirs and the temporary scratch copy in WSL once the check is done (see the 2026-12-31 `ext4.vhdx` lesson below). WSLg shows the desktop app. A change to `Cargo.toml` is not done before that build passes, because Windows needs none of the X11/Wayland features and hides their absence.
 
 ### Business invariants (never break)
 - **Zero plaintext master keys or passwords leaked**: wrap composite keys, master passwords, and protected entry values in `zeroize::Zeroizing` in memory; never log secrets or write unencrypted vault secrets to settings files.
@@ -120,6 +120,9 @@ Linux is checked from Windows through WSL (Ubuntu): copy the tree inside WSL, th
 - **[2026-12-24] `Ctrl+C` / `Ctrl+V` in egui** — They arrive as `Event::Copy` / `Event::Paste`, never as key presses: `consume_shortcut` cannot see them.
 - **[2026-12-25] `rp` in PowerShell** — There, `rp` alone is the built-in alias of `Remove-ItemProperty`. Write `rp.exe` or `rustpass-cli` in anything meant for PowerShell, tests included.
 - **[2026-12-30] Orphan `assets` branch** — Never delete, merge, or force-push the `assets` branch (protected by GitHub Ruleset `30882855`). It hosts lightweight WebP screenshots referenced from GitHub Issues and PRs (`https://raw.githubusercontent.com/laurentvv/RustPass/assets/...`); add new screenshots via a temporary `git worktree` and fast-forward push only.
+- **[2026-12-31] WSL check leftovers fill C: (`ext4.vhdx`)** — Four leftover check copies in WSL `/root` (`rustpass-wsl-check/target` 13.5 GB, `rp-check/target` 9.4 GB, `rustpass-linux-check/target` 6.1 GB, `rustpass-linux-test` 9.35 GB including a copied `src/target/debug` of 7.5 GB) filled ~38 GB inside the WSL virtual disk on C:. Rule: never copy a Windows `target/` into WSL (exclude it when copying); after every WSL build/test, run `cargo clean` or delete `target/` and remove temporary `/root/<check-dir>` scratch copies before ending the session. Deleting files inside WSL does NOT free space on C: by itself — `ext4.vhdx` only shrinks after `fstrim` inside WSL, `wsl --shutdown` (stops every running distro — only on the user's request), and `Optimize-VHD -Path <vhdx> -Mode Full` (or `diskpart` `compact vdisk`).
+- **[2026-12-31] `wsl.exe` from Git Bash** — MSYS rewrites POSIX-looking arguments (`/mnt/c/...`, `/root/...`) into Windows paths (`bash: C:/Program Files/Git/mnt/c/...: No such file or directory`), so nothing runs and nothing gets cleaned up (exit 127). Prefix the call with `MSYS_NO_PATHCONV=1`; `wsl.exe -l -v` prints UTF-16, so pipe it through `tr -d '\0'` (the output of a Linux command is plain UTF-8).
+- **[2026-12-31] WSL check scripts** — Run a script file with `bash -l`, never an inline command. A non-interactive `bash script.sh` reads no start-up file, so `~/.cargo/bin` (added by `/root/.profile`) is missing from `PATH` and there is no `cargo`; and `wsl.exe -- <inline command>` is first parsed by a non-login shell inside WSL, which expands every `$(...)` before `bash -l` starts — this once made `cargo` look missing from a login shell.
 
 ### References
 - REAP Inventory & Coverage Matrix: `docs/inventory.md`
