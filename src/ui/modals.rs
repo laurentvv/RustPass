@@ -21,6 +21,7 @@ use crate::ui::layout_editor::{Change, FieldEffect, LayoutEditor, Target};
 mod attachments;
 mod expiry;
 mod live_notes;
+mod master_password;
 mod sequence;
 use crate::ui::themes::{VaultPalette, mix, strength_color};
 use crate::ui::vectors::Icon;
@@ -1721,6 +1722,9 @@ enum VaultPage {
 /// Database Security & Encryption Settings modal.
 #[derive(Default)]
 pub struct DbSettingsModal {
+    password: Option<master_password::PasswordDraft>,
+    pub(crate) password_ready: bool,
+    pub(crate) password_request: Option<(Zeroizing<String>, Zeroizing<String>)>,
     page: VaultPage,
     initial_tuning: (u64, u64, u32),
     pub open: bool,
@@ -1739,6 +1743,8 @@ pub struct DbSettingsModal {
 
 impl DbSettingsModal {
     pub fn load_from(&mut self, db: &Database) {
+        self.password = None;
+        self.password_request = None;
         self.open = true;
         self.db_name.clone_from(&db.meta.database_name);
         self.db_description
@@ -1797,13 +1803,24 @@ impl DbSettingsModal {
         if !self.open {
             return false;
         }
+        if let Some(draft) = &mut self.password {
+            let (submit, cancel) = draft.render(ctx, palette, t, self.password_ready);
+            if submit && !cancel {
+                self.password_request = Some(draft.take());
+                self.open = false;
+            }
+            if submit || cancel {
+                self.password = None;
+            }
+            return false;
+        }
         let pages = [
             (VaultPage::General, Icon::Sliders, t.prefs_general),
             (VaultPage::Security, Icon::Shield, t.prefs_security),
         ];
         let (mut apply, mut cancel) = (false, false);
         let (_, dismissed) =
-            modal_dialog(ctx, "vault_settings", t.dbs_title, 780.0, palette, |ui| {
+            modal_dialog(ctx, "vault_settings", t.dbs_title, 880.0, palette, |ui| {
                 settings_panes(
                     ui,
                     palette,
@@ -1811,6 +1828,7 @@ impl DbSettingsModal {
                     self.page,
                     |ui, page| {
                         self.page = page;
+                        ui.set_width((ui.available_width() - 16.0).max(1.0));
                         match page {
                             VaultPage::General => self.general_page(ui, palette, t),
                             VaultPage::Security => self.security_page(ui, palette, t, db),
@@ -1876,6 +1894,18 @@ impl DbSettingsModal {
         t: &Texts,
         db: &Database,
     ) {
+        let ready = self.password_ready && !self.has_changes(db);
+        ui.add_enabled_ui(ready, |ui| {
+            if settings_secondary(ui, t.dbs_change_password, palette) {
+                self.password = Some(master_password::PasswordDraft::default());
+            }
+        });
+        if !ready {
+            ui.label(RichText::new(t.dbs_save_first).color(palette.text_muted));
+        }
+        ui.add_space(6.0);
+        card_divider(ui, palette);
+        ui.add_space(6.0);
         ui.label(semibold_text(t.dbs_format, 14.5).color(palette.text_primary));
         let current = match db.version {
             KdbxVersion::V4_0 { minor } if minor != 0 => format!("KDBX 4.{minor}"),

@@ -7,6 +7,7 @@ mod header;
 mod links;
 #[cfg(all(target_os = "macos", feature = "macos-protected-capture"))]
 mod macos_capture;
+mod master_password;
 mod os_lock;
 mod privacy;
 mod projects;
@@ -237,7 +238,6 @@ impl VaultSession {
         format!("{lock_prefix}{base}{dirty_suffix}")
     }
 
-    #[cfg(test)]
     fn lock(&mut self) {
         self.lock_with_quick_unlock(false);
     }
@@ -339,6 +339,7 @@ enum BackgroundVaultOp {
     },
     /// Owned database taken out of the session while the thread encrypts it.
     Save {
+        password_change: bool,
         tab: usize,
         dest: PathBuf,
         handle: std::thread::JoinHandle<(Database, Result<DiskFingerprint, String>)>,
@@ -908,7 +909,12 @@ impl RustPassApp {
                     }
                 }
             },
-            BackgroundVaultOp::Save { tab, dest, handle } => {
+            BackgroundVaultOp::Save {
+                tab,
+                dest,
+                handle,
+                password_change,
+            } => {
                 if let Some(sess) = self.sessions.get_mut(tab) {
                     // A lost vault leaves the session locked, never replaced by an empty one
                     // that the next save would write over the file.
@@ -921,12 +927,19 @@ impl RustPassApp {
                     };
                     sess.saving = false;
                     sess.db = db;
-                    let lock_now = std::mem::take(&mut sess.lock_after_save) && res.is_ok();
+                    let lock_now = std::mem::take(&mut sess.lock_after_save)
+                        && (res.is_ok() || password_change);
                     match res {
                         Ok(fp) => {
                             sess.path = Some(dest.clone());
                             sess.dirty = false;
                             sync_conflict::set_fingerprint(sess, Some(fp));
+                            if password_change {
+                                sess.lock();
+                                self.status_message =
+                                    texts(self.settings.language).dbs_changed.to_owned();
+                                return;
+                            }
                             let allow_quick =
                                 self.settings.quick_unlock_enabled && self.biometric.is_available();
                             if lock_now {
@@ -937,6 +950,9 @@ impl RustPassApp {
                                 fill(texts(self.settings.language).st_saved, &[&dest.display()]);
                         }
                         Err(e) => {
+                            if lock_now {
+                                sess.lock();
+                            }
                             self.status_message =
                                 fill(texts(self.settings.language).st_save_failed, &[&e]);
                         }
@@ -1131,6 +1147,18 @@ impl RustPassApp {
     fn lock_all_vaults(&mut self, reason: LockReason) {
         let allow_quick = self.settings.quick_unlock_enabled && self.biometric.is_available();
         let mut locked_any = false;
+        // A password change temporarily moves the database to a worker.
+        // Honour a lock request even if verification subsequently fails.
+        if let Some(BackgroundVaultOp::Save {
+            tab,
+            password_change: true,
+            ..
+        }) = &self.bg_op
+            && let Some(session) = self.sessions.get_mut(*tab)
+        {
+            session.lock_after_save = true;
+            locked_any = true;
+        }
         let mut kept_unsaved = 0usize;
         for sess in &mut self.sessions {
             if sess.db.is_none() {
@@ -1278,6 +1306,7 @@ impl RustPassApp {
             (db, res)
         });
         self.bg_op = Some(BackgroundVaultOp::Save {
+            password_change: false,
             tab,
             dest: path,
             handle,
@@ -2278,6 +2307,7 @@ impl RustPassApp {
         }
 
         if self.db_settings_modal.open {
+            self.db_settings_modal.password_ready = self.can_change_password();
             let palette = self.palette;
             if let Some(sess) = self.sessions.get_mut(self.active_tab)
                 && let Some(ref mut db) = sess.db
@@ -2292,6 +2322,9 @@ impl RustPassApp {
             }
         }
 
+        if let Some((current, new)) = self.db_settings_modal.password_request.take() {
+            self.change_password(current, new);
+        }
         self.render_confirm_close_modal(&ctx);
         self.render_confirm_export_modal(&ctx);
         self.render_sync_conflict_modal(&ctx);
@@ -3828,6 +3861,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         app.bg_op = Some(BackgroundVaultOp::Save {
+            password_change: false,
             tab: 0,
             dest: temp_test_file("never_written.kdbx"),
             handle,
@@ -3844,6 +3878,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         app.bg_op = Some(BackgroundVaultOp::Save {
+            password_change: false,
             tab: 0,
             dest: temp_test_file("never_written.kdbx"),
             handle,

@@ -124,6 +124,8 @@
 ## Key Features
 
 ### 🔐 Cryptography & Vault Formats
+
+- **Change a master password** in Vault settings → Security after saving pending edits. Enter the current password and confirm a different, nonempty password. Keep the original key file available if one is required. RustPass checks the new encrypted file before replacing the original and locks the vault without quick unlock. Reopen it with the new password. Older backups still use their original credentials.
 - **Standard KDBX Format:** Full support for KDBX v4.1, v4.0, and v3.1 vault files.
 - **Key Derivation Functions (KDF):**
   - **Argon2id & Argon2d** with configurable memory cost, iterations, and lanes.
