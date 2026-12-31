@@ -190,14 +190,13 @@ fn show_page(
                 );
                 card_divider(ui, palette);
             }
-            if cfg!(windows) {
-                switch(
-                    ui,
-                    &mut settings.quick_unlock_enabled,
-                    t.prefs_quick_unlock,
-                    t.prefs_quick_unlock_hint,
-                    palette,
-                );
+            if cfg!(any(windows, target_os = "macos")) {
+                let (label, hint) = if cfg!(target_os = "macos") {
+                    (t.prefs_touch_id, t.prefs_touch_id_hint)
+                } else {
+                    (t.prefs_quick_unlock, t.prefs_quick_unlock_hint)
+                };
+                switch(ui, &mut settings.quick_unlock_enabled, label, hint, palette);
                 card_divider(ui, palette);
             }
             switch(

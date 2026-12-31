@@ -395,7 +395,11 @@ impl RustPassApp {
                                 ui.add_sized(
                                     size,
                                     crate::ui::widgets::secondary_button(
-                                        t.quick_unlock_button,
+                                        if cfg!(target_os = "macos") {
+                                            t.touch_id_button
+                                        } else {
+                                            t.quick_unlock_button
+                                        },
                                         &palette,
                                     ),
                                 )
@@ -433,14 +437,14 @@ impl RustPassApp {
             return;
         };
         let keyfile = sess.credentials.keyfile_path.clone();
+        let token_id = sealed.token_id;
         let verifier = std::sync::Arc::clone(&self.biometric);
         let t = texts(self.settings.language);
         let prompt = crate::i18n::fill(t.quick_unlock_prompt, &[&file_name(&path)]);
         sess.unlock_error = None;
         let handle = std::thread::spawn(move || {
-            verifier.verify(&prompt).map_err(|e| e.to_string())?;
             let key = sealed
-                .unseal(&path, std::time::Instant::now())
+                .authenticate(verifier.as_ref(), &path, &prompt)
                 .map_err(|e| e.to_string())?;
             let creds = MasterCredentials::from_composite_key(&key).with_keyfile_path(keyfile);
             let (db, fp) =
@@ -450,7 +454,11 @@ impl RustPassApp {
             }
             Ok((db, creds, fp))
         });
-        self.bg_op = Some(BackgroundVaultOp::QuickUnlockTab { tab, handle });
+        self.bg_op = Some(BackgroundVaultOp::QuickUnlockTab {
+            tab,
+            token_id,
+            handle,
+        });
         self.welcome_show_pw = false;
         self.status_message = t.busy_biometric.to_string();
     }

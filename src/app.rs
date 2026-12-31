@@ -335,6 +335,7 @@ enum BackgroundVaultOp {
     /// Locked-tab biometric quick unlock for the tab at `tab`.
     QuickUnlockTab {
         tab: usize,
+        token_id: uuid::Uuid,
         handle: std::thread::JoinHandle<VaultOpenResult>,
     },
     /// Owned database taken out of the session while the thread encrypts it.
@@ -853,6 +854,26 @@ impl RustPassApp {
             ctx.request_repaint_after(Duration::from_millis(60));
             return;
         }
+        // A system prompt can outlive its tab, preference or session token.
+        if let BackgroundVaultOp::QuickUnlockTab { tab, token_id, .. } = op {
+            let valid = self.settings.quick_unlock_enabled
+                && self.sessions.get(*tab).is_some_and(|session| {
+                    session.db.is_none()
+                        && session
+                            .path
+                            .as_deref()
+                            .zip(session.sealed_quick_unlock.as_ref())
+                            .is_some_and(|(path, token)| {
+                                token.token_id == *token_id
+                                    && token.is_valid_for(path, std::time::Instant::now())
+                            })
+                });
+            if !valid {
+                self.bg_op = None;
+                self.status_message.clear();
+                return;
+            }
+        }
         match self.bg_op.take().expect("checked above") {
             BackgroundVaultOp::Welcome { path, handle } => match handle.join() {
                 Ok(Ok((db, creds, fp))) => {
@@ -878,7 +899,7 @@ impl RustPassApp {
                 }
             },
             BackgroundVaultOp::UnlockTab { tab, handle }
-            | BackgroundVaultOp::QuickUnlockTab { tab, handle } => match handle.join() {
+            | BackgroundVaultOp::QuickUnlockTab { tab, handle, .. } => match handle.join() {
                 Ok(Ok((db, creds, fp))) => {
                     if let Some(sess) = self.sessions.get_mut(tab) {
                         sess.unlock_pw_buf.zeroize();

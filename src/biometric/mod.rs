@@ -1,15 +1,11 @@
-//! Session-scoped biometric quick unlock (Windows Hello on Windows; stub on macOS/Linux).
-//!
-//! Security model (matching KeePassXC Quick Unlock):
-//! - Never writes any unlock secret to disk.
-//! - Only activates *after* a full master-password/key-file unlock in the current process.
-//! - While the vault tab is locked, the 32-byte composite key is held only in RAM inside
-//!   [`SealedQuickUnlock`], encrypted in-place via DPAPI `CryptProtectMemory`
-//!   (`CRYPTPROTECTMEMORY_SAME_PROCESS`) on Windows and wrapped in `Zeroizing`.
-//! - Re-opening requires explicit OS user-presence/biometric verification (Windows Hello
-//!   `IUserConsentVerifierInterop::RequestVerificationForWindowAsync`) on a background thread.
-//! - Automatically expires after [`QUICK_UNLOCK_TTL`] and is wiped on close, master-key change,
-//!   or when the user disables quick unlock in Preferences.
+//! Session-scoped biometric quick unlock. Windows uses Hello and DPAPI.
+//! macOS uses a nonpersistent Secure Enclave key gated by Touch ID.
+//! The token is never saved with the vault or preferences.
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::platform_is_available;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -52,11 +48,16 @@ impl std::error::Error for BiometricError {}
 /// Session-only encrypted composite key held in RAM while a vault tab is locked.
 #[derive(Clone)]
 pub struct SealedQuickUnlock {
+    pub(crate) token_id: Uuid,
     vault_path: PathBuf,
     database_id: Uuid,
+    #[cfg(all(target_os = "macos", not(test)))]
+    wrapped: macos::WrappedKey,
+    #[cfg(any(not(target_os = "macos"), test))]
     /// 32-byte composite key (exact multiple of `CRYPTPROTECTMEMORY_BLOCK_SIZE = 16`), encrypted
     /// in-place on Windows via `CryptProtectMemory`.
     protected_key: Zeroizing<[u8; 32]>,
+    #[cfg(any(not(target_os = "macos"), test))]
     os_protected: bool,
     expires_at: Instant,
 }
@@ -69,15 +70,37 @@ impl SealedQuickUnlock {
         composite_key: &[u8; 32],
         ttl: Duration,
     ) -> Result<Self, BiometricError> {
-        let mut buf = Zeroizing::new(*composite_key);
-        let os_protected = protect_memory_in_place(&mut buf)?;
+        #[cfg(any(not(target_os = "macos"), test))]
+        let (protected_key, os_protected) = {
+            let mut buf = Zeroizing::new(*composite_key);
+            let protected = protect_memory_in_place(&mut buf)?;
+            (buf, protected)
+        };
         Ok(Self {
+            token_id: Uuid::new_v4(),
             vault_path,
             database_id,
-            protected_key: buf,
+            #[cfg(all(target_os = "macos", not(test)))]
+            wrapped: macos::WrappedKey::seal(composite_key)?,
+            #[cfg(any(not(target_os = "macos"), test))]
+            protected_key,
+            #[cfg(any(not(target_os = "macos"), test))]
             os_protected,
             expires_at: Instant::now() + ttl,
         })
+    }
+
+    pub(crate) fn authenticate(
+        &self,
+        verifier: &dyn BiometricVerifier,
+        path: &Path,
+        prompt: &str,
+    ) -> Result<Zeroizing<[u8; 32]>, BiometricError> {
+        // Touch ID is enforced by the enclave, so never request a second prompt.
+        if !cfg!(all(target_os = "macos", not(test))) {
+            verifier.verify(prompt)?;
+        }
+        self.unseal(path, Instant::now())
     }
 
     /// Returns `true` when this token is still valid for `path` at `now`.
@@ -92,7 +115,7 @@ impl SealedQuickUnlock {
         self.database_id
     }
 
-    /// Unseals the composite key *after* OS biometric verification has succeeded.
+    /// On macOS the OS prompts during decryption. Windows requires prior Hello verification.
     pub fn unseal(&self, path: &Path, now: Instant) -> Result<Zeroizing<[u8; 32]>, BiometricError> {
         if now >= self.expires_at {
             return Err(BiometricError::Expired);
@@ -100,9 +123,18 @@ impl SealedQuickUnlock {
         if self.vault_path != path {
             return Err(BiometricError::VaultMismatch);
         }
-        let mut out = self.protected_key.clone();
-        if self.os_protected {
-            unprotect_memory_in_place(&mut out)?;
+        #[cfg(all(target_os = "macos", not(test)))]
+        let out = self.wrapped.open()?;
+        #[cfg(any(not(target_os = "macos"), test))]
+        let out = {
+            let mut out = self.protected_key.clone();
+            if self.os_protected {
+                unprotect_memory_in_place(&mut out)?;
+            }
+            out
+        };
+        if Instant::now() >= self.expires_at {
+            return Err(BiometricError::Expired);
         }
         Ok(out)
     }
@@ -177,12 +209,12 @@ fn unprotect_memory_in_place(buf: &mut [u8; 32]) -> Result<(), BiometricError> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), any(not(target_os = "macos"), test)))]
 fn protect_memory_in_place(_buf: &mut [u8; 32]) -> Result<bool, BiometricError> {
     Ok(false)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), any(not(target_os = "macos"), test)))]
 fn unprotect_memory_in_place(_buf: &mut [u8; 32]) -> Result<(), BiometricError> {
     Ok(())
 }
@@ -260,9 +292,8 @@ fn platform_verify(prompt: &str) -> Result<(), BiometricError> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn platform_is_available() -> bool {
-    // macOS Touch ID (LAContext / Keychain) is tracked for macOS-side validation in Issue #80.
     false
 }
 
@@ -411,8 +442,20 @@ mod tests {
                 .is_some()
         );
 
-        // 3. Verified biometric prompt reopens the vault cleanly.
+        // Revoking quick unlock while the OS prompt is in flight must discard success.
         mock.allow.store(true, Ordering::SeqCst);
+        app.start_tab_quick_unlock_for_test();
+        app.enable_quick_unlock_for_test(false);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.bg_op_active_for_test() {
+            assert!(Instant::now() < deadline);
+            app.poll_background_op_for_test(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.active_session_for_test().unwrap().db.is_none());
+
+        // This test setter only toggles the flag, retaining the original test token.
+        app.enable_quick_unlock_for_test(true);
         app.start_tab_quick_unlock_for_test();
         let deadline = Instant::now() + Duration::from_secs(15);
         while app.bg_op_active_for_test() {
