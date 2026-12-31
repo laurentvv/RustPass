@@ -5,8 +5,8 @@ use crate::settings::{AppSettings, ThemeChoice, UiDensity};
 use crate::ui::themes::{VaultPalette, concrete_theme, resolve_palette};
 use crate::ui::vectors::{Icon, paint_icon};
 use crate::ui::widgets::{
-    card_divider, icon_button, modal_dialog, segmented, semibold_text, setting, settings_footer,
-    settings_panes, settings_secondary, switch,
+    card_divider, icon_button, modal_dialog, nested_switch, segmented, semibold_text, setting,
+    settings_footer, settings_panes, settings_secondary, switch,
 };
 use eframe::egui::{
     self, Align, Align2, FontId, Layout, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui,
@@ -63,6 +63,7 @@ pub fn show_preferences(
                 s.lock_on_session_lock,
                 s.lock_on_suspend,
                 s.quick_unlock_enabled,
+                s.allow_mac_password,
                 s.browser_integration_enabled,
                 s.global_autotype_enabled,
                 s.clipboard_clear_seconds,
@@ -82,7 +83,7 @@ pub fn show_preferences(
     ];
     let mut vault = false;
     let mut done = false;
-    let (_, dismissed) = modal_dialog(ctx, "preferences", t.prefs_title, 780.0, palette, |ui| {
+    let (_, dismissed) = modal_dialog(ctx, "preferences", t.prefs_title, 880.0, palette, |ui| {
         settings_panes(
             ui,
             palette,
@@ -112,6 +113,26 @@ pub fn show_preferences(
     (before != snapshot(settings), vault)
 }
 
+fn touch_id_settings(ui: &mut Ui, settings: &mut AppSettings, palette: &VaultPalette, t: &Texts) {
+    switch(
+        ui,
+        &mut settings.quick_unlock_enabled,
+        t.prefs_touch_id,
+        t.prefs_touch_id_hint,
+        palette,
+    );
+    if settings.quick_unlock_enabled {
+        nested_switch(
+            ui,
+            &mut settings.allow_mac_password,
+            t.prefs_mac_password,
+            t.prefs_mac_password_hint,
+            Icon::Key,
+            palette,
+        );
+    }
+}
+
 fn show_page(
     ui: &mut Ui,
     state: &mut Preferences,
@@ -121,6 +142,10 @@ fn show_page(
     t: &Texts,
 ) -> bool {
     let mut vault = false;
+    // Leave room for the floating scrollbar without shifting controls when it appears.
+    if matches!(state.page, Page::General | Page::Security | Page::Privacy) {
+        ui.set_width((ui.available_width() - 16.0).max(1.0));
+    }
     match state.page {
         Page::General => {
             setting(ui, t.prefs_language, "", 160.0, palette, |ui| {
@@ -190,14 +215,16 @@ fn show_page(
                 );
                 card_divider(ui, palette);
             }
-            if cfg!(windows) {
-                switch(
-                    ui,
-                    &mut settings.quick_unlock_enabled,
-                    t.prefs_quick_unlock,
-                    t.prefs_quick_unlock_hint,
-                    palette,
-                );
+            if cfg!(target_os = "macos") {
+                touch_id_settings(ui, settings, palette, t);
+                card_divider(ui, palette);
+            } else if cfg!(any(windows, target_os = "linux")) {
+                let (label, hint) = if cfg!(target_os = "linux") {
+                    (t.prefs_fingerprint, t.prefs_fingerprint_hint)
+                } else {
+                    (t.prefs_quick_unlock, t.prefs_quick_unlock_hint)
+                };
+                switch(ui, &mut settings.quick_unlock_enabled, label, hint, palette);
                 card_divider(ui, palette);
             }
             switch(
@@ -587,6 +614,66 @@ fn text_size_stepper(ui: &mut Ui, pct: &mut u16, palette: &VaultPalette, t: &Tex
 mod tests {
     use super::*;
     use crate::i18n::{Language, texts};
+
+    #[test]
+    fn mac_password_is_nested_under_enabled_touch_id() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::configure_fonts(&ctx);
+        for &lang in Language::ALL {
+            let t = texts(lang);
+            for enabled in [false, true] {
+                let mut settings = AppSettings {
+                    quick_unlock_enabled: enabled,
+                    in_memory: true,
+                    ..Default::default()
+                };
+                let palette = resolve_palette(ThemeChoice::RelayDark);
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    ui.set_width(420.0);
+                    touch_id_settings(ui, &mut settings, &palette, t);
+                });
+                output.textures_delta.clear();
+                let location = |label: &str| {
+                    output.shapes.iter().find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos),
+                        _ => None,
+                    })
+                };
+                let parent = location(t.prefs_touch_id).unwrap();
+                let child = location(t.prefs_mac_password);
+                assert_eq!(child.is_some(), enabled);
+                if let Some(child) = child {
+                    assert!(child.x > parent.x && child.y > parent.y);
+                    let tracks: Vec<_> = output
+                        .shapes
+                        .iter()
+                        .filter_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(r) if r.rect.size() == vec2(42.0, 24.0) => {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    assert_eq!(tracks.len(), 2);
+                    assert_eq!(tracks[0].right(), tracks[1].right());
+                    let background = output
+                        .shapes
+                        .iter()
+                        .find_map(|shape| match &shape.shape {
+                            egui::Shape::Rect(r)
+                                if r.rect.contains(child) && r.rect.height() < 200.0 =>
+                            {
+                                Some(r.rect)
+                            }
+                            _ => None,
+                        })
+                        .expect("nested row background");
+                    assert!(background.right() - tracks[1].right() >= 12.0);
+                }
+                assert!(!settings.allow_mac_password);
+            }
+        }
+    }
 
     #[test]
     fn theme_grid_reserves_space_for_outlines_and_wraps_narrow_rows() {

@@ -124,6 +124,9 @@ pub struct AppSettings {
     /// Allow session-scoped biometric quick unlock (Windows Hello / Touch ID) after initial unlock.
     #[serde(default)]
     pub quick_unlock_enabled: bool,
+    /// Explicit opt-in to macOS account password as an alternative to Touch ID.
+    #[serde(default)]
+    pub allow_mac_password: bool,
     /// Expose local KeePassXC-Browser IPC server (Named Pipe / Unix Socket) for browser extensions.
     #[serde(default)]
     pub browser_integration_enabled: bool,
@@ -167,6 +170,7 @@ impl Default for AppSettings {
             lock_on_session_lock: true,
             lock_on_suspend: true,
             quick_unlock_enabled: false,
+            allow_mac_password: false,
             browser_integration_enabled: false,
             global_autotype_enabled: false,
             auto_save_on_change: false,
@@ -348,6 +352,9 @@ mod tests {
             .remove("quick_unlock_enabled");
         json.as_object_mut()
             .expect("object")
+            .remove("allow_mac_password");
+        json.as_object_mut()
+            .expect("object")
             .remove("browser_integration_enabled");
         json.as_object_mut()
             .expect("object")
@@ -359,8 +366,22 @@ mod tests {
         assert!(read.lock_on_session_lock);
         assert!(read.lock_on_suspend);
         assert!(!read.quick_unlock_enabled);
+        assert!(!read.allow_mac_password);
         assert!(!read.browser_integration_enabled);
         assert!(!read.global_autotype_enabled);
+    }
+
+    #[test]
+    fn mac_password_opt_in_round_trips() {
+        let settings = AppSettings {
+            quick_unlock_enabled: true,
+            allow_mac_password: true,
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_value(settings).expect("serialize opt-in");
+        assert_eq!(json["allow_mac_password"], true);
+        let read: AppSettings = serde_json::from_value(json).expect("read opt-in");
+        assert!(read.quick_unlock_enabled && read.allow_mac_password);
     }
 
     #[test]

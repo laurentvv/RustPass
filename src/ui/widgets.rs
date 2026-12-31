@@ -9,7 +9,7 @@ use crate::ui::themes::{VaultPalette, mix};
 use crate::ui::vectors::{Icon, paint_icon};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Galley, Layout, Mesh, Rect,
-    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
+    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
     epaint::Vertex, pos2, vec2,
 };
 use std::sync::Arc;
@@ -132,6 +132,77 @@ pub fn secondary_button<'a>(label: &str, palette: &VaultPalette) -> egui::Button
         .stroke(Stroke::new(1.0, palette.border))
         .corner_radius(9.0)
         .min_size(vec2(84.0, 36.0))
+}
+
+/// One accessible target for the fingerprint, label and arrow. Keep its bounds
+/// fixed while the system dialog owns authentication and cancellation.
+pub(crate) fn biometric_button(
+    ui: &mut Ui,
+    label: &str,
+    instruction: &str,
+    icon: Icon,
+    waiting: bool,
+    palette: &VaultPalette,
+) -> Response {
+    let sense = if waiting {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), sense);
+    let enabled = !waiting && ui.is_enabled();
+    let highlighted = waiting || (enabled && (response.hovered() || response.has_focus()));
+    let painter = ui.painter();
+    let fill = if highlighted {
+        palette.bg_elevated
+    } else {
+        palette.bg_surface
+    };
+    let border = if highlighted {
+        palette.accent
+    } else {
+        palette.border
+    };
+    painter.rect(
+        rect,
+        10.0,
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    focus_ring(ui, &response, rect, 10.0, palette);
+    let center = rect.left_center() + vec2(39.0, 0.0);
+    painter.circle_filled(center, 25.0, mix(fill, palette.accent, 0.12));
+    paint_icon(
+        painter,
+        Rect::from_center_size(center, Vec2::splat(36.0)),
+        icon,
+        palette.accent,
+    );
+    let text = if waiting { instruction } else { label };
+    let galley = painter.layout(
+        text.to_owned(),
+        FontId::new(15.0, semibold()),
+        palette.text_primary,
+        (rect.width() - 122.0).max(1.0),
+    );
+    painter.galley(
+        rect.left_center() + vec2(78.0, -galley.size().y / 2.0),
+        galley,
+        palette.text_primary,
+    );
+    let end = Rect::from_center_size(rect.right_center() - vec2(25.0, 0.0), Vec2::splat(19.0));
+    if waiting {
+        egui::Spinner::new().color(palette.accent).paint_at(ui, end);
+    } else {
+        paint_icon(painter, end, Icon::ChevronRight, palette.accent);
+    }
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// Full-width sidebar destination: icon, semibold label, optional trailing count.
@@ -646,6 +717,24 @@ pub(super) fn setting(
     palette: &VaultPalette,
     control: impl FnOnce(&mut Ui),
 ) {
+    setting_row(
+        ui,
+        semibold_text(title, 15.0),
+        hint,
+        control_width,
+        palette,
+        control,
+    );
+}
+
+fn setting_row(
+    ui: &mut Ui,
+    title: RichText,
+    hint: &str,
+    control_width: f32,
+    palette: &VaultPalette,
+    control: impl FnOnce(&mut Ui),
+) {
     ui.add_space(5.0);
     let width = ui.available_width();
     let label_width = (width - control_width - ui.spacing().item_spacing.x).max(80.0);
@@ -658,7 +747,7 @@ pub(super) fn setting(
         let labels = ui.allocate_ui_with_layout(vec2(label_width, 32.0), layout, |ui| {
             ui.set_width(label_width);
             ui.spacing_mut().item_spacing.y = 4.0;
-            let label = semibold_text(title, 15.0).color(palette.text_primary);
+            let label = title.color(palette.text_primary);
             ui.add(egui::Label::new(label).selectable(false).wrap());
             if !hint.is_empty() {
                 let text = RichText::new(hint).size(13.0).color(palette.text_muted);
@@ -678,12 +767,60 @@ pub(super) fn switch(
     hint: &str,
     palette: &VaultPalette,
 ) {
-    // A single accessible target covers both the caption and the switch.
-    let row = ui.scope_builder(UiBuilder::new().sense(Sense::click()), |ui| {
+    switch_row(ui, value, title, palette, |ui| {
         setting(ui, title, hint, 46.0, palette, |ui| {
             ui.allocate_space(vec2(42.0, 24.0));
         });
     });
+}
+
+/// Subordinate preference with an inset caption and the same switch column as its parent.
+pub(super) fn nested_switch(
+    ui: &mut Ui,
+    value: &mut bool,
+    title: &str,
+    hint: &str,
+    icon: Icon,
+    palette: &VaultPalette,
+) {
+    switch_row(ui, value, title, palette, |ui| {
+        let frame = egui::Frame::NONE
+            .fill(mix(palette.bg_canvas, palette.accent, 0.06))
+            .corner_radius(8.0)
+            // Extend the tint into the preferences gutter without moving the switch.
+            .inner_margin(egui::Margin {
+                left: 36,
+                right: 12,
+                ..Default::default()
+            })
+            .outer_margin(egui::Margin {
+                right: -12,
+                ..Default::default()
+            })
+            .show(ui, |ui| {
+                setting_row(ui, semibold_text(title, 14.0), hint, 46.0, palette, |ui| {
+                    ui.allocate_space(vec2(42.0, 24.0));
+                });
+            });
+        let center = frame.response.rect.left_top() + vec2(18.0, 14.0);
+        paint_icon(
+            ui.painter(),
+            Rect::from_center_size(center, Vec2::splat(16.0)),
+            icon,
+            palette.accent,
+        );
+    });
+}
+
+fn switch_row(
+    ui: &mut Ui,
+    value: &mut bool,
+    title: &str,
+    palette: &VaultPalette,
+    contents: impl FnOnce(&mut Ui),
+) {
+    // A single accessible target covers both the caption and the switch.
+    let row = ui.scope_builder(UiBuilder::new().sense(Sense::click()), contents);
     let mut response = row.response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         *value = !*value;
@@ -1081,6 +1218,46 @@ mod tests {
     use super::*;
     use crate::settings::ThemeChoice;
     use crate::ui::themes::resolve_palette;
+
+    #[test]
+    fn fingerprint_and_label_activate_once_and_waiting_blocks_reentry() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::configure_fonts(&ctx);
+        let palette = resolve_palette(ThemeChoice::RelayDark);
+        let mut bounds = None;
+        for (x, waiting) in [(39.0, false), (135.0, false), (39.0, true)] {
+            let mut clicks = 0;
+            let mut pos = egui::Pos2::ZERO;
+            for pressed in [None, Some(true), Some(false), None] {
+                let mut input = egui::RawInput::default();
+                if let Some(pressed) = pressed {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let mut output = ctx.run_ui(input, |ui| {
+                    ui.set_width(400.0);
+                    let response = biometric_button(
+                        ui,
+                        "Unlock with Touch ID",
+                        "Rest your finger on the Touch ID sensor",
+                        Icon::Fingerprint,
+                        waiting,
+                        &palette,
+                    );
+                    assert_eq!(*bounds.get_or_insert(response.rect), response.rect);
+                    pos = response.rect.left_center() + vec2(x, 0.0);
+                    clicks += usize::from(response.clicked());
+                });
+                output.textures_delta.clear();
+            }
+            assert_eq!(clicks, usize::from(!waiting));
+        }
+    }
 
     #[test]
     fn clicking_the_switch_caption_toggles_exactly_once() {

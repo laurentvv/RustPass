@@ -1,6 +1,7 @@
 //! Start screens: recent databases, unlock, create, and the locked tab.
 
 use super::{BackgroundVaultOp, RustPassApp, WelcomeMode};
+use crate::biometric::{BiometricError, QuickUnlockPolicy};
 use crate::crypto::kdf::MasterCredentials;
 use crate::crypto::keyfile::write_new_keyfile;
 use crate::generator::estimate_password;
@@ -340,6 +341,10 @@ impl RustPassApp {
         let busy = self.bg_op.is_some();
         let mut show_pw = self.welcome_show_pw;
         let mut unlock = false;
+        let waiting_for_biometrics = matches!(
+            &self.bg_op,
+            Some(BackgroundVaultOp::QuickUnlockTab { tab, .. }) if *tab == self.active_tab
+        );
         let mut quick_unlock = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(palette.bg_canvas))
@@ -384,27 +389,60 @@ impl RustPassApp {
                         .inner
                         .clicked();
                     unlock = (clicked || enter) && !busy;
-                    if sess
+                    let mac_password = sess
                         .sealed_quick_unlock
                         .as_ref()
-                        .is_some_and(|s| s.is_valid_for(&path, std::time::Instant::now()))
+                        .is_some_and(|token| token.policy == QuickUnlockPolicy::MacUserPresence);
+                    if (waiting_for_biometrics || self.biometric_probe.available || mac_password)
+                        && sess
+                            .sealed_quick_unlock
+                            .as_ref()
+                            .is_some_and(|s| s.is_valid_for(&path, std::time::Instant::now()))
                     {
                         ui.add_space(8.0);
-                        let bio_clicked = ui
-                            .add_enabled_ui(!busy, |ui| {
-                                ui.add_sized(
-                                    size,
-                                    crate::ui::widgets::secondary_button(
-                                        t.quick_unlock_button,
-                                        &palette,
-                                    ),
+                        let response = ui
+                            .add_enabled_ui(!busy || waiting_for_biometrics, |ui| {
+                                let (label, instruction, icon) = if mac_password {
+                                    (
+                                        t.mac_password_button,
+                                        t.mac_password_waiting,
+                                        Icon::Fingerprint,
+                                    )
+                                } else if cfg!(target_os = "macos") {
+                                    (t.touch_id_button, t.touch_id_waiting, Icon::Fingerprint)
+                                } else if cfg!(target_os = "linux") {
+                                    (
+                                        t.fingerprint_button,
+                                        t.fingerprint_waiting,
+                                        Icon::Fingerprint,
+                                    )
+                                } else {
+                                    (t.quick_unlock_button, t.hello_waiting, Icon::Hello)
+                                };
+                                crate::ui::widgets::biometric_button(
+                                    ui,
+                                    label,
+                                    instruction,
+                                    icon,
+                                    waiting_for_biometrics,
+                                    &palette,
                                 )
                             })
-                            .inner
-                            .clicked();
-                        quick_unlock = bio_clicked && !busy;
+                            .inner;
+                        quick_unlock = response.clicked() && !busy;
+                        if cfg!(target_os = "linux")
+                            && waiting_for_biometrics
+                            && let Some(BackgroundVaultOp::QuickUnlockTab { cancelled, .. }) =
+                                &self.bg_op
+                            && ui
+                                .vertical_centered(|ui| ui.button(t.cancel))
+                                .inner
+                                .clicked()
+                        {
+                            cancelled.store(true, std::sync::atomic::Ordering::Release);
+                        }
                     }
-                    if busy {
+                    if busy && !waiting_for_biometrics {
                         ui.add_space(8.0);
                         ui.vertical_centered(|ui| ui.spinner());
                     }
@@ -433,24 +471,29 @@ impl RustPassApp {
             return;
         };
         let keyfile = sess.credentials.keyfile_path.clone();
+        let token_id = sealed.token_id;
         let verifier = std::sync::Arc::clone(&self.biometric);
         let t = texts(self.settings.language);
         let prompt = crate::i18n::fill(t.quick_unlock_prompt, &[&file_name(&path)]);
         sess.unlock_error = None;
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signal = cancelled.clone();
         let handle = std::thread::spawn(move || {
-            verifier.verify(&prompt).map_err(|e| e.to_string())?;
-            let key = sealed
-                .unseal(&path, std::time::Instant::now())
-                .map_err(|e| e.to_string())?;
+            let key = sealed.authenticate(verifier.as_ref(), &path, &prompt, &signal)?;
             let creds = MasterCredentials::from_composite_key(&key).with_keyfile_path(keyfile);
-            let (db, fp) =
-                Database::open_with_fingerprint(&path, &creds).map_err(|e| e.to_string())?;
+            let (db, fp) = Database::open_with_fingerprint(&path, &creds)
+                .map_err(|e| BiometricError::Failed(e.to_string()))?;
             if db.root.uuid != sealed.database_id() {
-                return Err(crate::biometric::BiometricError::VaultMismatch.to_string());
+                return Err(BiometricError::VaultMismatch);
             }
             Ok((db, creds, fp))
         });
-        self.bg_op = Some(BackgroundVaultOp::QuickUnlockTab { tab, handle });
+        self.bg_op = Some(BackgroundVaultOp::QuickUnlockTab {
+            tab,
+            token_id,
+            cancelled,
+            handle,
+        });
         self.welcome_show_pw = false;
         self.status_message = t.busy_biometric.to_string();
     }
