@@ -82,6 +82,7 @@ fn replace_password(
     }
     let mut next = old;
     next.password = Some(std::mem::take(&mut *new).into());
+    vault.meta.master_key_changed = crate::timestamp::Timestamp::now();
     let bytes = vault.to_kdbx_bytes(&next)?;
     let root = vault.root.uuid;
     drop(vault);
@@ -126,6 +127,7 @@ mod tests {
     fn fixture() -> (PathBuf, Database) {
         let path = std::env::temp_dir().join(format!("{}.kdbx", Uuid::new_v4()));
         let mut db = Database::new("test");
+        db.meta.master_key_changed = crate::timestamp::Timestamp::UNIX_EPOCH;
         db.kdf = KdfConfig::AesKdf {
             rounds: 100,
             seed: [1; 32],
@@ -169,6 +171,7 @@ mod tests {
         assert!(Database::open(&path, &MasterCredentials::with_password("new")).is_err());
         let next = MasterCredentials::new(Some("new".into()), Some(&key)).unwrap();
         let opened = Database::open(&path, &next).unwrap();
+        assert!(opened.meta.master_key_changed > crate::timestamp::Timestamp::UNIX_EPOCH);
         assert_eq!(opened.all_entries(false)[0].1.title, "preserved");
         std::fs::remove_file(path).unwrap();
         std::fs::remove_file(key).unwrap();
