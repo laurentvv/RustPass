@@ -88,10 +88,7 @@ impl WrappedKey {
                 .map_err(|err| {
                     #[cfg(test)]
                     eprintln!("Touch ID decryption failed: {err:?}");
-                    match err.code() {
-                        -128 => BiometricError::Cancelled,
-                        _ => BiometricError::Unavailable,
-                    }
+                    decryption_error(&err.domain().to_string(), err.code())
                 })?,
         );
         let mut out = Zeroizing::new([0; 32]);
@@ -101,6 +98,44 @@ impl WrappedKey {
         out.copy_from_slice(&bytes);
         Ok(out)
     }
+}
+
+fn decryption_error(domain: &str, code: isize) -> BiometricError {
+    // LAErrorUserCancel and errSecUserCanceled. A system cancellation (e.g.
+    // the lid is closed) does not mean the user dismissed the prompt.
+    match (domain, code) {
+        ("com.apple.LocalAuthentication", -2) | ("NSOSStatusErrorDomain", -128) => {
+            BiometricError::Cancelled
+        }
+        _ => BiometricError::Unavailable,
+    }
+}
+
+#[test]
+fn only_user_cancellation_is_silent() {
+    for (domain, code) in [
+        ("com.apple.LocalAuthentication", -2),
+        ("NSOSStatusErrorDomain", -128),
+    ] {
+        assert_eq!(decryption_error(domain, code), BiometricError::Cancelled);
+    }
+    for (domain, code) in [
+        ("com.apple.LocalAuthentication", -4),
+        ("com.apple.LocalAuthentication", -1),
+        ("NSOSStatusErrorDomain", -2),
+    ] {
+        assert_eq!(decryption_error(domain, code), BiometricError::Unavailable);
+    }
+}
+
+#[test]
+#[ignore = "requires a Mac with enrolled Touch ID and manual cancellation"]
+fn touch_id_cancel() {
+    assert!(platform_is_available());
+    let wrapped =
+        WrappedKey::seal(&[0x52; 32]).expect("Secure Enclave key creation and encryption");
+    eprintln!("Select Cancel in the Touch ID dialog.");
+    assert_eq!(wrapped.open().err(), Some(BiometricError::Cancelled));
 }
 
 #[cfg(test)]

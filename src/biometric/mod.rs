@@ -433,7 +433,7 @@ mod tests {
             app.active_session_for_test()
                 .unwrap()
                 .unlock_error
-                .is_some()
+                .is_none()
         );
         assert!(
             app.active_session_for_test()

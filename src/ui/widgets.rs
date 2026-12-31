@@ -9,7 +9,7 @@ use crate::ui::themes::{VaultPalette, mix};
 use crate::ui::vectors::{Icon, paint_icon};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Galley, Layout, Mesh, Rect,
-    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo,
+    Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
     epaint::Vertex, pos2, vec2,
 };
 use std::sync::Arc;
@@ -132,6 +132,76 @@ pub fn secondary_button<'a>(label: &str, palette: &VaultPalette) -> egui::Button
         .stroke(Stroke::new(1.0, palette.border))
         .corner_radius(9.0)
         .min_size(vec2(84.0, 36.0))
+}
+
+/// One accessible target for the fingerprint, label and arrow. Keep its bounds
+/// fixed while the system dialog owns authentication and cancellation.
+pub(crate) fn touch_id_button(
+    ui: &mut Ui,
+    label: &str,
+    instruction: &str,
+    waiting: bool,
+    palette: &VaultPalette,
+) -> Response {
+    let sense = if waiting {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), sense);
+    let enabled = !waiting && ui.is_enabled();
+    let highlighted = waiting || (enabled && (response.hovered() || response.has_focus()));
+    let painter = ui.painter();
+    let fill = if highlighted {
+        palette.bg_elevated
+    } else {
+        palette.bg_surface
+    };
+    let border = if highlighted {
+        palette.accent
+    } else {
+        palette.border
+    };
+    painter.rect(
+        rect,
+        10.0,
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    focus_ring(ui, &response, rect, 10.0, palette);
+    let center = rect.left_center() + vec2(39.0, 0.0);
+    painter.circle_filled(center, 25.0, mix(fill, palette.accent, 0.12));
+    paint_icon(
+        painter,
+        Rect::from_center_size(center, Vec2::splat(36.0)),
+        Icon::Fingerprint,
+        palette.accent,
+    );
+    let text = if waiting { instruction } else { label };
+    let galley = painter.layout(
+        text.to_owned(),
+        FontId::new(15.0, semibold()),
+        palette.text_primary,
+        (rect.width() - 122.0).max(1.0),
+    );
+    painter.galley(
+        rect.left_center() + vec2(78.0, -galley.size().y / 2.0),
+        galley,
+        palette.text_primary,
+    );
+    let end = Rect::from_center_size(rect.right_center() - vec2(25.0, 0.0), Vec2::splat(19.0));
+    if waiting {
+        egui::Spinner::new().color(palette.accent).paint_at(ui, end);
+    } else {
+        paint_icon(painter, end, Icon::ChevronRight, palette.accent);
+    }
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
 }
 
 /// Full-width sidebar destination: icon, semibold label, optional trailing count.
@@ -1081,6 +1151,45 @@ mod tests {
     use super::*;
     use crate::settings::ThemeChoice;
     use crate::ui::themes::resolve_palette;
+
+    #[test]
+    fn fingerprint_and_label_activate_once_and_waiting_blocks_reentry() {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::configure_fonts(&ctx);
+        let palette = resolve_palette(ThemeChoice::RelayDark);
+        let mut bounds = None;
+        for (x, waiting) in [(39.0, false), (135.0, false), (39.0, true)] {
+            let mut clicks = 0;
+            let mut pos = egui::Pos2::ZERO;
+            for pressed in [None, Some(true), Some(false), None] {
+                let mut input = egui::RawInput::default();
+                if let Some(pressed) = pressed {
+                    input.events.push(egui::Event::PointerMoved(pos));
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let mut output = ctx.run_ui(input, |ui| {
+                    ui.set_width(400.0);
+                    let response = touch_id_button(
+                        ui,
+                        "Unlock with Touch ID",
+                        "Rest your finger on the Touch ID sensor",
+                        waiting,
+                        &palette,
+                    );
+                    assert_eq!(*bounds.get_or_insert(response.rect), response.rect);
+                    pos = response.rect.left_center() + vec2(x, 0.0);
+                    clicks += usize::from(response.clicked());
+                });
+                output.textures_delta.clear();
+            }
+            assert_eq!(clicks, usize::from(!waiting));
+        }
+    }
 
     #[test]
     fn clicking_the_switch_caption_toggles_exactly_once() {

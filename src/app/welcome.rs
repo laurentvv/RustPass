@@ -1,6 +1,7 @@
 //! Start screens: recent databases, unlock, create, and the locked tab.
 
 use super::{BackgroundVaultOp, RustPassApp, WelcomeMode};
+use crate::biometric::BiometricError;
 use crate::crypto::kdf::MasterCredentials;
 use crate::crypto::keyfile::write_new_keyfile;
 use crate::generator::estimate_password;
@@ -340,6 +341,11 @@ impl RustPassApp {
         let busy = self.bg_op.is_some();
         let mut show_pw = self.welcome_show_pw;
         let mut unlock = false;
+        let waiting_for_touch = cfg!(target_os = "macos")
+            && matches!(
+                &self.bg_op,
+                Some(BackgroundVaultOp::QuickUnlockTab { tab, .. }) if *tab == self.active_tab
+            );
         let mut quick_unlock = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(palette.bg_canvas))
@@ -390,25 +396,30 @@ impl RustPassApp {
                         .is_some_and(|s| s.is_valid_for(&path, std::time::Instant::now()))
                     {
                         ui.add_space(8.0);
-                        let bio_clicked = ui
-                            .add_enabled_ui(!busy, |ui| {
-                                ui.add_sized(
-                                    size,
-                                    crate::ui::widgets::secondary_button(
-                                        if cfg!(target_os = "macos") {
-                                            t.touch_id_button
-                                        } else {
-                                            t.quick_unlock_button
-                                        },
+                        let response = ui
+                            .add_enabled_ui(!busy || waiting_for_touch, |ui| {
+                                if cfg!(target_os = "macos") {
+                                    crate::ui::widgets::touch_id_button(
+                                        ui,
+                                        t.touch_id_button,
+                                        t.touch_id_waiting,
+                                        waiting_for_touch,
                                         &palette,
-                                    ),
-                                )
+                                    )
+                                } else {
+                                    ui.add_sized(
+                                        size,
+                                        crate::ui::widgets::secondary_button(
+                                            t.quick_unlock_button,
+                                            &palette,
+                                        ),
+                                    )
+                                }
                             })
-                            .inner
-                            .clicked();
-                        quick_unlock = bio_clicked && !busy;
+                            .inner;
+                        quick_unlock = response.clicked() && !busy;
                     }
-                    if busy {
+                    if busy && !waiting_for_touch {
                         ui.add_space(8.0);
                         ui.vertical_centered(|ui| ui.spinner());
                     }
@@ -443,14 +454,12 @@ impl RustPassApp {
         let prompt = crate::i18n::fill(t.quick_unlock_prompt, &[&file_name(&path)]);
         sess.unlock_error = None;
         let handle = std::thread::spawn(move || {
-            let key = sealed
-                .authenticate(verifier.as_ref(), &path, &prompt)
-                .map_err(|e| e.to_string())?;
+            let key = sealed.authenticate(verifier.as_ref(), &path, &prompt)?;
             let creds = MasterCredentials::from_composite_key(&key).with_keyfile_path(keyfile);
-            let (db, fp) =
-                Database::open_with_fingerprint(&path, &creds).map_err(|e| e.to_string())?;
+            let (db, fp) = Database::open_with_fingerprint(&path, &creds)
+                .map_err(|e| BiometricError::Failed(e.to_string()))?;
             if db.root.uuid != sealed.database_id() {
-                return Err(crate::biometric::BiometricError::VaultMismatch.to_string());
+                return Err(BiometricError::VaultMismatch);
             }
             Ok((db, creds, fp))
         });

@@ -17,7 +17,7 @@ mod welcome;
 
 use crate::autotype::{compile_autotype_sequence, execute_autotype};
 use crate::biometric::{
-    BiometricVerifier, QUICK_UNLOCK_TTL, SealedQuickUnlock, SystemBiometricVerifier,
+    BiometricError, BiometricVerifier, QUICK_UNLOCK_TTL, SealedQuickUnlock, SystemBiometricVerifier,
 };
 use crate::cli::GuiCliArgs;
 use crate::crypto::kdf::MasterCredentials;
@@ -289,7 +289,7 @@ enum WelcomeMode {
     CreateNew,
 }
 
-type VaultOpenResult = Result<(Database, MasterCredentials, DiskFingerprint), String>;
+type VaultOpenResult<E = String> = Result<(Database, MasterCredentials, DiskFingerprint), E>;
 type VaultCreateResult = (
     Database,
     Result<(MasterCredentials, DiskFingerprint), String>,
@@ -336,7 +336,7 @@ enum BackgroundVaultOp {
     QuickUnlockTab {
         tab: usize,
         token_id: uuid::Uuid,
-        handle: std::thread::JoinHandle<VaultOpenResult>,
+        handle: std::thread::JoinHandle<VaultOpenResult<BiometricError>>,
     },
     /// Owned database taken out of the session while the thread encrypts it.
     Save {
@@ -898,37 +898,19 @@ impl RustPassApp {
                         Some(texts(self.settings.language).st_worker_crashed.to_string());
                 }
             },
-            BackgroundVaultOp::UnlockTab { tab, handle }
-            | BackgroundVaultOp::QuickUnlockTab { tab, handle, .. } => match handle.join() {
-                Ok(Ok((db, creds, fp))) => {
+            BackgroundVaultOp::UnlockTab { tab, handle } => {
+                self.finish_tab_unlock(tab, handle.join())
+            }
+            BackgroundVaultOp::QuickUnlockTab { tab, handle, .. } => match handle.join() {
+                Ok(Err(BiometricError::Cancelled)) => {
+                    // The user dismissed the prompt. Keep the locked tab ready for retry.
+                    self.status_message.clear();
                     if let Some(sess) = self.sessions.get_mut(tab) {
                         sess.unlock_pw_buf.zeroize();
                         sess.unlock_error = None;
-                        sess.sealed_quick_unlock = None;
-                        sess.credentials = creds;
-                        if sess.selected_entry.is_none() {
-                            collect_initial_collapsed(&db.root, &mut sess.collapsed_groups);
-                        }
-                        sess.db = Some(db);
-                        sync_conflict::set_fingerprint(sess, Some(fp));
-                        sess.invalidate_search_cache();
-                        self.status_message =
-                            texts(self.settings.language).st_vault_unlocked.to_string();
                     }
                 }
-                Ok(Err(e)) => {
-                    let e = self.unlock_error_text(e);
-                    if let Some(sess) = self.sessions.get_mut(tab) {
-                        sess.unlock_pw_buf.zeroize();
-                        sess.unlock_error = Some(e);
-                    }
-                }
-                Err(_) => {
-                    if let Some(sess) = self.sessions.get_mut(tab) {
-                        sess.unlock_error =
-                            Some(texts(self.settings.language).st_worker_crashed.to_string());
-                    }
-                }
+                result => self.finish_tab_unlock(tab, result.map(|r| r.map_err(|e| e.to_string()))),
             },
             BackgroundVaultOp::Save {
                 tab,
@@ -1082,6 +1064,40 @@ impl RustPassApp {
                         texts(self.settings.language).st_worker_crashed.to_string();
                 }
             },
+        }
+    }
+
+    fn finish_tab_unlock(&mut self, tab: usize, result: std::thread::Result<VaultOpenResult>) {
+        match result {
+            Ok(Ok((db, creds, fp))) => {
+                if let Some(sess) = self.sessions.get_mut(tab) {
+                    sess.unlock_pw_buf.zeroize();
+                    sess.unlock_error = None;
+                    sess.sealed_quick_unlock = None;
+                    sess.credentials = creds;
+                    if sess.selected_entry.is_none() {
+                        collect_initial_collapsed(&db.root, &mut sess.collapsed_groups);
+                    }
+                    sess.db = Some(db);
+                    sync_conflict::set_fingerprint(sess, Some(fp));
+                    sess.invalidate_search_cache();
+                    self.status_message =
+                        texts(self.settings.language).st_vault_unlocked.to_string();
+                }
+            }
+            Ok(Err(e)) => {
+                let e = self.unlock_error_text(e);
+                if let Some(sess) = self.sessions.get_mut(tab) {
+                    sess.unlock_pw_buf.zeroize();
+                    sess.unlock_error = Some(e);
+                }
+            }
+            Err(_) => {
+                if let Some(sess) = self.sessions.get_mut(tab) {
+                    sess.unlock_error =
+                        Some(texts(self.settings.language).st_worker_crashed.to_string());
+                }
+            }
         }
     }
 
