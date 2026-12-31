@@ -1,5 +1,6 @@
 //! Session-scoped biometric quick unlock. Windows uses Hello and DPAPI.
 //! macOS uses a nonpersistent Secure Enclave key gated by Touch ID.
+//! Linux uses fprintd and a process-keyring-backed wrapping key.
 //! The token is never saved with the vault or preferences.
 
 #[cfg(target_os = "macos")]
@@ -7,8 +8,13 @@ mod macos;
 #[cfg(target_os = "macos")]
 use macos::platform_is_available;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+use linux::{platform_is_available, platform_verify};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -53,11 +59,13 @@ pub struct SealedQuickUnlock {
     database_id: Uuid,
     #[cfg(all(target_os = "macos", not(test)))]
     wrapped: macos::WrappedKey,
-    #[cfg(any(not(target_os = "macos"), test))]
+    #[cfg(all(target_os = "linux", not(test)))]
+    wrapped: std::sync::Arc<linux::WrappedKey>,
+    #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
     /// 32-byte composite key (exact multiple of `CRYPTPROTECTMEMORY_BLOCK_SIZE = 16`), encrypted
     /// in-place on Windows via `CryptProtectMemory`.
     protected_key: Zeroizing<[u8; 32]>,
-    #[cfg(any(not(target_os = "macos"), test))]
+    #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
     os_protected: bool,
     expires_at: Instant,
 }
@@ -70,7 +78,7 @@ impl SealedQuickUnlock {
         composite_key: &[u8; 32],
         ttl: Duration,
     ) -> Result<Self, BiometricError> {
-        #[cfg(any(not(target_os = "macos"), test))]
+        #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
         let (protected_key, os_protected) = {
             let mut buf = Zeroizing::new(*composite_key);
             let protected = protect_memory_in_place(&mut buf)?;
@@ -82,9 +90,11 @@ impl SealedQuickUnlock {
             database_id,
             #[cfg(all(target_os = "macos", not(test)))]
             wrapped: macos::WrappedKey::seal(composite_key)?,
-            #[cfg(any(not(target_os = "macos"), test))]
+            #[cfg(all(target_os = "linux", not(test)))]
+            wrapped: linux::WrappedKey::seal(composite_key, ttl)?,
+            #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
             protected_key,
-            #[cfg(any(not(target_os = "macos"), test))]
+            #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
             os_protected,
             expires_at: Instant::now() + ttl,
         })
@@ -95,12 +105,16 @@ impl SealedQuickUnlock {
         verifier: &dyn BiometricVerifier,
         path: &Path,
         prompt: &str,
+        cancelled: &AtomicBool,
     ) -> Result<Zeroizing<[u8; 32]>, BiometricError> {
-        // Touch ID is enforced by the enclave, so never request a second prompt.
-        if !cfg!(all(target_os = "macos", not(test))) {
+        // Touch ID and fprintd are checked inside the respective open operations.
+        if !cfg!(all(
+            any(target_os = "macos", target_os = "linux"),
+            not(test)
+        )) {
             verifier.verify(prompt)?;
         }
-        self.unseal(path, Instant::now())
+        self.unseal_inner(path, Instant::now(), cancelled)
     }
 
     /// Returns `true` when this token is still valid for `path` at `now`.
@@ -117,6 +131,15 @@ impl SealedQuickUnlock {
 
     /// On macOS the OS prompts during decryption. Windows requires prior Hello verification.
     pub fn unseal(&self, path: &Path, now: Instant) -> Result<Zeroizing<[u8; 32]>, BiometricError> {
+        self.unseal_inner(path, now, &AtomicBool::new(false))
+    }
+
+    fn unseal_inner(
+        &self,
+        path: &Path,
+        now: Instant,
+        _cancelled: &AtomicBool,
+    ) -> Result<Zeroizing<[u8; 32]>, BiometricError> {
         if now >= self.expires_at {
             return Err(BiometricError::Expired);
         }
@@ -125,7 +148,9 @@ impl SealedQuickUnlock {
         }
         #[cfg(all(target_os = "macos", not(test)))]
         let out = self.wrapped.open()?;
-        #[cfg(any(not(target_os = "macos"), test))]
+        #[cfg(all(target_os = "linux", not(test)))]
+        let out = self.wrapped.open(_cancelled)?;
+        #[cfg(any(not(any(target_os = "macos", target_os = "linux")), test))]
         let out = {
             let mut out = self.protected_key.clone();
             if self.os_protected {
@@ -145,6 +170,11 @@ pub trait BiometricVerifier: Send + Sync {
     /// Returns `true` if biometric / OS user verification is configured and ready.
     fn is_available(&self) -> bool;
 
+    /// A temporarily inaccessible sensor may still support creating a protected token.
+    fn can_seal(&self) -> bool {
+        self.is_available()
+    }
+
     /// Prompts the user for OS biometric/PIN verification and blocks until resolved.
     fn verify(&self, prompt: &str) -> Result<(), BiometricError>;
 }
@@ -156,6 +186,11 @@ pub struct SystemBiometricVerifier;
 impl BiometricVerifier for SystemBiometricVerifier {
     fn is_available(&self) -> bool {
         platform_is_available()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn can_seal(&self) -> bool {
+        macos::can_seal()
     }
 
     fn verify(&self, prompt: &str) -> Result<(), BiometricError> {
@@ -209,12 +244,18 @@ fn unprotect_memory_in_place(buf: &mut [u8; 32]) -> Result<(), BiometricError> {
     Ok(())
 }
 
-#[cfg(all(not(windows), any(not(target_os = "macos"), test)))]
+#[cfg(all(
+    not(windows),
+    any(not(any(target_os = "macos", target_os = "linux")), test)
+))]
 fn protect_memory_in_place(_buf: &mut [u8; 32]) -> Result<bool, BiometricError> {
     Ok(false)
 }
 
-#[cfg(all(not(windows), any(not(target_os = "macos"), test)))]
+#[cfg(all(
+    not(windows),
+    any(not(any(target_os = "macos", target_os = "linux")), test)
+))]
 fn unprotect_memory_in_place(_buf: &mut [u8; 32]) -> Result<(), BiometricError> {
     Ok(())
 }
@@ -224,14 +265,34 @@ fn unprotect_memory_in_place(_buf: &mut [u8; 32]) -> Result<(), BiometricError> 
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
+struct WinRt;
+
+#[cfg(windows)]
+impl WinRt {
+    fn initialize() -> Result<Self, BiometricError> {
+        use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+        // SAFETY: called on the probe or verification worker. Drop balances successful calls.
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|_| BiometricError::Unavailable)?;
+        Ok(Self)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WinRt {
+    fn drop(&mut self) {
+        // SAFETY: this guard stays on the worker which initialized WinRT.
+        unsafe { windows::Win32::System::WinRT::RoUninitialize() };
+    }
+}
+
+#[cfg(windows)]
 fn platform_is_available() -> bool {
     use windows::Security::Credentials::UI::{
         UserConsentVerifier, UserConsentVerifierAvailability,
     };
-    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-
-    // SAFETY: initializing WinRT MTA on the calling thread is idempotent.
-    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    let Ok(_runtime) = WinRt::initialize() else {
+        return false;
+    };
     UserConsentVerifier::CheckAvailabilityAsync()
         .and_then(|op| op.join())
         .is_ok_and(|avail| avail == UserConsentVerifierAvailability::Available)
@@ -244,14 +305,13 @@ fn platform_verify(prompt: &str) -> Result<(), BiometricError> {
         UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
     };
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::WinRT::{
-        IUserConsentVerifierInterop, RO_INIT_MULTITHREADED, RoInitialize,
-    };
+    use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
     use windows::core::{HSTRING, factory};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetDesktopWindow, GetForegroundWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
 
-    // SAFETY: initializing WinRT MTA on this worker thread is safe and idempotent.
-    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+    let _runtime = WinRt::initialize()?;
 
     let avail = UserConsentVerifier::CheckAvailabilityAsync()
         .and_then(|op| op.join())
@@ -264,11 +324,16 @@ fn platform_verify(prompt: &str) -> Result<(), BiometricError> {
         factory::<UserConsentVerifier, IUserConsentVerifierInterop>()
             .map_err(|e| BiometricError::Failed(e.to_string()))?;
 
-    // SAFETY: returns a valid top-level HWND (or falls back to desktop window).
-    let raw_hwnd = unsafe {
-        let fg = GetForegroundWindow();
-        if fg.is_null() { GetDesktopWindow() } else { fg }
-    };
+    // Never attach a Hello request to an unrelated foreground application.
+    // SAFETY: the OS returns a borrowed handle and owner points to a live u32.
+    let mut owner = 0;
+    let raw_hwnd = unsafe { GetForegroundWindow() };
+    if raw_hwnd.is_null()
+        || unsafe { GetWindowThreadProcessId(raw_hwnd, &mut owner) } == 0
+        || owner != std::process::id()
+    {
+        return Err(BiometricError::Cancelled);
+    }
     let hwnd = HWND(raw_hwnd);
     let message = HSTRING::from(prompt);
 
@@ -292,12 +357,12 @@ fn platform_verify(prompt: &str) -> Result<(), BiometricError> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn platform_is_available() -> bool {
     false
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn platform_verify(_prompt: &str) -> Result<(), BiometricError> {
     Err(BiometricError::Unavailable)
 }
@@ -454,8 +519,19 @@ mod tests {
         }
         assert!(app.active_session_for_test().unwrap().db.is_none());
 
-        // This test setter only toggles the flag, retaining the original test token.
+        // Suspending a laptop while the prompt is open invalidates a late success.
         app.enable_quick_unlock_for_test(true);
+        app.start_tab_quick_unlock_for_test();
+        app.suspend_for_test();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.bg_op_active_for_test() {
+            assert!(Instant::now() < deadline);
+            app.poll_background_op_for_test(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.active_session_for_test().unwrap().db.is_none());
+
+        // A new, explicit verification after wake may still use the token.
         app.start_tab_quick_unlock_for_test();
         let deadline = Instant::now() + Duration::from_secs(15);
         while app.bg_op_active_for_test() {

@@ -341,11 +341,10 @@ impl RustPassApp {
         let busy = self.bg_op.is_some();
         let mut show_pw = self.welcome_show_pw;
         let mut unlock = false;
-        let waiting_for_touch = cfg!(target_os = "macos")
-            && matches!(
-                &self.bg_op,
-                Some(BackgroundVaultOp::QuickUnlockTab { tab, .. }) if *tab == self.active_tab
-            );
+        let waiting_for_biometrics = matches!(
+            &self.bg_op,
+            Some(BackgroundVaultOp::QuickUnlockTab { tab, .. }) if *tab == self.active_tab
+        );
         let mut quick_unlock = false;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(palette.bg_canvas))
@@ -390,36 +389,50 @@ impl RustPassApp {
                         .inner
                         .clicked();
                     unlock = (clicked || enter) && !busy;
-                    if sess
-                        .sealed_quick_unlock
-                        .as_ref()
-                        .is_some_and(|s| s.is_valid_for(&path, std::time::Instant::now()))
+                    if (waiting_for_biometrics || self.biometric_probe.available)
+                        && sess
+                            .sealed_quick_unlock
+                            .as_ref()
+                            .is_some_and(|s| s.is_valid_for(&path, std::time::Instant::now()))
                     {
                         ui.add_space(8.0);
                         let response = ui
-                            .add_enabled_ui(!busy || waiting_for_touch, |ui| {
-                                if cfg!(target_os = "macos") {
-                                    crate::ui::widgets::touch_id_button(
-                                        ui,
-                                        t.touch_id_button,
-                                        t.touch_id_waiting,
-                                        waiting_for_touch,
-                                        &palette,
+                            .add_enabled_ui(!busy || waiting_for_biometrics, |ui| {
+                                let (label, instruction, icon) = if cfg!(target_os = "macos") {
+                                    (t.touch_id_button, t.touch_id_waiting, Icon::Fingerprint)
+                                } else if cfg!(target_os = "linux") {
+                                    (
+                                        t.fingerprint_button,
+                                        t.fingerprint_waiting,
+                                        Icon::Fingerprint,
                                     )
                                 } else {
-                                    ui.add_sized(
-                                        size,
-                                        crate::ui::widgets::secondary_button(
-                                            t.quick_unlock_button,
-                                            &palette,
-                                        ),
-                                    )
-                                }
+                                    (t.quick_unlock_button, t.hello_waiting, Icon::Hello)
+                                };
+                                crate::ui::widgets::biometric_button(
+                                    ui,
+                                    label,
+                                    instruction,
+                                    icon,
+                                    waiting_for_biometrics,
+                                    &palette,
+                                )
                             })
                             .inner;
                         quick_unlock = response.clicked() && !busy;
+                        if cfg!(target_os = "linux")
+                            && waiting_for_biometrics
+                            && let Some(BackgroundVaultOp::QuickUnlockTab { cancelled, .. }) =
+                                &self.bg_op
+                            && ui
+                                .vertical_centered(|ui| ui.button(t.cancel))
+                                .inner
+                                .clicked()
+                        {
+                            cancelled.store(true, std::sync::atomic::Ordering::Release);
+                        }
                     }
-                    if busy && !waiting_for_touch {
+                    if busy && !waiting_for_biometrics {
                         ui.add_space(8.0);
                         ui.vertical_centered(|ui| ui.spinner());
                     }
@@ -453,8 +466,10 @@ impl RustPassApp {
         let t = texts(self.settings.language);
         let prompt = crate::i18n::fill(t.quick_unlock_prompt, &[&file_name(&path)]);
         sess.unlock_error = None;
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let signal = cancelled.clone();
         let handle = std::thread::spawn(move || {
-            let key = sealed.authenticate(verifier.as_ref(), &path, &prompt)?;
+            let key = sealed.authenticate(verifier.as_ref(), &path, &prompt, &signal)?;
             let creds = MasterCredentials::from_composite_key(&key).with_keyfile_path(keyfile);
             let (db, fp) = Database::open_with_fingerprint(&path, &creds)
                 .map_err(|e| BiometricError::Failed(e.to_string()))?;
@@ -466,6 +481,7 @@ impl RustPassApp {
         self.bg_op = Some(BackgroundVaultOp::QuickUnlockTab {
             tab,
             token_id,
+            cancelled,
             handle,
         });
         self.welcome_show_pw = false;

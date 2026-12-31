@@ -289,6 +289,52 @@ enum WelcomeMode {
     CreateNew,
 }
 
+/// Probe outside the UI thread so a missing service cannot delay a lock.
+/// Recheck while locked: a built-in reader may return when the lid opens.
+#[derive(Default)]
+struct BiometricProbe {
+    available: bool,
+    last: Option<Instant>,
+    worker: Option<std::thread::JoinHandle<bool>>,
+}
+
+impl BiometricProbe {
+    fn refresh(
+        &mut self,
+        ctx: &egui::Context,
+        verifier: &std::sync::Arc<dyn BiometricVerifier>,
+        locked: bool,
+    ) {
+        if self.worker.as_ref().is_some_and(|w| w.is_finished())
+            && let Some(worker) = self.worker.take()
+        {
+            self.available = worker.join().unwrap_or(false);
+        }
+        let interval = Duration::from_secs(if locked { 4 } else { 60 });
+        if self.worker.is_none() && self.last.is_none_or(|at| at.elapsed() >= interval) {
+            self.last = Some(Instant::now());
+            let verifier = verifier.clone();
+            self.worker = std::thread::Builder::new()
+                .name("biometric-probe".into())
+                .spawn(move || verifier.is_available())
+                .ok();
+        }
+        ctx.request_repaint_after(if self.worker.is_some() {
+            Duration::from_millis(150)
+        } else {
+            interval
+        });
+    }
+
+    fn can_seal(&self, verifier: &dyn BiometricVerifier) -> bool {
+        if cfg!(all(any(windows, target_os = "linux"), not(test))) {
+            self.available
+        } else {
+            verifier.can_seal()
+        }
+    }
+}
+
 type VaultOpenResult<E = String> = Result<(Database, MasterCredentials, DiskFingerprint), E>;
 type VaultCreateResult = (
     Database,
@@ -336,6 +382,7 @@ enum BackgroundVaultOp {
     QuickUnlockTab {
         tab: usize,
         token_id: uuid::Uuid,
+        cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
         handle: std::thread::JoinHandle<VaultOpenResult<BiometricError>>,
     },
     /// Owned database taken out of the session while the thread encrypts it.
@@ -455,6 +502,7 @@ pub struct RustPassApp {
     sync_last_poll: Instant,
     os_lock_watcher: Option<os_lock::OsLockWatcher>,
     biometric: std::sync::Arc<dyn BiometricVerifier>,
+    biometric_probe: BiometricProbe,
     browser: browser::BrowserServerState,
     global_autotype: autotype_picker::GlobalAutoTypeState,
     group_rename_buf: String,
@@ -540,6 +588,7 @@ impl RustPassApp {
             sync_last_poll: Instant::now(),
             os_lock_watcher,
             biometric: std::sync::Arc::new(SystemBiometricVerifier),
+            biometric_probe: BiometricProbe::default(),
             browser: browser::BrowserServerState::default(),
             global_autotype: autotype_picker::GlobalAutoTypeState::default(),
             group_rename_buf: String::new(),
@@ -680,6 +729,7 @@ impl RustPassApp {
             sync_last_poll: Instant::now(),
             os_lock_watcher: None,
             biometric: std::sync::Arc::new(SystemBiometricVerifier),
+            biometric_probe: BiometricProbe::default(),
             browser: browser::BrowserServerState::default(),
             global_autotype: autotype_picker::GlobalAutoTypeState::default(),
             group_rename_buf: String::new(),
@@ -754,6 +804,11 @@ impl RustPassApp {
     #[cfg(test)]
     pub(crate) fn active_session_for_test(&self) -> Option<&VaultSession> {
         self.active_session()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn suspend_for_test(&mut self) {
+        self.lock_all_vaults(LockReason::SystemSuspend);
     }
 
     #[cfg(test)]
@@ -855,8 +910,15 @@ impl RustPassApp {
             return;
         }
         // A system prompt can outlive its tab, preference or session token.
-        if let BackgroundVaultOp::QuickUnlockTab { tab, token_id, .. } = op {
-            let valid = self.settings.quick_unlock_enabled
+        if let BackgroundVaultOp::QuickUnlockTab {
+            tab,
+            token_id,
+            cancelled,
+            ..
+        } = op
+        {
+            let valid = !cancelled.load(std::sync::atomic::Ordering::Acquire)
+                && self.settings.quick_unlock_enabled
                 && self.sessions.get(*tab).is_some_and(|session| {
                     session.db.is_none()
                         && session
@@ -943,8 +1005,8 @@ impl RustPassApp {
                                     texts(self.settings.language).dbs_changed.to_owned();
                                 return;
                             }
-                            let allow_quick =
-                                self.settings.quick_unlock_enabled && self.biometric.is_available();
+                            let allow_quick = self.settings.quick_unlock_enabled
+                                && self.biometric_probe.can_seal(self.biometric.as_ref());
                             if lock_now {
                                 sess.lock_with_quick_unlock(allow_quick);
                             }
@@ -1009,8 +1071,8 @@ impl RustPassApp {
                             sess.dirty = false;
                             sync_conflict::set_fingerprint(sess, Some(fp));
                             sess.invalidate_search_cache();
-                            let allow_quick =
-                                self.settings.quick_unlock_enabled && self.biometric.is_available();
+                            let allow_quick = self.settings.quick_unlock_enabled
+                                && self.biometric_probe.can_seal(self.biometric.as_ref());
                             if lock_now {
                                 sess.lock_with_quick_unlock(allow_quick);
                             }
@@ -1182,7 +1244,11 @@ impl RustPassApp {
     /// Locks every unlocked vault (saving dirty file-backed vaults safely first) and wipes any
     /// guarded secret still sitting on the clipboard.
     fn lock_all_vaults(&mut self, reason: LockReason) {
-        let allow_quick = self.settings.quick_unlock_enabled && self.biometric.is_available();
+        if let Some(BackgroundVaultOp::QuickUnlockTab { cancelled, .. }) = &self.bg_op {
+            cancelled.store(true, std::sync::atomic::Ordering::Release);
+        }
+        let allow_quick = self.settings.quick_unlock_enabled
+            && self.biometric_probe.can_seal(self.biometric.as_ref());
         let mut locked_any = false;
         // A password change temporarily moves the database to a worker.
         // Honour a lock request even if verification subsequently fails.
@@ -1267,7 +1333,8 @@ impl RustPassApp {
                 sess.lock_after_save = false;
             }
         } else {
-            let allow_quick = self.settings.quick_unlock_enabled && self.biometric.is_available();
+            let allow_quick = self.settings.quick_unlock_enabled
+                && self.biometric_probe.can_seal(self.biometric.as_ref());
             if let Some(sess) = self.sessions.get_mut(self.active_tab) {
                 sess.lock_with_quick_unlock(allow_quick);
             }
@@ -2400,6 +2467,10 @@ impl RustPassApp {
         }
         if changed {
             if !self.settings.quick_unlock_enabled {
+                self.biometric_probe = BiometricProbe::default();
+                if let Some(BackgroundVaultOp::QuickUnlockTab { cancelled, .. }) = &self.bg_op {
+                    cancelled.store(true, std::sync::atomic::Ordering::Release);
+                }
                 for session in &mut self.sessions {
                     session.sealed_quick_unlock = None;
                 }
@@ -2422,12 +2493,39 @@ impl RustPassApp {
 
 impl eframe::App for RustPassApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // A queued suspend or lock must win over a simultaneous quick-unlock result.
+        if matches!(self.bg_op, Some(BackgroundVaultOp::QuickUnlockTab { .. })) {
+            self.poll_os_lock_events();
+        }
         self.poll_background_op(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && self.intercept_window_close() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.poll_clipboard_and_autolock(ctx);
         self.poll_os_lock_events();
+        if self.settings.quick_unlock_enabled && self.bg_op.is_none() {
+            let now = Instant::now();
+            for session in &mut self.sessions {
+                if let Some(token) = &session.sealed_quick_unlock
+                    && !session
+                        .path
+                        .as_deref()
+                        .is_some_and(|path| token.is_valid_for(path, now))
+                {
+                    session.sealed_quick_unlock = None;
+                }
+            }
+            let locked = self
+                .sessions
+                .iter()
+                .any(|s| s.sealed_quick_unlock.is_some());
+            if locked
+                || (cfg!(any(windows, target_os = "linux"))
+                    && self.sessions.iter().any(|s| s.db.is_some()))
+            {
+                self.biometric_probe.refresh(ctx, &self.biometric, locked);
+            }
+        }
         self.poll_browser_requests(ctx);
         self.poll_global_autotype(ctx);
         self.poll_external_changes(ctx);
@@ -2613,6 +2711,34 @@ mod tests {
     use crate::generator::estimate_password;
     use crate::model::KdbxVersion;
     use crate::model::{CipherAlgorithm, CustomAttribute};
+
+    #[test]
+    fn biometric_probe_tracks_sensor_loss_and_return_while_locked() {
+        struct Reader(bool);
+        impl BiometricVerifier for Reader {
+            fn is_available(&self) -> bool {
+                self.0
+            }
+            fn verify(&self, _: &str) -> Result<(), BiometricError> {
+                panic!("a probe must never prompt")
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut probe = BiometricProbe::default();
+        for available in [true, false, true] {
+            let reader: std::sync::Arc<dyn BiometricVerifier> =
+                std::sync::Arc::new(Reader(available));
+            probe.last = None;
+            probe.refresh(&ctx, &reader, true);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while probe.worker.is_some() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+                probe.refresh(&ctx, &reader, true);
+            }
+            assert_eq!(probe.available, available);
+        }
+    }
 
     #[test]
     fn drag_entry_and_undo_through_the_sidebar() {

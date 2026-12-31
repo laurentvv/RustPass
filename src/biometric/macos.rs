@@ -10,6 +10,14 @@ use security_framework_sys::access_control::{
 };
 
 pub(super) fn platform_is_available() -> bool {
+    availability(false)
+}
+
+pub(super) fn can_seal() -> bool {
+    availability(true)
+}
+
+fn availability(sealing: bool) -> bool {
     // SAFETY: the context stays on this thread and the policy is a valid system constant.
     // Apple populates biometryType only after evaluating policy availability.
     objc2::rc::autoreleasepool(|_| unsafe {
@@ -33,7 +41,11 @@ pub(super) fn platform_is_available() -> bool {
                 );
             }
         }
-        policy.is_ok() && kind == LABiometryType::TouchID
+        // A closed lid can return LAErrorSystemCancel (-4) while Touch ID is
+        // still configured. Only permit trying to create the protected key.
+        // Decryption always requires the original biometric access control.
+        kind == LABiometryType::TouchID
+            && (policy.is_ok() || (sealing && policy.is_err_and(|e| e.code() == -4)))
     })
 }
 
@@ -150,4 +162,32 @@ fn touch_id_round_trip() {
     let wrapped = WrappedKey::seal(&key).expect("Secure Enclave key creation and encryption");
     assert_ne!(wrapped.ciphertext.as_slice(), key);
     assert_eq!(*wrapped.open().expect("Touch ID approval"), key);
+}
+
+#[test]
+#[ignore = "start with the lid closed and an external display, then open the lid"]
+fn touch_id_after_opening_lid() {
+    assert!(
+        !platform_is_available(),
+        "Test needs an unavailable built-in sensor"
+    );
+    assert!(
+        can_seal(),
+        "Touch ID is not configured or the OS denied sealing"
+    );
+    let key = [0x52; 32];
+    let wrapped = WrappedKey::seal(&key).expect("Create protected token with lid closed");
+    eprintln!("Open the lid within 45 seconds, then approve Touch ID.");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    while !platform_is_available() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Sensor did not return"
+        );
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+    assert_eq!(
+        *wrapped.open().expect("Touch ID approval after opening lid"),
+        key
+    );
 }

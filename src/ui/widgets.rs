@@ -136,10 +136,11 @@ pub fn secondary_button<'a>(label: &str, palette: &VaultPalette) -> egui::Button
 
 /// One accessible target for the fingerprint, label and arrow. Keep its bounds
 /// fixed while the system dialog owns authentication and cancellation.
-pub(crate) fn touch_id_button(
+pub(crate) fn biometric_button(
     ui: &mut Ui,
     label: &str,
     instruction: &str,
+    icon: Icon,
     waiting: bool,
     palette: &VaultPalette,
 ) -> Response {
@@ -175,7 +176,7 @@ pub(crate) fn touch_id_button(
     paint_icon(
         painter,
         Rect::from_center_size(center, Vec2::splat(36.0)),
-        Icon::Fingerprint,
+        icon,
         palette.accent,
     );
     let text = if waiting { instruction } else { label };
@@ -1174,10 +1175,11 @@ mod tests {
                 }
                 let mut output = ctx.run_ui(input, |ui| {
                     ui.set_width(400.0);
-                    let response = touch_id_button(
+                    let response = biometric_button(
                         ui,
                         "Unlock with Touch ID",
                         "Rest your finger on the Touch ID sensor",
+                        Icon::Fingerprint,
                         waiting,
                         &palette,
                     );

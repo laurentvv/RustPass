@@ -190,9 +190,11 @@ fn show_page(
                 );
                 card_divider(ui, palette);
             }
-            if cfg!(any(windows, target_os = "macos")) {
+            if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
                 let (label, hint) = if cfg!(target_os = "macos") {
                     (t.prefs_touch_id, t.prefs_touch_id_hint)
+                } else if cfg!(target_os = "linux") {
+                    (t.prefs_fingerprint, t.prefs_fingerprint_hint)
                 } else {
                     (t.prefs_quick_unlock, t.prefs_quick_unlock_hint)
                 };

@@ -38,6 +38,10 @@ objc2-local-authentication = { version = "0.3.2", default-features = false, feat
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDistributedNotificationCenter", "NSNotification", "NSString"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus = { version = "0.9", features = ["vendored"] }
+linux-keyutils = "0.2.6"
+
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 aes = "0.9.3"
