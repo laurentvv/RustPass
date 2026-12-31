@@ -1,4 +1,4 @@
-//! Native observers only enqueue lock requests. The UI owns the vaults and
+//! Native observers queue lock requests and request repaints. The UI owns the vaults and
 //! applies the user's independent session and sleep settings before browser IPC.
 use super::{Arc, OsLockEvent, mpsc};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send, rc::Retained, sel};
@@ -42,6 +42,12 @@ define_class!(
         fn sleep(&self, _note: &NSNotification) {
             self.ivars().send(OsLockEvent::SystemSuspend);
         }
+
+        #[unsafe(method(rpWake:))]
+        fn wake(&self, _note: &NSNotification) {
+            // Resume processing any queued sleep request without re-locking a reopened vault.
+            (self.ivars().wake)();
+        }
     }
 );
 
@@ -72,19 +78,18 @@ impl WatcherGuard {
                 Some(NSWorkspaceSessionDidResignActiveNotification),
                 None,
             );
-            // If macOS suspends the event loop before the requested repaint,
-            // wake it again on resume. Locking an already locked vault is a no-op.
-            for name in [
-                NSWorkspaceWillSleepNotification,
-                NSWorkspaceDidWakeNotification,
-            ] {
-                guard.workspace.addObserver_selector_name_object(
-                    &guard.observer,
-                    sel!(rpSleep:),
-                    Some(name),
-                    None,
-                );
-            }
+            guard.workspace.addObserver_selector_name_object(
+                &guard.observer,
+                sel!(rpSleep:),
+                Some(NSWorkspaceWillSleepNotification),
+                None,
+            );
+            guard.workspace.addObserver_selector_name_object(
+                &guard.observer,
+                sel!(rpWake:),
+                Some(NSWorkspaceDidWakeNotification),
+                None,
+            );
             // This distributed name is undocumented. Ignore all payload data
             // and never use distributed notifications to authorize an unlock.
             guard
@@ -123,7 +128,62 @@ pub(super) fn start_platform(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::{RustPassApp, VaultSession};
+    use crate::cli::GuiCliArgs;
+    use crate::crypto::kdf::MasterCredentials;
+    use crate::model::Database;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn with_sleep_watcher(test: impl FnOnce(&mut RustPassApp, &NSNotificationCenter)) {
+        objc2::rc::autoreleasepool(|_| {
+            let center = NSNotificationCenter::new();
+            let (tx, rx) = mpsc::channel();
+            let _guard = WatcherGuard::register(
+                Sink {
+                    tx,
+                    wake: Arc::new(|| {}),
+                },
+                center.clone(),
+            );
+            let mut app = RustPassApp::new_for_test(&Default::default(), GuiCliArgs::default());
+            app.settings.lock_on_suspend = true;
+            app.os_lock_watcher = Some(super::super::OsLockWatcher::from_receiver(rx));
+            app.sessions.push(VaultSession::from_unlocked(
+                None,
+                MasterCredentials::default(),
+                Database::new("Test"),
+            ));
+            // SAFETY: Use the AppKit notification name on a private center.
+            unsafe { center.postNotificationName_object(NSWorkspaceWillSleepNotification, None) };
+            test(&mut app, &center);
+        });
+    }
+
+    #[test]
+    fn pending_sleep_locks_on_first_poll_after_wake() {
+        with_sleep_watcher(|app, center| {
+            assert!(app.sessions[0].db.is_some());
+            // SAFETY: Only the test observer receives this notification.
+            unsafe { center.postNotificationName_object(NSWorkspaceDidWakeNotification, None) };
+            app.poll_os_lock_events();
+            assert!(app.sessions[0].db.is_none());
+        });
+    }
+
+    #[test]
+    fn delayed_wake_does_not_relock_after_manual_unlock() {
+        with_sleep_watcher(|app, center| {
+            let db = app.sessions[0].db.clone().unwrap();
+            app.poll_os_lock_events();
+            assert!(app.sessions[0].db.is_none());
+            // Simulate unlocking the same vault before DidWake is delivered.
+            app.sessions[0].db = Some(db);
+            // SAFETY: Only the test observer receives this notification.
+            unsafe { center.postNotificationName_object(NSWorkspaceDidWakeNotification, None) };
+            app.poll_os_lock_events();
+            assert!(app.sessions[0].db.is_some());
+        });
+    }
 
     #[test]
     fn workspace_events_wake_the_ui_and_stop_on_drop() {
@@ -158,11 +218,7 @@ mod tests {
             }
             assert_eq!(
                 rx.try_iter().collect::<Vec<_>>(),
-                [
-                    OsLockEvent::SessionLocked,
-                    OsLockEvent::SystemSuspend,
-                    OsLockEvent::SystemSuspend,
-                ]
+                [OsLockEvent::SessionLocked, OsLockEvent::SystemSuspend]
             );
             assert_eq!(count.load(Ordering::Relaxed), 3);
         });
