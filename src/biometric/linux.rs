@@ -210,7 +210,8 @@ fn verification_requires_the_claimed_reader_and_daemon() {
         (":1.13", "/reader/1", false),
         (":1.12", "/reader/2", false),
     ] {
-        let mut message = dbus::Message::new_signal(path, DEVICE, "VerifyStatus").unwrap();
+        let mut message = dbus::Message::new_signal(path, DEVICE, "VerifyStatus")
+            .expect("construct a test VerifyStatus signal");
         message.set_sender(Some(sender.into()));
         assert_eq!(rule.matches(&message), expected);
     }
@@ -234,7 +235,13 @@ fn accepts_only_a_completed_fingerprint_match() {
 #[ignore = "requires fprintd, an enrolled reader and Linux process keyrings"]
 fn fingerprint_round_trip() {
     let key = [0x52; 32];
-    let wrapped = WrappedKey::seal(&key, Duration::from_secs(60)).unwrap();
+    let wrapped = WrappedKey::seal(&key, Duration::from_secs(60))
+        .expect("seal a temporary key in the Linux process keyring");
     eprintln!("Touch the fingerprint reader.");
-    assert_eq!(*wrapped.open(&AtomicBool::new(false)).unwrap(), key);
+    assert_eq!(
+        *wrapped
+            .open(&AtomicBool::new(false))
+            .expect("verify the enrolled fingerprint and open the wrapped key"),
+        key
+    );
 }
