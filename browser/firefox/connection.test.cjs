@@ -107,3 +107,32 @@ test("losing a pending approval never replays or saves it",async()=>{
   assert.equal(records.size,0);
   assert.equal(h.calls.filter(c=>c==="associate").length,1);
 });
+
+test("pairing waits for the desktop display deadline but still aborts on disconnect", async () => {
+  const timers = new Map();
+  let disconnect, exchange;
+  const event = {addListener(){}};
+  const port = {
+    onDisconnect:{addListener(fn){disconnect=fn;}},
+    onMessage:event, postMessage(){}, disconnect(){}
+  };
+  const browser = {
+    runtime:{connectNative:()=>port,onConnect:event},
+    tabs:{onActivated:event}, windows:{onFocusChanged:event},
+    alarms:{clear(){},create(){},onAlarm:event}
+  };
+  vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
+    browser, nacl, indexedDB:{}, crypto, createPairingStore:()=>({}),
+    rustPassChannel(_,send) {
+      exchange=send;
+      return {start:()=>new Promise(()=>{}),close(){}};
+    },
+    setTimeout(fn,ms){timers.set(fn,ms); return fn;},
+    clearTimeout(fn){timers.delete(fn);}
+  });
+  const pending = exchange({action:"associate"});
+  assert.equal(timers.size,0);
+  disconnect();
+  await assert.rejects(pending,/Disconnected/);
+  assert.deepEqual([...timers.values()],[1000]);
+});

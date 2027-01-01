@@ -35,7 +35,8 @@ function connect() {
   const c = {port};
   c.channel = rustPassChannel(nacl, request => new Promise((resolve, reject) => {
     if (c !== current || c.reject) return reject(new Error("Invalid session"));
-    const deadline = setTimeout(() => drop(c), request.action === "associate" ? 65000 : 8000);
+    // Only the desktop knows when a queued pairing prompt becomes visible.
+    const deadline = request.action === "associate" ? undefined : setTimeout(() => drop(c), 8000);
     function finish(fn, value) {
       clearTimeout(deadline);
       c.resolve = c.reject = undefined;

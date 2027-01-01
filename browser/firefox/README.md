@@ -42,6 +42,9 @@ has no host permissions, content scripts, credential lookup or fill actions.
 The desktop accepts only key exchange, database hash, associate and
 test-associate over this endpoint. Each replacement port starts a new
 encrypted session. Retry delays double from one second to sixty seconds.
+A failed Firefox listener retries independently on the same schedule without
+restarting the legacy listener. The pairing dialog has 60 seconds from its
+first display. Waiting behind another request does not consume that time.
 Pairing requires user action. IndexedDB holds the wrapped association and
 a non-extractable wrapping key in the same profile. This does not protect
 against compromise of that profile. The profile stores no login entries.

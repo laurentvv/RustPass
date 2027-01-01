@@ -11,6 +11,7 @@ use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 fn revision(db: &Database) -> [u8; 32] {
@@ -22,6 +23,28 @@ fn revision(db: &Database) -> [u8; 32] {
             .as_bytes(),
     )
     .into()
+}
+
+/// Each queued request owns an unstarted clock until its first visible frame.
+#[derive(Default)]
+pub(super) struct ApprovalWindow(Option<Instant>);
+
+impl ApprovalWindow {
+    fn remaining(&mut self, now: Instant) -> Duration {
+        self.0
+            .get_or_insert_with(|| now + Duration::from_secs(60))
+            .saturating_duration_since(now)
+    }
+
+    pub(super) fn show(&mut self, ctx: &egui::Context) -> bool {
+        let remaining = self.remaining(Instant::now());
+        ctx.request_repaint_after(remaining);
+        !remaining.is_zero()
+    }
+
+    pub(super) fn expired(&self) -> bool {
+        self.0.is_some_and(|end| Instant::now() >= end)
+    }
 }
 
 pub(super) struct Peer {
@@ -45,13 +68,47 @@ impl Peer {
 #[derive(Default)]
 pub(super) struct Listener {
     server: Option<IpcServer>,
+    retry: Option<(Instant, Duration)>,
     rx: Option<mpsc::Receiver<IncomingBrowserRequest>>,
     peers: Arc<Mutex<Vec<Weak<Peer>>>>,
     scope: Option<(Uuid, Uuid)>,
 }
 
 impl Listener {
-    pub(super) fn start(
+    pub(super) fn ensure_started(
+        &mut self,
+        ctx: &egui::Context,
+        now: Instant,
+        endpoint: impl FnOnce() -> std::io::Result<IpcEndpoint>,
+    ) {
+        if self.server.is_some() {
+            return;
+        }
+        if let Some((due, _)) = self.retry
+            && now < due
+        {
+            ctx.request_repaint_after(due - now);
+            return;
+        }
+        match endpoint()
+            .map_err(|e| super::IpcBindError::Os(e.to_string()))
+            .and_then(|ep| self.start(ep, ctx.clone()))
+        {
+            Ok(()) => self.retry = None,
+            Err(error) => {
+                let delay = self.retry.map_or(Duration::from_secs(1), |(_, d)| {
+                    (d * 2).min(Duration::from_secs(60))
+                });
+                if self.retry.is_none() {
+                    eprintln!("Firefox listener unavailable, retrying: {error}");
+                }
+                self.retry = Some((now + delay, delay));
+                ctx.request_repaint_after(delay);
+            }
+        }
+    }
+
+    fn start(
         &mut self,
         endpoint: IpcEndpoint,
         ctx: egui::Context,
@@ -109,13 +166,18 @@ impl Listener {
                         return refused();
                     }
                     ctx.request_repaint();
-                    match reply_rx.recv_timeout(std::time::Duration::from_secs(60)) {
-                        Ok(value) => value,
-                        Err(_) => {
-                            peer.close();
-                            ctx.request_repaint();
-                            refused()
-                        }
+                    // The UI owns the pairing deadline. A dropped prompt or a
+                    // disconnected peer releases the sender, including while queued.
+                    if inner["action"] == "associate" {
+                        reply_rx.recv().unwrap_or_else(|_| refused())
+                    } else {
+                        reply_rx
+                            .recv_timeout(Duration::from_secs(60))
+                            .unwrap_or_else(|_| {
+                                peer.close();
+                                ctx.request_repaint();
+                                refused()
+                            })
                     }
                 });
                 if !peer.live() || write_ipc_json(&mut stream, &response).is_err() {
@@ -179,5 +241,44 @@ impl Drop for Listener {
     fn drop(&mut self) {
         self.server.take();
         self.invalidate();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn firefox_queued_pairing_gets_a_full_minute_once_shown() {
+        let mut first = ApprovalWindow::default();
+        let mut queued = ApprovalWindow::default();
+        let start = Instant::now();
+        let minute = Duration::from_secs(60);
+        assert_eq!(first.remaining(start), minute);
+        let shown = start + 2 * minute;
+        assert_eq!(first.remaining(shown), Duration::ZERO);
+        assert_eq!(queued.remaining(shown), minute);
+        assert_eq!(
+            queued.remaining(shown + Duration::from_secs(59)),
+            Duration::from_secs(1)
+        );
+        assert_eq!(queued.remaining(shown + minute), Duration::ZERO);
+        assert_eq!(queued.remaining(shown + 2 * minute), Duration::ZERO);
+    }
+
+    #[test]
+    fn firefox_listener_retries_only_when_due_and_caps_delay() {
+        let mut listener = Listener::default();
+        let ctx = egui::Context::default();
+        let mut now = Instant::now();
+        for seconds in [1, 2, 4, 8, 16, 32, 60, 60] {
+            listener.ensure_started(&ctx, now, || Err(std::io::Error::other("not ready")));
+            let delay = Duration::from_secs(seconds);
+            now += delay;
+            assert_eq!(listener.retry, Some((now, delay)));
+            listener.ensure_started(&ctx, now - Duration::from_millis(1), || {
+                panic!("early retry")
+            });
+        }
     }
 }

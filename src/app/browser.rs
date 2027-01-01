@@ -52,6 +52,7 @@ struct LoginCandidate {
 enum ActiveBrowserPrompt {
     Associate {
         firefox: Option<Arc<firefox::Peer>>,
+        window: firefox::ApprovalWindow,
         id_key: [u8; 32],
         name_buf: String,
         reply_tx: mpsc::SyncSender<Value>,
@@ -108,16 +109,27 @@ impl BrowserServerState {
             self.attempted_start = false;
             return;
         }
-        if self.server.is_some() || self.attempted_start {
-            return;
+        self.ensure_listeners(
+            ctx,
+            std::time::Instant::now(),
+            IpcEndpoint::default_for_current_user,
+            IpcEndpoint::firefox,
+        );
+    }
+
+    fn ensure_listeners(
+        &mut self,
+        ctx: &egui::Context,
+        now: std::time::Instant,
+        legacy: impl FnOnce() -> IpcEndpoint,
+        firefox: impl FnOnce() -> std::io::Result<IpcEndpoint>,
+    ) {
+        if self.server.is_none() && !self.attempted_start {
+            self.attempted_start = true;
+            self.start_on_endpoint(legacy(), ctx.clone());
         }
-        self.attempted_start = true;
-        let endpoint = IpcEndpoint::default_for_current_user();
-        self.start_on_endpoint(endpoint, ctx.clone());
-        // A busy KeePassXC socket must not prevent our listener from starting.
-        if let Ok(endpoint) = IpcEndpoint::firefox() {
-            let _ = self.firefox.start(endpoint, ctx.clone());
-        }
+        // Never restart the legacy listener when retrying the independent Firefox endpoint.
+        self.firefox.ensure_started(ctx, now, firefox);
     }
 
     /// Starts the IPC server on `endpoint` (public within `app` for isolated integration tests).
@@ -329,6 +341,7 @@ impl RustPassApp {
                                 }
                                 .to_string(),
                                 firefox: req.firefox,
+                                window: Default::default(),
                                 reply_tx: req.reply_tx,
                             });
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -658,7 +671,16 @@ impl RustPassApp {
         let palette = self.palette;
 
         match &mut prompt {
-            ActiveBrowserPrompt::Associate { name_buf, .. } => {
+            ActiveBrowserPrompt::Associate {
+                name_buf,
+                firefox,
+                window,
+                ..
+            } => {
+                if firefox.is_some() && !window.show(ctx) {
+                    reply_rejected(prompt);
+                    return;
+                }
                 let mut allow = false;
                 let mut deny = false;
                 let ((), dismissed) = modal_dialog(
@@ -689,12 +711,15 @@ impl RustPassApp {
                         });
                     },
                 );
-                if allow {
+                if window.expired() {
+                    reply_rejected(prompt);
+                } else if allow {
                     if let ActiveBrowserPrompt::Associate {
                         id_key,
                         name_buf,
                         firefox,
                         reply_tx,
+                        ..
                     } = prompt
                     {
                         self.complete_browser_associate(id_key, name_buf, reply_tx, firefox);
@@ -1208,8 +1233,20 @@ mod tests {
     }
 
     #[test]
-    fn firefox_pairs_while_legacy_socket_is_busy_and_drops_on_lock() {
+    fn firefox_retries_busy_socket_without_restarting_legacy_and_drops_on_lock() {
         run_browser_roundtrip(true);
+    }
+
+    #[test]
+    fn firefox_starts_when_another_server_owns_the_legacy_socket() {
+        let ctx = egui::Context::default();
+        let legacy = IpcEndpoint::for_test();
+        let _other = IpcServer::start(legacy.clone(), |_| {}).expect("occupy legacy endpoint");
+        let mut state = BrowserServerState::default();
+        let ep = IpcEndpoint::for_test();
+        state.ensure_listeners(&ctx, Instant::now(), || legacy, || Ok(ep.clone()));
+        assert!(!matches!(state.status, BrowserServerStatus::Listening(_)));
+        IpcStream::connect(&ep).expect("Firefox endpoint remains available");
     }
 
     fn run_browser_roundtrip(firefox: bool) {
@@ -1232,10 +1269,20 @@ mod tests {
 
         let ep = if firefox {
             let other = IpcEndpoint::for_test();
+            let now = Instant::now();
+            let busy = IpcServer::start(other.clone(), |_| {}).expect("occupy Firefox socket");
+            let keep_legacy = || panic!("unexpected legacy restart");
             app.browser
-                .firefox
-                .start(other.clone(), ctx.clone())
-                .expect("Firefox test listener failed");
+                .ensure_listeners(&ctx, now, keep_legacy, || Ok(other.clone()));
+            drop(busy);
+            app.browser
+                .ensure_listeners(&ctx, now + Duration::from_secs(1), keep_legacy, || {
+                    Ok(other.clone())
+                });
+            assert_eq!(
+                app.browser.status,
+                BrowserServerStatus::Listening(ep.address.clone())
+            );
             app.poll_browser_requests(&ctx);
             other
         } else {
@@ -1436,6 +1483,7 @@ mod tests {
                         name_buf,
                         firefox,
                         reply_tx,
+                        ..
                     } => app.complete_browser_associate(id_key, name_buf, reply_tx, firefox),
                     ActiveBrowserPrompt::ApproveLogins {
                         origin,
