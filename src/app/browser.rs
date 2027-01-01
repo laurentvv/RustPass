@@ -1467,6 +1467,8 @@ mod tests {
 
     /// The official extension sends `set-login` with `id` and no `keys`: it is accepted from an
     /// associated connection whose `id` names an association of the vault, and refused otherwise.
+    /// A valid `keys` save works on a fresh, unassociated connection and opens no keyless path,
+    /// every message carries a fresh nonce, and a save without the GUI approval never happens.
     #[test]
     fn gui_ipc_set_login_from_associated_connection_without_keys() {
         let ctx = egui::Context::default();
@@ -1479,16 +1481,31 @@ mod tests {
         );
         let ep = test_endpoint("setlogin");
         app.browser.start_on_endpoint(ep.clone(), ctx.clone());
-        let nonce24 = *b"setlogin-nonce-012345678";
+        // Fresh nonce per message, as the extension does (`getNonces`): the counter lives in the
+        // first four bytes of a fixed base, key exchange and boxed sends in separate ranges.
+        let nonce_from = |seq: u32| -> [u8; 24] {
+            let mut nonce = *b"setlogin-nonce-012345678";
+            nonce[..4].copy_from_slice(&seq.to_be_bytes());
+            nonce
+        };
 
         let client_handle = std::thread::spawn(move || {
+            let mut seq: u32 = 0x10;
+            let mut send = move |stream: &mut IpcStream,
+                                 cbox: &SalsaBox,
+                                 action: &str,
+                                 extra: Value|
+                  -> Value {
+                seq += 1;
+                ipc_send_boxed(stream, cbox, nonce_from(seq), action, extra)
+            };
+
             // 1. Pairing, approved by the GUI loop.
-            let (mut stream, cbox) = ipc_connect_and_exchange(&ep, nonce24);
+            let (mut stream, cbox) = ipc_connect_and_exchange(&ep, nonce_from(0));
             let id_key_b64 = base64::engine::general_purpose::STANDARD.encode([0x56u8; 32]);
-            let assoc = ipc_send_boxed(
+            let assoc = send(
                 &mut stream,
                 &cbox,
-                nonce24,
                 "associate",
                 json!({ "key": id_key_b64.clone() }),
             );
@@ -1496,10 +1513,9 @@ mod tests {
             let id = assoc["id"].as_str().unwrap().to_string();
 
             // 2. set-login as the extension sends it: `id`, no `keys`.
-            let saved = ipc_send_boxed(
+            let saved = send(
                 &mut stream,
                 &cbox,
-                nonce24,
                 "set-login",
                 json!({
                     "id": id.clone(),
@@ -1511,11 +1527,10 @@ mod tests {
             );
             assert_eq!(saved["success"], "true", "{saved}");
 
-            // 3. set-login with keys keeps working.
-            let saved_keys = ipc_send_boxed(
+            // 3. set-login with keys keeps working on the associated connection.
+            let saved_keys = send(
                 &mut stream,
                 &cbox,
-                nonce24,
                 "set-login",
                 json!({
                     "keys": [{ "id": id.clone(), "key": id_key_b64.clone() }],
@@ -1527,10 +1542,9 @@ mod tests {
             assert_eq!(saved_keys["success"], "true", "{saved_keys}");
 
             // 4. An `id` that names no association of the vault is refused.
-            let unknown = ipc_send_boxed(
+            let unknown = send(
                 &mut stream,
                 &cbox,
-                nonce24,
                 "set-login",
                 json!({
                     "id": "not-an-association",
@@ -1541,13 +1555,12 @@ mod tests {
             );
             assert_eq!(unknown["errorCode"], "8", "{unknown}");
 
-            // 5. A new connection is not associated: refused until a test-associate succeeds.
+            // 5. A new connection is not associated: an `id`-only save is refused.
             drop(stream);
-            let (mut stream, cbox) = ipc_connect_and_exchange(&ep, nonce24);
-            let refused = ipc_send_boxed(
+            let (mut stream, cbox) = ipc_connect_and_exchange(&ep, nonce_from(0x8000_0000));
+            let refused = send(
                 &mut stream,
                 &cbox,
-                nonce24,
                 "set-login",
                 json!({
                     "id": id.clone(),
@@ -1557,18 +1570,45 @@ mod tests {
                 }),
             );
             assert_eq!(refused["errorCode"], "8", "{refused}");
-            let test = ipc_send_boxed(
+
+            // 6. On that same unassociated connection, a valid `keys` save is still accepted,
+            //    and it opens no keyless path: the next `id`-only save stays refused.
+            let saved_keys = send(
                 &mut stream,
                 &cbox,
-                nonce24,
+                "set-login",
+                json!({
+                    "keys": [{ "id": id.clone(), "key": id_key_b64.clone() }],
+                    "login": "saved-with-keys-unassociated",
+                    "password": "unassociated-keys-secret",
+                    "url": "https://example.test/keys-unassociated",
+                }),
+            );
+            assert_eq!(saved_keys["success"], "true", "{saved_keys}");
+            let still_refused = send(
+                &mut stream,
+                &cbox,
+                "set-login",
+                json!({
+                    "id": id.clone(),
+                    "login": "x",
+                    "password": "y",
+                    "url": "https://example.test/still-unassociated",
+                }),
+            );
+            assert_eq!(still_refused["errorCode"], "8", "{still_refused}");
+
+            // 7. A successful test-associate opens the keyless path again.
+            let test = send(
+                &mut stream,
+                &cbox,
                 "test-associate",
                 json!({ "id": id.clone(), "key": id_key_b64 }),
             );
             assert_eq!(test["success"], "true", "{test}");
-            let accepted = ipc_send_boxed(
+            let accepted = send(
                 &mut stream,
                 &cbox,
-                nonce24,
                 "set-login",
                 json!({
                     "id": id,
@@ -1624,6 +1664,7 @@ mod tests {
         for expected in [
             "saved-from-browser",
             "saved-with-keys",
+            "saved-with-keys-unassociated",
             "saved-after-reconnect",
         ] {
             assert!(usernames.contains(&expected), "{expected} was not saved");
