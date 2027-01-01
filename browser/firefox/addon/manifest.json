@@ -13,8 +13,7 @@
   "icons": { "16": "icon.svg", "32": "icon.svg", "96": "icon.svg" },
   "permissions": ["nativeMessaging", "alarms"],
   "background": {
-    "scripts": ["nacl-fast.js", "channel.js", "pairings.js", "background.js"],
-    "persistent": false
+    "scripts": ["nacl-fast.js", "channel.js", "pairings.js", "background.js"]
   },
   "action": {
     "default_title": "RustPass",

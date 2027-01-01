@@ -51,7 +51,8 @@ function start(records = new Map()) {
 test("MV3 has no site access or injection permission", () => {
   const m = require("./addon/manifest.json");
   assert.equal(m.manifest_version,3);
-  assert.equal(m.background.persistent,false);
+  assert.deepEqual(Object.keys(m.background), ["scripts"]);
+  assert.ok(m.background.scripts.includes("background.js"));
   assert.deepEqual(m.permissions,["nativeMessaging","alarms"]);
   assert.equal(m.content_scripts,undefined);
   assert.equal(m.host_permissions,undefined);
