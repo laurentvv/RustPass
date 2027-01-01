@@ -1,0 +1,108 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const nacl = require("./addon/nacl-fast.js");
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function start(records = new Map()) {
+  const h = {hash:"a".repeat(64), calls:[], states:[], connections:0};
+  const event = name => ({addListener(listener) { h[name] = listener; }});
+  const store = {
+    load: async hash => records.get(hash),
+    save: async entry => records.set(entry.hash, entry),
+    remove: async hash => records.delete(hash)
+  };
+  const browser = {
+    runtime: {
+      id:"addon", getURL:path => path, onConnect:event("view"),
+      connectNative(name) {
+        assert.equal(name, "org.rustpass.browser");
+        return {onDisconnect:event("disconnect"), onMessage:event("message"), disconnect(){}};
+      }
+    },
+    tabs:{onActivated:event("activate")}, windows:{onFocusChanged:event("focus")},
+    alarms:{onAlarm:event("wake"), create(){}, clear(){}}
+  };
+  function rustPassChannel() {
+    return {
+      async start() { h.connections++; if (h.down) throw Error("offline"); },
+      close(){},
+      async call(action, args) {
+        h.calls.push(action);
+        if (h.error) return {errorCode:h.error};
+        const id = "b".repeat(32);
+        if (action === "associate" && h.wait) await h.wait;
+        if (action === "test-associate") assert.equal(args.id,id);
+        return {hash:h.hash, id, success:h.revoke && action === "test-associate" ? "false" : "true"};
+      }
+    };
+  }
+  vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
+    browser, nacl, indexedDB:{}, crypto, createPairingStore:()=>store, rustPassChannel,
+    btoa, clearTimeout(){}, setTimeout(fn,ms){h.tick=fn; h.ms=ms;}
+  });
+  h.view({sender:{id:"addon",url:"popup.html"}, name:"status", onMessage:event("click"),
+    onDisconnect:event("close"), postMessage:state => h.states.push(state)});
+  return h;
+}
+
+test("MV3 has no site access or injection permission", () => {
+  const m = require("./addon/manifest.json");
+  assert.equal(m.manifest_version,3);
+  assert.equal(m.background.persistent,false);
+  assert.deepEqual(m.permissions,["nativeMessaging","alarms"]);
+  assert.equal(m.content_scripts,undefined);
+  assert.equal(m.host_permissions,undefined);
+});
+
+test("only explicit pairing persists, wake and event-page restart validate again",async()=>{
+  const records = new Map();
+  const h = start(records);
+  await flush();
+  assert.deepEqual(h.calls,["get-databasehash"]);
+  h.click("pair"); await flush();
+  assert.equal(h.states.at(-1),"connected");
+  h.disconnect();
+  assert.equal(h.ms,1000);
+  h.wake({name:"rustpass-reconnect"}); await flush();
+  assert.equal(h.connections,2);
+  assert.equal(h.calls.at(-1),"test-associate");
+  const next = start(records); await flush();
+  assert.equal(next.states.at(-1),"connected");
+  assert.deepEqual(next.calls,["get-databasehash","test-associate"]);
+  next.revoke=true;
+  next.activate(); await flush();
+  assert.equal(next.states.at(-1),"revoked");
+  assert.equal(records.size,0);
+  next.tick(); await flush();
+  assert.ok(!next.calls.includes("associate"));
+});
+
+test("loss, locked vault and refusal reset the channel with capped backoff",async()=>{
+  const h=start(); await flush();
+  h.error="1"; h.tick(); await flush();
+  assert.equal(h.states.at(-1),"locked");
+  h.error="15"; h.tick(); await flush();
+  assert.equal(h.states.at(-1),"offline");
+  h.down=true;
+  for (const ms of [4000,8000,16000,32000,60000,60000]) {
+    h.tick(); await flush(); assert.equal(h.ms,ms);
+  }
+  h.down=false; h.error=null; h.focus(2); await flush();
+  assert.equal(h.states.at(-1),"unpaired");
+  h.disconnect(); assert.equal(h.ms,1000);
+});
+
+test("losing a pending approval never replays or saves it",async()=>{
+  const records=new Map(), h=start(records); await flush();
+  let release;
+  h.wait=new Promise(resolve=>{release=resolve});
+  h.click("pair"); await flush();
+  assert.equal(h.states.at(-1),"approving");
+  h.disconnect(); h.tick(); release(); await flush();
+  assert.equal(h.states.at(-1),"unpaired");
+  assert.equal(records.size,0);
+  assert.equal(h.calls.filter(c=>c==="associate").length,1);
+});

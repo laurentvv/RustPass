@@ -1,0 +1,63 @@
+# Firefox connection prototype (#94)
+
+This slice of the [approved design](../../docs/security-firefox-prototype.md)
+only pairs Firefox with the active vault and reports connection status.
+Use a disposable vault and a temporary Firefox 153+ profile. The extension
+has no host permissions, content scripts, credential lookup or fill actions.
+
+## Run from the checkout
+
+1. Close other RustPass instances. Build and register the dedicated host once
+   per executable path. The installer writes only the current user's
+   `org.rustpass.browser` registration. On Windows use the .exe binaries.
+
+   ```sh
+   cargo build --locked --bin rustpass --bin rustpass-firefox
+   ./target/debug/rustpass-firefox --install
+   ./target/debug/rustpass --config ./target/firefox-test.json
+   ```
+
+2. Create and save a disposable vault. Enable browser integration in
+   Preferences. Leave the KeePassXC registration unchanged. The Firefox
+   listener uses the private runtime directory on Linux or TMPDIR on macOS
+   and a separate owner-only named pipe on Windows.
+3. In Firefox open `about:debugging#/runtime/this-firefox`, load a temporary
+   add-on, and select `browser/firefox/addon/manifest.json`. Open RustPass
+   in the toolbar, select **Pair**, approve in RustPass and save the vault.
+   The toolbar should now say **Connected**. A pairing from the earlier lab
+   or the KeePassXC host does not grant access.
+4. Leave a tab open throughout the checks. Record time to Connected and any
+   user actions after sleep/wake, desktop restart with the same vault, and
+   event-page suspension. Check lock/unlock, a different vault, pairing
+   refusal, and disabling integration during a pending request. No prompt
+   should survive disconnect or cross vault boundaries. Repeat with the
+   legacy endpoint already occupied by KeePassXC. No page reload should be
+   necessary. The desktop's legacy status describes only the legacy socket.
+5. Remove the temporary add-on and disposable profile. Remove the manifest
+   printed by the installer and, on Windows, its HKCU registration under
+   `Software\Mozilla\NativeMessagingHosts\org.rustpass.browser`.
+
+## Boundaries and checks
+
+The desktop accepts only key exchange, database hash, associate and
+test-associate over this endpoint. Each replacement port starts a new
+encrypted session. Retry delays double from one second to sixty seconds.
+Pairing requires user action. IndexedDB holds the wrapped association and
+a non-extractable wrapping key in the same profile. This does not protect
+against compromise of that profile. The profile stores no login entries.
+The bundled TweetNaCl.js 1.0.3 and its public-domain license are unchanged
+from the prototype.
+
+Run from the repository root with Rust and Node 22+.
+
+```sh
+cargo test --locked --lib firefox
+cargo test --locked --lib app::browser
+cargo build --locked --bins
+npm install --prefix target/firefox-tests --ignore-scripts fake-indexeddb@6
+NODE_PATH="$PWD/target/firefox-tests/node_modules" RP_BIN="$PWD/target/debug" node --test browser/firefox/*.test.cjs
+```
+
+The standalone proxy is a test fixture for the shared wire format only.
+The add-on always connects to the dedicated host. IPC tests require permission
+to create a local Unix socket or Windows named pipe.

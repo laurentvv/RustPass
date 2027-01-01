@@ -1,0 +1,132 @@
+"use strict";
+
+const store = createPairingStore(indexedDB, crypto);
+const views = new Set();
+const alarm = "rustpass-reconnect";
+let current, timer, retry = 1000, state = "connecting";
+
+function update(next) {
+  state = next;
+  for (const view of views) {
+    try { view.postMessage(state); } catch { views.delete(view); }
+  }
+}
+
+function schedule(ms) {
+  // The timer covers short delays. An alarm wakes a suspended MV3 event page.
+  clearTimeout(timer);
+  timer = setTimeout(() => poll(), ms);
+  browser.alarms.create(alarm, {when: Date.now() + ms});
+}
+
+function drop(c, reason = "offline") {
+  if (current !== c) return;
+  current = undefined;
+  c?.channel.close();
+  c?.reject?.(new Error("Disconnected"));
+  c?.port.disconnect();
+  update(reason);
+  schedule(retry);
+  retry = Math.min(60000, retry * 2);
+}
+
+function connect() {
+  const port = browser.runtime.connectNative("org.rustpass.browser");
+  const c = {port};
+  c.channel = rustPassChannel(nacl, request => new Promise((resolve, reject) => {
+    if (c !== current || c.reject) return reject(new Error("Invalid session"));
+    const deadline = setTimeout(() => drop(c), request.action === "associate" ? 65000 : 8000);
+    function finish(fn, value) {
+      clearTimeout(deadline);
+      c.resolve = c.reject = undefined;
+      fn(value);
+    }
+    c.resolve = value => finish(resolve, value);
+    c.reject = error => finish(reject, error);
+    try { port.postMessage(request); } catch (error) { c.reject(error); }
+  }));
+  port.onDisconnect.addListener(() => drop(c));
+  port.onMessage.addListener(msg => c.resolve ? c.resolve(msg) : drop(c));
+  return c;
+}
+
+async function poll(pair = false) {
+  if (current?.busy) return;
+  clearTimeout(timer);
+  browser.alarms.clear(alarm);
+  let c = current;
+  const requested = pair && c?.hash;
+  try {
+    const fresh = !c;
+    if (fresh) current = c = connect();
+    c.busy = true;
+    if (fresh) await c.channel.start();
+    const info = await c.channel.call("get-databasehash");
+    if (current !== c) return;
+    if (info.errorCode === "1") return drop(c, "locked");
+    const hash = info.hash;
+    if (info.success !== "true" || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)
+        || (c.hash && c.hash !== hash)) return drop(c);
+    c.hash = hash;
+    let saved;
+    try { saved = await store.load(hash); }
+    catch { return drop(c, "storage"); }
+    if (current !== c) return;
+    if (!saved && requested === hash) {
+      update("approving");
+      const key = btoa(String.fromCharCode(...nacl.randomBytes(32)));
+      const result = await c.channel.call("associate", {key});
+      if (current !== c) return;
+      if (result.errorCode === "7") return update("unpaired");
+      if (result.success !== "true" || result.hash !== hash ||
+          typeof result.id !== "string" || !/^[a-f0-9]{32}$/.test(result.id)) return drop(c);
+      // Approval may trigger a desktop autosave that temporarily takes the vault offline.
+      saved = {hash, id: result.id, key};
+      try { await store.save(saved); }
+      catch { return drop(c, "storage"); }
+      if (current !== c) return;
+    }
+    if (!saved) {
+      if (state !== "revoked") update("unpaired");
+      return;
+    }
+    const {id, key} = saved;
+    const result = await c.channel.call("test-associate", {id, key});
+    if (current !== c) return;
+    if (result.errorCode === "1") return drop(c, "locked");
+    if (result.errorCode || result.error || result.hash !== hash || result.id !== id) return drop(c);
+    if (result.success === "false") {
+      await store.remove(hash);
+      return drop(c, "revoked");
+    }
+    if (result.success !== "true") return drop(c);
+    if (current === c) update("connected");
+  } catch {
+    drop(c);
+  } finally {
+    if (c && current === c) {
+      c.busy = false;
+      retry = 1000;
+      schedule(15000);
+    }
+  }
+}
+
+browser.runtime.onConnect.addListener(view => {
+  if (view.name !== "status" || view.sender?.id !== browser.runtime.id ||
+      view.sender.url !== browser.runtime.getURL("popup.html")) return view.disconnect();
+  views.add(view);
+  view.onDisconnect.addListener(() => views.delete(view));
+  view.onMessage.addListener(action => {
+    if (action === "pair" && ["unpaired", "revoked"].includes(state)) poll(true);
+    if (action === "retry") poll();
+  });
+  view.postMessage(state);
+  poll();
+});
+browser.alarms.onAlarm.addListener(a => { if (a.name === alarm) poll(); });
+browser.tabs.onActivated.addListener(() => poll());
+browser.windows.onFocusChanged.addListener(id => {
+  if (id !== browser.windows.WINDOW_ID_NONE) poll();
+});
+poll();
