@@ -3,7 +3,7 @@
 const store = createPairingStore(indexedDB, crypto);
 const views = new Set();
 const alarm = "rustpass-reconnect";
-let current, timer, retry = 1000, state = "connecting";
+let current, timer, retry = 1000, state = "connecting", pairPending = false;
 
 function update(next) {
   state = next;
@@ -22,6 +22,7 @@ function schedule(ms) {
 function drop(c, reason = "offline") {
   if (current !== c) return;
   current = undefined;
+  pairPending = false;
   c?.channel.close();
   c?.reject?.(new Error("Disconnected"));
   c?.port.disconnect();
@@ -52,11 +53,11 @@ function connect() {
 }
 
 async function poll(pair = false) {
+  if (pair) pairPending = true;
   if (current?.busy) return;
   clearTimeout(timer);
   browser.alarms.clear(alarm);
   let c = current;
-  const requested = pair && c?.hash;
   try {
     const fresh = !c;
     if (fresh) current = c = connect();
@@ -73,7 +74,8 @@ async function poll(pair = false) {
     try { saved = await store.load(hash); }
     catch { return drop(c, "storage"); }
     if (current !== c) return;
-    if (!saved && requested === hash) {
+    if (!saved && pairPending) {
+      pairPending = false;
       update("approving");
       const key = btoa(String.fromCharCode(...nacl.randomBytes(32)));
       const result = await c.channel.call("associate", {key});
@@ -88,9 +90,11 @@ async function poll(pair = false) {
       if (current !== c) return;
     }
     if (!saved) {
+      pairPending = false;
       if (state !== "revoked") update("unpaired");
       return;
     }
+    pairPending = false;
     const {id, key} = saved;
     const result = await c.channel.call("test-associate", {id, key});
     if (current !== c) return;
@@ -108,7 +112,7 @@ async function poll(pair = false) {
     if (c && current === c) {
       c.busy = false;
       retry = 1000;
-      schedule(15000);
+      schedule(pairPending ? 0 : 15000);
     }
   }
 }

@@ -31,6 +31,7 @@ function start(records = new Map()) {
       close(){},
       async call(action, args) {
         h.calls.push(action);
+        if (h.paused === action) await new Promise(resolve => { h.release = resolve; });
         if (h.error) return {errorCode:h.error};
         const id = "b".repeat(32);
         if (action === "associate" && h.wait) await h.wait;
@@ -79,6 +80,34 @@ test("only explicit pairing persists, wake and event-page restart validate again
   assert.equal(records.size,0);
   next.tick(); await flush();
   assert.ok(!next.calls.includes("associate"));
+});
+
+test("Pair clicked while the popup is checking is not dropped",async()=>{
+  const records=new Map(), h=start(records);
+  await flush();
+  assert.equal(h.states.at(-1),"unpaired");
+  h.paused="get-databasehash";
+  h.activate(); await flush();
+  h.click("pair"); await flush();
+  assert.equal(h.calls.filter(c=>c==="associate").length,0);
+  h.paused=null; h.release(); await flush();
+  assert.equal(h.states.at(-1),"connected");
+  assert.equal(records.size,1);
+  assert.equal(h.calls.filter(c=>c==="associate").length,1);
+});
+
+test("Pair after revoked pairing starts immediately without waiting for the retry timer",async()=>{
+  const hash="a".repeat(64);
+  const records=new Map([[hash,{hash,id:"b".repeat(32),key:"k"}]]);
+  const h=start(records);
+  h.revoke=true; await flush();
+  assert.equal(h.states.at(-1),"revoked");
+  assert.equal(records.size,0);
+  h.revoke=false;
+  h.click("pair"); await flush();
+  assert.equal(h.states.at(-1),"connected");
+  assert.deepEqual(h.calls.slice(-2),["associate","test-associate"]);
+  assert.equal(records.size,1);
 });
 
 test("loss, locked vault and refusal reset the channel with capped backoff",async()=>{

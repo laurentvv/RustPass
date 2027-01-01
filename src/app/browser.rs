@@ -279,11 +279,22 @@ impl RustPassApp {
             "test-associate" => {
                 let id = req.inner.get("id").and_then(Value::as_str).unwrap_or("");
                 let key = req.inner.get("key").and_then(Value::as_str).unwrap_or("");
+                let mut autosave_after = false;
                 let resp = match self.active_session().and_then(|s| s.db.as_ref()) {
                     Some(db) => {
                         let ok = verify_association_for(db, id, key, endpoint);
-                        if ok && let Some(peer) = &req.firefox {
-                            peer.verified(db);
+                        if ok {
+                            if let Some(peer) = &req.firefox {
+                                peer.verified(db);
+                            }
+                            // The Firefox extension verifies the new association right after
+                            // `associate`. Save only after that verification succeeded, so the
+                            // save worker cannot take the database away between the two calls.
+                            autosave_after = endpoint.is_some()
+                                && self.settings.auto_save_on_change
+                                && self
+                                    .active_session()
+                                    .is_some_and(|s| s.dirty && s.path.is_some() && !s.saving);
                         }
                         json!({
                             "version": env!("CARGO_PKG_VERSION"),
@@ -298,6 +309,9 @@ impl RustPassApp {
                     }),
                 };
                 let _ = req.reply_tx.send(resp);
+                if autosave_after {
+                    self.save_active_vault(false);
+                }
             }
             "generate-password" => {
                 let resp = match self.settings.password_generator.generate() {
@@ -999,6 +1013,7 @@ impl RustPassApp {
             return;
         }
         let auto_save = self.settings.auto_save_on_change;
+        let is_firefox = firefox.is_some();
         let mut should_autosave = false;
         let resp = if let Some(sess) = self.active_session_mut()
             && let Some(ref mut db) = sess.db
@@ -1012,7 +1027,8 @@ impl RustPassApp {
             save_association(db, &id, &clean_name, &id_key, firefox.map(|_| FIREFOX));
             let hash = database_hash(db);
             sess.mark_dirty();
-            should_autosave = auto_save && sess.path.is_some();
+            // Firefox pairing is saved after the follow-up `test-associate` succeeds.
+            should_autosave = auto_save && sess.path.is_some() && !is_firefox;
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "id": id,
@@ -1262,6 +1278,18 @@ mod tests {
                 ..Default::default()
             },
         );
+        // Firefox pairing with auto-save must complete the follow-up test-associate before
+        // the save worker takes the database away.
+        let autosave_file = firefox.then(|| {
+            let path = std::env::temp_dir().join(format!(
+                "rustpass_firefox_autosave_{}_{}.kdbx",
+                std::process::id(),
+                Uuid::new_v4().simple()
+            ));
+            app.settings.auto_save_on_change = true;
+            app.active_session_mut().unwrap().path = Some(path.clone());
+            path
+        });
         let ep = IpcEndpoint::for_test();
         app.browser.start_on_endpoint(ep.clone(), ctx.clone());
         assert!(
@@ -1465,6 +1493,11 @@ mod tests {
         while !client_handle.is_finished() {
             assert!(Instant::now() < deadline, "IPC e2e test timed out");
             if let Ok((id, key)) = locked.try_recv() {
+                // Firefox pairing starts its autosave after test-associate; let it finish.
+                while app.bg_op_active_for_test() {
+                    app.poll_background_op_for_test(&ctx);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
                 let session = app.active_session_mut().unwrap();
                 let db = session.db.as_ref().unwrap();
                 assert!(!crate::proxy::verify_vault_association(db, &id, &key));
@@ -1530,6 +1563,19 @@ mod tests {
 
         client_handle.join().expect("client thread succeeded");
         app.browser.stop();
+        if let Some(path) = autosave_file {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while app.bg_op_active_for_test() {
+                assert!(Instant::now() < deadline, "autosave did not finish");
+                app.poll_background_op_for_test(&ctx);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                path.exists(),
+                "the pairing autosave must finish and write the vault"
+            );
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     /// Opens an IPC connection and runs the key exchange; returns the stream and the shared box.
