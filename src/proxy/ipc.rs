@@ -26,6 +26,37 @@ pub struct IpcEndpoint {
 }
 
 impl IpcEndpoint {
+    /// Never fall back to a shared temporary directory for the prototype.
+    pub fn firefox() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            #[cfg(target_os = "macos")]
+            let base = std::env::var_os("TMPDIR").map(std::path::PathBuf::from);
+            #[cfg(not(target_os = "macos"))]
+            let base = dirs::runtime_dir();
+            let base = base
+                .filter(|p| p.is_absolute())
+                .ok_or_else(|| std::io::Error::other("No private runtime directory"))?;
+            let meta = base.symlink_metadata()?;
+            if !meta.is_dir() || meta.permissions().mode() & 0o077 != 0 {
+                return Err(std::io::Error::other("Expected private runtime directory"));
+            }
+            Ok(Self::custom(
+                base.join("org.rustpass.browser").to_string_lossy(),
+            ))
+        }
+        #[cfg(windows)]
+        {
+            Ok(Self::custom(
+                Self::default_for_current_user().address.replace(
+                    "org.keepassxc.KeePassXC.BrowserServer_",
+                    "org.rustpass.browser_",
+                ),
+            ))
+        }
+    }
+
     /// Default KeePassXC-Browser compatible endpoint for the current OS user.
     #[must_use]
     pub fn default_for_current_user() -> Self {
@@ -205,6 +236,27 @@ pub struct IpcStream {
 }
 
 impl IpcStream {
+    pub fn try_clone(&self) -> std::io::Result<Self> {
+        Ok(Self {
+            inner: self.inner.try_clone()?,
+        })
+    }
+
+    pub(crate) fn disconnect_server(&self) {
+        #[cfg(unix)]
+        let _ = self.inner.shutdown(std::net::Shutdown::Both);
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            // SAFETY: this live handle is a clone of the server pipe instance.
+            unsafe {
+                windows_sys::Win32::System::Pipes::DisconnectNamedPipe(
+                    self.inner.as_raw_handle() as _
+                );
+            }
+        }
+    }
+
     /// Connects as a client (`rustpass-proxy`) to `endpoint`.
     pub fn connect(endpoint: &IpcEndpoint) -> std::io::Result<Self> {
         #[cfg(windows)]

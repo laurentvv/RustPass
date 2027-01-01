@@ -1,6 +1,7 @@
 //! Live KeePassXC-Browser IPC server hosted inside the `rustpass` desktop GUI, with explicit
 //! user authorization popups for extension association, credential access, and login saving.
 
+mod firefox;
 use super::RustPassApp;
 use crate::i18n::{fill, texts};
 use crate::model::{Entry, ProtectedString};
@@ -12,14 +13,16 @@ use crate::proxy::ipc::{IpcBindError, IpcEndpoint, IpcServer, read_ipc_json, wri
 use crate::proxy::{
     BrowserChannel, database_hash, decode_association_key, entry_origin_decision,
     find_matching_browser_entries, normalize_origin, remember_entry_origin,
-    request_has_valid_vault_association, save_vault_association, verify_vault_association,
+    request_has_valid_vault_association,
 };
+use crate::proxy::{FIREFOX, save_association, verify_association_for};
 use crate::totp::TotpConfig;
 use crate::ui::vectors::{Icon, draw_icon};
 use crate::ui::widgets::{modal_dialog, primary_button, secondary_button};
 use eframe::egui::{self, Align, Layout, RichText};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::sync::mpsc;
 use uuid::Uuid;
 
@@ -34,6 +37,7 @@ pub enum BrowserServerStatus {
 }
 
 struct IncomingBrowserRequest {
+    firefox: Option<Arc<firefox::Peer>>,
     inner: Value,
     reply_tx: mpsc::SyncSender<Value>,
 }
@@ -47,6 +51,7 @@ struct LoginCandidate {
 
 enum ActiveBrowserPrompt {
     Associate {
+        firefox: Option<Arc<firefox::Peer>>,
         id_key: [u8; 32],
         name_buf: String,
         reply_tx: mpsc::SyncSender<Value>,
@@ -83,6 +88,7 @@ enum ActiveBrowserPrompt {
 /// Owns the background IPC listener and the queue of user-approval prompts.
 #[derive(Default)]
 pub(super) struct BrowserServerState {
+    firefox: firefox::Listener,
     server: Option<IpcServer>,
     rx: Option<mpsc::Receiver<IncomingBrowserRequest>>,
     pub(super) status: BrowserServerStatus,
@@ -108,6 +114,10 @@ impl BrowserServerState {
         self.attempted_start = true;
         let endpoint = IpcEndpoint::default_for_current_user();
         self.start_on_endpoint(endpoint, ctx.clone());
+        // A busy KeePassXC socket must not prevent our listener from starting.
+        if let Ok(endpoint) = IpcEndpoint::firefox() {
+            self.firefox.start(endpoint, ctx.clone());
+        }
     }
 
     /// Starts the IPC server on `endpoint` (public within `app` for isolated integration tests).
@@ -123,6 +133,7 @@ impl BrowserServerState {
                     if tx
                         .send(IncomingBrowserRequest {
                             inner: inner.clone(),
+                            firefox: None,
                             reply_tx,
                         })
                         .is_err()
@@ -160,6 +171,7 @@ impl BrowserServerState {
     }
 
     pub(super) fn stop(&mut self) {
+        self.firefox = firefox::Listener::default();
         self.server = None;
         self.rx = None;
         self.status = BrowserServerStatus::Disabled;
@@ -202,9 +214,20 @@ impl RustPassApp {
                 incoming.push(req);
             }
         }
+        self.sync_firefox_scope();
+        self.browser.firefox.drain(&mut incoming);
         for req in incoming {
             self.handle_decrypted_browser_request(req, ctx);
         }
+    }
+
+    fn sync_firefox_scope(&mut self) {
+        self.browser
+            .firefox
+            .sync(self.sessions.get(self.active_tab));
+        self.browser.prompts.retain(
+            |p| !matches!(p,ActiveBrowserPrompt::Associate {firefox:Some(peer),..} if !peer.live()),
+        );
     }
 
     fn handle_decrypted_browser_request(
@@ -218,6 +241,7 @@ impl RustPassApp {
             .and_then(Value::as_str)
             .unwrap_or("unknown");
 
+        let endpoint = req.firefox.as_ref().map(|_| FIREFOX);
         match action {
             "get-databasehash" => {
                 let resp = match self.active_session().and_then(|s| s.db.as_ref()) {
@@ -245,7 +269,10 @@ impl RustPassApp {
                 let key = req.inner.get("key").and_then(Value::as_str).unwrap_or("");
                 let resp = match self.active_session().and_then(|s| s.db.as_ref()) {
                     Some(db) => {
-                        let ok = verify_vault_association(db, id, key);
+                        let ok = verify_association_for(db, id, key, endpoint);
+                        if ok && let Some(peer) = &req.firefox {
+                            peer.verified(db);
+                        }
                         json!({
                             "version": env!("CARGO_PKG_VERSION"),
                             "id": id,
@@ -295,7 +322,13 @@ impl RustPassApp {
                             .prompts
                             .push_back(ActiveBrowserPrompt::Associate {
                                 id_key,
-                                name_buf: "Browser".to_string(),
+                                name_buf: if endpoint.is_some() {
+                                    "RustPass Firefox"
+                                } else {
+                                    "Browser"
+                                }
+                                .to_string(),
+                                firefox: req.firefox,
                                 reply_tx: req.reply_tx,
                             });
                         ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -617,6 +650,7 @@ impl RustPassApp {
 
     /// Renders the active browser authorization popup (if any).
     pub(super) fn render_browser_prompt_modal(&mut self, ctx: &egui::Context) {
+        self.sync_firefox_scope();
         let Some(mut prompt) = self.browser.prompts.pop_front() else {
             return;
         };
@@ -659,10 +693,11 @@ impl RustPassApp {
                     if let ActiveBrowserPrompt::Associate {
                         id_key,
                         name_buf,
+                        firefox,
                         reply_tx,
                     } = prompt
                     {
-                        self.complete_browser_associate(id_key, name_buf, reply_tx);
+                        self.complete_browser_associate(id_key, name_buf, reply_tx, firefox);
                     }
                 } else if deny || dismissed {
                     reply_rejected(prompt);
@@ -929,7 +964,11 @@ impl RustPassApp {
         id_key: [u8; 32],
         name: String,
         reply_tx: mpsc::SyncSender<Value>,
+        firefox: Option<Arc<firefox::Peer>>,
     ) {
+        if firefox.as_ref().is_some_and(|p| !p.live()) {
+            return;
+        }
         let auto_save = self.settings.auto_save_on_change;
         let mut should_autosave = false;
         let resp = if let Some(sess) = self.active_session_mut()
@@ -941,7 +980,7 @@ impl RustPassApp {
             } else {
                 name.trim().to_string()
             };
-            save_vault_association(db, &id, &clean_name, &id_key);
+            save_association(db, &id, &clean_name, &id_key, firefox.map(|_| FIREFOX));
             let hash = database_hash(db);
             sess.mark_dirty();
             should_autosave = auto_save && sess.path.is_some();
@@ -1182,6 +1221,15 @@ mod tests {
 
     #[test]
     fn gui_ipc_nacl_associate_and_get_logins_with_remember_roundtrip() {
+        run_browser_roundtrip(false);
+    }
+
+    #[test]
+    fn firefox_pairs_while_legacy_socket_is_busy_and_drops_on_lock() {
+        run_browser_roundtrip(true);
+    }
+
+    fn run_browser_roundtrip(firefox: bool) {
         let ctx = egui::Context::default();
         let mut app = RustPassApp::new_for_test(
             &ctx,
@@ -1197,11 +1245,27 @@ mod tests {
             BrowserServerStatus::Listening(_)
         ));
 
+        let ep = if firefox {
+            let other = test_endpoint("firefox");
+            app.browser.firefox.start(other.clone(), ctx.clone());
+            app.poll_browser_requests(&ctx);
+            other
+        } else {
+            ep
+        };
+        let (ready, locked) = mpsc::channel();
         // Background client speaking KeePassXC-Browser encrypted protocol over local IPC.
         let client_handle = std::thread::spawn(move || {
             let mut stream = IpcStream::connect(&ep).expect("connect");
-            let nonce24 = *b"0123456789abcdefghijklmn";
-            let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce24);
+            let new_nonce = || {
+                let mut nonce = [0u8; 24];
+                crate::crypto::random_bytes(&mut nonce).unwrap();
+                (
+                    nonce,
+                    base64::engine::general_purpose::STANDARD.encode(nonce),
+                )
+            };
+            let (_, nonce_b64) = new_nonce();
             let client_sk = SecretKey::from([0x33u8; 32]);
             let client_pk = client_sk.public_key();
 
@@ -1224,6 +1288,7 @@ mod tests {
             let cbox = SalsaBox::new(&crypto_box::PublicKey::from(server_arr), &client_sk);
 
             let send_boxed = |stream: &mut IpcStream, action: &str, extra: Value| -> Value {
+                let (nonce24, nonce_b64) = new_nonce();
                 let mut inner = json!({ "action": action, "nonce": nonce_b64 });
                 if let (Some(dst), Some(src)) = (inner.as_object_mut(), extra.as_object()) {
                     for (k, v) in src {
@@ -1246,6 +1311,9 @@ mod tests {
                 )
                 .unwrap();
                 let outer = read_ipc_json(stream).unwrap().unwrap();
+                if firefox && outer.get("errorCode").is_some() {
+                    return outer;
+                }
                 let raw = base64::engine::general_purpose::STANDARD
                     .decode(outer["message"].as_str().unwrap())
                     .unwrap();
@@ -1267,6 +1335,29 @@ mod tests {
                 json!({ "id": id, "key": id_key_b64 }),
             );
             assert_eq!(test["success"], "true");
+
+            if firefox {
+                for action in [
+                    "get-logins",
+                    "get-database-entries",
+                    "set-login",
+                    "get-totp",
+                    "lock-database",
+                    "passkeys-register",
+                    "unknown",
+                ] {
+                    let denied = send_boxed(
+                        &mut stream,
+                        action,
+                        json!({"keys":[{"id":id,"key":id_key_b64}]}),
+                    );
+                    assert_eq!(denied["errorCode"], "15");
+                    assert!(denied.get("message").is_none());
+                }
+                ready.send((id, id_key_b64)).unwrap();
+                assert!(!matches!(read_ipc_json(&mut stream), Ok(Some(_))));
+                return;
+            }
 
             // 4. First get-logins triggers ApproveLogins popup -> Allow & Remember
             let logins1 = send_boxed(
@@ -1334,6 +1425,12 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !client_handle.is_finished() {
             assert!(Instant::now() < deadline, "IPC e2e test timed out");
+            if let Ok((id, key)) = locked.try_recv() {
+                let session = app.active_session_mut().unwrap();
+                let db = session.db.as_ref().unwrap();
+                assert!(!crate::proxy::verify_vault_association(db, &id, &key));
+                session.lock();
+            }
             app.poll_browser_requests(&ctx);
             if let Some(prompt) = app.browser.prompts.pop_front() {
                 // Render the modal in every shipped language to ensure no layout/i18n panic.
@@ -1349,8 +1446,9 @@ mod tests {
                     ActiveBrowserPrompt::Associate {
                         id_key,
                         name_buf,
+                        firefox,
                         reply_tx,
-                    } => app.complete_browser_associate(id_key, name_buf, reply_tx),
+                    } => app.complete_browser_associate(id_key, name_buf, reply_tx, firefox),
                     ActiveBrowserPrompt::ApproveLogins {
                         origin,
                         candidates,
