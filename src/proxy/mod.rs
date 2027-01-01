@@ -100,6 +100,10 @@ struct ServerKeys {
 pub struct BrowserChannel {
     server: Option<ServerKeys>,
     client_pk: Option<crypto_box::PublicKey>,
+    /// Set once `associate` or `test-associate` succeeded on this connection. KeePassXC keeps the
+    /// same flag (`m_associated`): the official extension sends `get-totp` without `keys`, after a
+    /// `test-associate` on the same connection.
+    associated: bool,
 }
 
 impl BrowserChannel {
@@ -134,6 +138,8 @@ impl BrowserChannel {
             let resp = handle_key_exchange(req_val, &mut tmp, nonce);
             self.server = tmp.server;
             self.client_pk = tmp.client_pk;
+            // A key exchange starts a new session, as in KeePassXC (`m_associated = false`).
+            self.associated = false;
             return resp;
         }
 
@@ -143,7 +149,25 @@ impl BrowserChannel {
                 let box_ = SalsaBox::new(client_pk, &server.secret);
                 match decrypt_request(&box_, msg_b64) {
                     Ok(inner) => {
+                        let inner_action =
+                            inner.get("action").and_then(Value::as_str).unwrap_or("");
+                        // `get-totp` carries no association keys on the wire, so it is gated on the
+                        // association established on this connection, like KeePassXC's `m_associated`.
+                        // No nonce in the refusal: the official extension pairs an error reply with
+                        // its request only when the error carries none, like KeePassXC's own errors.
+                        if inner_action == "get-totp" && !self.associated {
+                            return json!({
+                                "action": action,
+                                "error": "client is not associated",
+                                "errorCode": "8",
+                            });
+                        }
                         let mut response_inner = dispatch(&inner);
+                        if matches!(inner_action, "associate" | "test-associate")
+                            && response_inner.get("success").and_then(Value::as_str) == Some("true")
+                        {
+                            self.associated = true;
+                        }
                         encrypt_response_boxed(action, &box_, nonce, &mut response_inner)
                     }
                     Err(e) => json!({
@@ -1338,6 +1362,185 @@ mod tests {
         assert_eq!(logins["count"], 1);
         assert_eq!(logins["entries"][0]["login"], "octocat");
         assert_eq!(logins["entries"][0]["password"], "ghp_secret");
+    }
+
+    /// `get-totp` carries no `keys` on the wire (the official extension sends `action` and `uuid`
+    /// only), so it must be refused until an association succeeded on the same connection, as
+    /// KeePassXC's `m_associated` does, and again after a new key exchange. Nothing is dispatched
+    /// before that, whichever outer action carries the request.
+    #[test]
+    fn channel_refuses_get_totp_until_associated_on_this_connection() {
+        use base64::Engine as _;
+        use crypto_box::SecretKey;
+        use crypto_box::aead::Aead;
+        use std::cell::Cell;
+
+        let client_sk = SecretKey::from([0x43u8; 32]);
+        let nonce24 = [0x11u8; 24];
+        let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce24);
+
+        // Key exchange on a fresh channel; returns the box the client shares with the server.
+        let exchange = |channel: &mut BrowserChannel| -> SalsaBox {
+            let resp = channel.handle_message(
+                &json!({
+                    "action": "change-public-keys",
+                    "publicKey": base64::engine::general_purpose::STANDARD
+                        .encode(client_sk.public_key().as_bytes()),
+                    "nonce": nonce_b64,
+                }),
+                |_| unreachable!("the key exchange is never dispatched"),
+            );
+            assert_eq!(resp["success"], "true");
+            let server_pk: [u8; 32] = base64::engine::general_purpose::STANDARD
+                .decode(resp["publicKey"].as_str().expect("server public key"))
+                .expect("base64")
+                .as_slice()
+                .try_into()
+                .expect("32-byte public key");
+            SalsaBox::new(&crypto_box::PublicKey::from(server_pk), &client_sk)
+        };
+
+        // Sends one boxed request whose outer and inner actions may differ, and records whether
+        // the dispatcher was reached. It answers `test-associate` as `test_ok` says, `associate`
+        // with success, and `get-totp` with a code.
+        let dispatched = Cell::new(false);
+        let send = |channel: &mut BrowserChannel,
+                    client_box: &SalsaBox,
+                    outer_action: &str,
+                    inner_action: &str,
+                    test_ok: bool|
+         -> Value {
+            dispatched.set(false);
+            let inner = json!({ "action": inner_action, "nonce": nonce_b64, "uuid": "entry" });
+            let boxed = client_box
+                .encrypt(
+                    crypto_box::Nonce::from_slice(&nonce24),
+                    serde_json::to_vec(&inner).expect("json").as_slice(),
+                )
+                .expect("box");
+            let mut message = nonce24.to_vec();
+            message.extend_from_slice(&boxed);
+            channel.handle_message(
+                &json!({
+                    "action": outer_action,
+                    "message": base64::engine::general_purpose::STANDARD.encode(&message),
+                    "nonce": nonce_b64,
+                }),
+                |req| {
+                    dispatched.set(true);
+                    match req["action"].as_str().expect("action") {
+                        "test-associate" => {
+                            json!({ "success": if test_ok { "true" } else { "false" } })
+                        }
+                        "associate" => json!({ "id": "assoc", "success": "true" }),
+                        "get-totp" => json!({ "totp": "123456", "success": "true" }),
+                        other => unreachable!("unexpected action {other}"),
+                    }
+                },
+            )
+        };
+
+        // Opens a boxed reply: the response nonce is the client nonce + 1.
+        let open = |client_box: &SalsaBox, outer: &Value| -> Value {
+            let raw = base64::engine::general_purpose::STANDARD
+                .decode(outer["message"].as_str().expect("boxed reply"))
+                .expect("base64");
+            let (rn, ct) = raw.split_at(24);
+            let mut expected = nonce24;
+            nonce_increment(&mut expected);
+            assert_eq!(rn, &expected);
+            serde_json::from_slice(
+                &client_box
+                    .decrypt(crypto_box::Nonce::from_slice(rn), ct)
+                    .expect("server box opens"),
+            )
+            .expect("json")
+        };
+
+        // A refusal is a plaintext error without nonce, and nothing reached the dispatcher.
+        let assert_refused = |outer: &Value| {
+            assert_eq!(outer["errorCode"], "8");
+            assert_eq!(outer["error"], "client is not associated");
+            assert!(outer.get("message").is_none(), "a refusal is never boxed");
+            assert!(
+                outer.get("nonce").is_none(),
+                "an error reply carries no nonce"
+            );
+            assert!(outer.get("totp").is_none());
+            assert!(!dispatched.get(), "nothing reaches the dispatcher");
+        };
+
+        // 1. Before any association: refused.
+        let mut channel = BrowserChannel::new();
+        let client_box = exchange(&mut channel);
+        assert_refused(&send(
+            &mut channel,
+            &client_box,
+            "get-totp",
+            "get-totp",
+            true,
+        ));
+
+        // 2. A failed test-associate does not open the gate.
+        let failed = send(
+            &mut channel,
+            &client_box,
+            "test-associate",
+            "test-associate",
+            false,
+        );
+        assert!(dispatched.get());
+        assert_eq!(open(&client_box, &failed)["success"], "false");
+        assert_refused(&send(
+            &mut channel,
+            &client_box,
+            "get-totp",
+            "get-totp",
+            true,
+        ));
+
+        // 3. The gate reads the decrypted action: another outer action does not bypass it.
+        assert_refused(&send(
+            &mut channel,
+            &client_box,
+            "get-logins",
+            "get-totp",
+            true,
+        ));
+
+        // 4. A successful test-associate on this connection opens it.
+        let passed = send(
+            &mut channel,
+            &client_box,
+            "test-associate",
+            "test-associate",
+            true,
+        );
+        assert_eq!(open(&client_box, &passed)["success"], "true");
+        let served = send(&mut channel, &client_box, "get-totp", "get-totp", true);
+        assert!(dispatched.get());
+        assert_eq!(open(&client_box, &served)["totp"], "123456");
+
+        // 5. A new key exchange on the same connection starts a new session: closed again.
+        let client_box = exchange(&mut channel);
+        assert_refused(&send(
+            &mut channel,
+            &client_box,
+            "get-totp",
+            "get-totp",
+            true,
+        ));
+
+        // 6. A successful associate opens it as well.
+        let assoc = send(&mut channel, &client_box, "associate", "associate", true);
+        assert_eq!(open(&client_box, &assoc)["success"], "true");
+        let served = send(&mut channel, &client_box, "get-totp", "get-totp", true);
+        assert_eq!(open(&client_box, &served)["totp"], "123456");
+
+        // 7. The gate is per connection: a new channel starts closed.
+        let mut fresh = BrowserChannel::new();
+        let fresh_box = exchange(&mut fresh);
+        assert_refused(&send(&mut fresh, &fresh_box, "get-totp", "get-totp", true));
     }
 
     #[test]
