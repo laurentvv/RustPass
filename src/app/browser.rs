@@ -116,7 +116,7 @@ impl BrowserServerState {
         self.start_on_endpoint(endpoint, ctx.clone());
         // A busy KeePassXC socket must not prevent our listener from starting.
         if let Ok(endpoint) = IpcEndpoint::firefox() {
-            self.firefox.start(endpoint, ctx.clone());
+            let _ = self.firefox.start(endpoint, ctx.clone());
         }
     }
 
@@ -1202,23 +1202,6 @@ mod tests {
     use crypto_box::{SalsaBox, SecretKey};
     use std::time::{Duration, Instant};
 
-    fn test_endpoint(tag: &str) -> IpcEndpoint {
-        let id = Uuid::new_v4().simple();
-        #[cfg(windows)]
-        {
-            IpcEndpoint::custom(format!(r"\\.\pipe\rustpass_gui_ipc_{tag}_{id}"))
-        }
-        #[cfg(unix)]
-        {
-            IpcEndpoint::custom(
-                std::env::temp_dir()
-                    .join(format!("rustpass_gui_ipc_{tag}_{id}.sock"))
-                    .display()
-                    .to_string(),
-            )
-        }
-    }
-
     #[test]
     fn gui_ipc_nacl_associate_and_get_logins_with_remember_roundtrip() {
         run_browser_roundtrip(false);
@@ -1238,16 +1221,21 @@ mod tests {
                 ..Default::default()
             },
         );
-        let ep = test_endpoint("e2e");
+        let ep = IpcEndpoint::for_test();
         app.browser.start_on_endpoint(ep.clone(), ctx.clone());
-        assert!(matches!(
-            app.browser.status,
-            BrowserServerStatus::Listening(_)
-        ));
+        assert!(
+            matches!(app.browser.status, BrowserServerStatus::Listening(_)),
+            "Legacy test listener failed ({} bytes): {:?}",
+            ep.address.len(),
+            app.browser.status
+        );
 
         let ep = if firefox {
-            let other = test_endpoint("firefox");
-            app.browser.firefox.start(other.clone(), ctx.clone());
+            let other = IpcEndpoint::for_test();
+            app.browser
+                .firefox
+                .start(other.clone(), ctx.clone())
+                .expect("Firefox test listener failed");
             app.poll_browser_requests(&ctx);
             other
         } else {

@@ -26,6 +26,30 @@ pub struct IpcEndpoint {
 }
 
 impl IpcEndpoint {
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        let id = uuid::Uuid::new_v4().simple();
+        #[cfg(windows)]
+        {
+            Self::custom(format!(r"\\.\pipe\rustpass_ipc_{id}"))
+        }
+        #[cfg(unix)]
+        {
+            Self::test_socket_in(&std::env::temp_dir(), &id.to_string())
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    fn test_socket_in(dir: &std::path::Path, id: &str) -> Self {
+        // Darwin's sun_path has 104 bytes including the terminating NUL.
+        let name = format!("rp-{id}");
+        let path = dir.join(&name);
+        match path.to_str() {
+            Some(s) if s.len() < 104 => Self::custom(s),
+            _ => Self::custom(format!("/tmp/{name}")),
+        }
+    }
+
     /// Never fall back to a shared temporary directory for the prototype.
     pub fn firefox() -> std::io::Result<Self> {
         #[cfg(unix)]
@@ -551,21 +575,21 @@ mod tests {
     use serde_json::json;
     use std::io::Cursor;
 
-    fn test_endpoint(tag: &str) -> IpcEndpoint {
-        let id = uuid::Uuid::new_v4().simple();
-        #[cfg(windows)]
-        {
-            IpcEndpoint::custom(format!(r"\\.\pipe\rustpass_ipc_{tag}_{id}"))
+    #[cfg(unix)]
+    #[test]
+    fn firefox_test_sockets_fit_darwin_even_with_long_tmpdir() {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        for dir in [
+            "/private/var/folders/xy/012345678901234567890123456789/T",
+            &"/ab".repeat(50),
+            &"/é".repeat(30),
+        ] {
+            let ep = IpcEndpoint::test_socket_in(std::path::Path::new(dir), &id);
+            assert!(ep.address.len() < 104);
+            assert!(ep.address.ends_with(&id));
+            std::os::unix::net::SocketAddr::from_pathname(&ep.address).unwrap();
         }
-        #[cfg(unix)]
-        {
-            IpcEndpoint::custom(
-                std::env::temp_dir()
-                    .join(format!("rustpass_ipc_{tag}_{id}.sock"))
-                    .display()
-                    .to_string(),
-            )
-        }
+        assert_ne!(IpcEndpoint::for_test(), IpcEndpoint::for_test());
     }
 
     #[test]
@@ -584,7 +608,7 @@ mod tests {
 
     #[test]
     fn ipc_server_roundtrip_and_already_in_use_detection() {
-        let ep = test_endpoint("roundtrip");
+        let ep = IpcEndpoint::for_test();
         let server = IpcServer::start(ep.clone(), |mut stream| {
             while let Ok(Some(req)) = read_ipc_json(&mut stream) {
                 let resp = json!({ "echo": req["msg"], "ok": true });

@@ -51,7 +51,11 @@ pub(super) struct Listener {
 }
 
 impl Listener {
-    pub(super) fn start(&mut self, endpoint: IpcEndpoint, ctx: egui::Context) {
+    pub(super) fn start(
+        &mut self,
+        endpoint: IpcEndpoint,
+        ctx: egui::Context,
+    ) -> Result<(), super::IpcBindError> {
         let (tx, rx) = mpsc::channel();
         let peers = self.peers.clone();
         let server = IpcServer::start(endpoint, move |mut stream| {
@@ -119,11 +123,10 @@ impl Listener {
                 }
             }
             peer.close();
-        });
-        if let Ok(server) = server {
-            self.server = Some(server);
-            self.rx = Some(rx);
-        }
+        })?;
+        self.server = Some(server);
+        self.rx = Some(rx);
+        Ok(())
     }
 
     pub(super) fn invalidate(&mut self) {
