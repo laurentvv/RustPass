@@ -138,6 +138,8 @@ impl BrowserChannel {
             let resp = handle_key_exchange(req_val, &mut tmp, nonce);
             self.server = tmp.server;
             self.client_pk = tmp.client_pk;
+            // A key exchange starts a new session, as in KeePassXC (`m_associated = false`).
+            self.associated = false;
             return resp;
         }
 
@@ -151,12 +153,13 @@ impl BrowserChannel {
                             inner.get("action").and_then(Value::as_str).unwrap_or("");
                         // `get-totp` carries no association keys on the wire, so it is gated on the
                         // association established on this connection, like KeePassXC's `m_associated`.
+                        // No nonce in the refusal: the official extension pairs an error reply with
+                        // its request only when the error carries none, like KeePassXC's own errors.
                         if inner_action == "get-totp" && !self.associated {
                             return json!({
                                 "action": action,
                                 "error": "client is not associated",
                                 "errorCode": "8",
-                                "nonce": nonce,
                             });
                         }
                         let mut response_inner = dispatch(&inner);
@@ -1363,12 +1366,14 @@ mod tests {
 
     /// `get-totp` carries no `keys` on the wire (the official extension sends `action` and `uuid`
     /// only), so it must be refused until an association succeeded on the same connection, as
-    /// KeePassXC's `m_associated` does. Nothing is dispatched before that.
+    /// KeePassXC's `m_associated` does, and again after a new key exchange. Nothing is dispatched
+    /// before that, whichever outer action carries the request.
     #[test]
     fn channel_refuses_get_totp_until_associated_on_this_connection() {
         use base64::Engine as _;
         use crypto_box::SecretKey;
         use crypto_box::aead::Aead;
+        use std::cell::Cell;
 
         let client_sk = SecretKey::from([0x43u8; 32]);
         let nonce24 = [0x11u8; 24];
@@ -1395,13 +1400,18 @@ mod tests {
             SalsaBox::new(&crypto_box::PublicKey::from(server_pk), &client_sk)
         };
 
-        // Sends one boxed request; `test_ok` decides what the dispatcher answers to `test-associate`.
+        // Sends one boxed request whose outer and inner actions may differ, and records whether
+        // the dispatcher was reached. It answers `test-associate` as `test_ok` says, `associate`
+        // with success, and `get-totp` with a code.
+        let dispatched = Cell::new(false);
         let send = |channel: &mut BrowserChannel,
                     client_box: &SalsaBox,
-                    action: &str,
+                    outer_action: &str,
+                    inner_action: &str,
                     test_ok: bool|
          -> Value {
-            let inner = json!({ "action": action, "nonce": nonce_b64, "uuid": "entry" });
+            dispatched.set(false);
+            let inner = json!({ "action": inner_action, "nonce": nonce_b64, "uuid": "entry" });
             let boxed = client_box
                 .encrypt(
                     crypto_box::Nonce::from_slice(&nonce24),
@@ -1412,16 +1422,20 @@ mod tests {
             message.extend_from_slice(&boxed);
             channel.handle_message(
                 &json!({
-                    "action": action,
+                    "action": outer_action,
                     "message": base64::engine::general_purpose::STANDARD.encode(&message),
                     "nonce": nonce_b64,
                 }),
-                |req| match req["action"].as_str().expect("action") {
-                    "test-associate" => {
-                        json!({ "success": if test_ok { "true" } else { "false" } })
+                |req| {
+                    dispatched.set(true);
+                    match req["action"].as_str().expect("action") {
+                        "test-associate" => {
+                            json!({ "success": if test_ok { "true" } else { "false" } })
+                        }
+                        "associate" => json!({ "id": "assoc", "success": "true" }),
+                        "get-totp" => json!({ "totp": "123456", "success": "true" }),
+                        other => unreachable!("unexpected action {other}"),
                     }
-                    "get-totp" => json!({ "totp": "123456", "success": "true" }),
-                    other => unreachable!("unexpected action {other}"),
                 },
             )
         };
@@ -1443,34 +1457,90 @@ mod tests {
             .expect("json")
         };
 
-        // 1. Before any association: refused in plaintext, nothing dispatched.
+        // A refusal is a plaintext error without nonce, and nothing reached the dispatcher.
+        let assert_refused = |outer: &Value| {
+            assert_eq!(outer["errorCode"], "8");
+            assert_eq!(outer["error"], "client is not associated");
+            assert!(outer.get("message").is_none(), "a refusal is never boxed");
+            assert!(
+                outer.get("nonce").is_none(),
+                "an error reply carries no nonce"
+            );
+            assert!(outer.get("totp").is_none());
+            assert!(!dispatched.get(), "nothing reaches the dispatcher");
+        };
+
+        // 1. Before any association: refused.
         let mut channel = BrowserChannel::new();
         let client_box = exchange(&mut channel);
-        let refused = send(&mut channel, &client_box, "get-totp", true);
-        assert_eq!(refused["errorCode"], "8");
-        assert_eq!(refused["error"], "client is not associated");
-        assert!(refused.get("message").is_none());
-        assert!(refused.get("totp").is_none());
+        assert_refused(&send(
+            &mut channel,
+            &client_box,
+            "get-totp",
+            "get-totp",
+            true,
+        ));
 
         // 2. A failed test-associate does not open the gate.
-        let failed = send(&mut channel, &client_box, "test-associate", false);
+        let failed = send(
+            &mut channel,
+            &client_box,
+            "test-associate",
+            "test-associate",
+            false,
+        );
+        assert!(dispatched.get());
         assert_eq!(open(&client_box, &failed)["success"], "false");
-        let refused = send(&mut channel, &client_box, "get-totp", true);
-        assert_eq!(refused["errorCode"], "8");
-        assert!(refused.get("totp").is_none());
+        assert_refused(&send(
+            &mut channel,
+            &client_box,
+            "get-totp",
+            "get-totp",
+            true,
+        ));
 
-        // 3. A successful test-associate on this connection opens it.
-        let passed = send(&mut channel, &client_box, "test-associate", true);
+        // 3. The gate reads the decrypted action: another outer action does not bypass it.
+        assert_refused(&send(
+            &mut channel,
+            &client_box,
+            "get-logins",
+            "get-totp",
+            true,
+        ));
+
+        // 4. A successful test-associate on this connection opens it.
+        let passed = send(
+            &mut channel,
+            &client_box,
+            "test-associate",
+            "test-associate",
+            true,
+        );
         assert_eq!(open(&client_box, &passed)["success"], "true");
-        let served = send(&mut channel, &client_box, "get-totp", true);
+        let served = send(&mut channel, &client_box, "get-totp", "get-totp", true);
+        assert!(dispatched.get());
         assert_eq!(open(&client_box, &served)["totp"], "123456");
 
-        // 4. The gate is per connection: a new channel starts closed.
+        // 5. A new key exchange on the same connection starts a new session: closed again.
+        let client_box = exchange(&mut channel);
+        assert_refused(&send(
+            &mut channel,
+            &client_box,
+            "get-totp",
+            "get-totp",
+            true,
+        ));
+
+        // 6. A successful associate opens it as well.
+        let assoc = send(&mut channel, &client_box, "associate", "associate", true);
+        assert_eq!(open(&client_box, &assoc)["success"], "true");
+        let served = send(&mut channel, &client_box, "get-totp", "get-totp", true);
+        assert_eq!(open(&client_box, &served)["totp"], "123456");
+
+        // 7. The gate is per connection: a new channel starts closed.
         let mut fresh = BrowserChannel::new();
         let fresh_box = exchange(&mut fresh);
-        let refused = send(&mut fresh, &fresh_box, "get-totp", true);
-        assert_eq!(refused["errorCode"], "8");
-        assert!(refused.get("totp").is_none());
+        assert_refused(&send(&mut fresh, &fresh_box, "get-totp", "get-totp", true));
     }
 
     #[test]
