@@ -6,6 +6,47 @@ const {join} = require("node:path");
 const nacl = require("./addon/nacl-fast.js");
 const channel = require("./addon/channel.js");
 
+// The server returns the client nonce + 1 for key exchange, as in #99.
+for (const [name,bytes,incremented] of [
+  ["simple", [1,2], [2,2]],
+  ["carry", [255,2], [0,3]],
+  ["wrap", Array(24).fill(255), Array(24).fill(0)]
+]) {
+  test("key exchange accepts the incremented nonce ("+name+")", async () => {
+    const nonce = new Uint8Array(24);
+    nonce.set(bytes);
+    const replyNonce = new Uint8Array(24);
+    replyNonce.set(incremented);
+    const server = nacl.box.keyPair();
+    const c = channel({...nacl, randomBytes: n => {
+      assert.equal(n,24);
+      return nonce.slice();
+    }}, async request => {
+      assert.equal(request.action,"change-public-keys");
+      assert.equal(request.nonce,Buffer.from(nonce).toString("base64"));
+      return {action:request.action,nonce:Buffer.from(replyNonce).toString("base64"),
+        success:"true",publicKey:Buffer.from(server.publicKey).toString("base64")};
+    });
+    await c.start();
+    c.close();
+  });
+}
+
+test("key exchange rejects echoed or unrelated reply nonces", async () => {
+  const server = nacl.box.keyPair();
+  for (const transform of [nonce => nonce, nonce => {
+    const bytes = Buffer.from(nonce,"base64");
+    bytes[0] = (bytes[0]+2)&255;
+    return bytes.toString("base64");
+  }]) {
+    const c = channel(nacl, async request => ({action:request.action,
+      nonce:transform(request.nonce),success:"true",
+      publicKey:Buffer.from(server.publicKey).toString("base64")}));
+    await assert.rejects(c.start(),/Invalid RustPass response/);
+    c.close();
+  }
+});
+
 test("channel interoperability with standalone protocol fixture", {skip: !process.env.RP_BIN}, async t => {
   const dir = mkdtempSync(join(require("node:os").tmpdir(),"rp-lab-"));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));

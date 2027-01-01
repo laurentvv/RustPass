@@ -17,16 +17,20 @@ function rustPassChannel(nacl, exchange) {
     check(encode(bytes) === s);
     return bytes;
   }
+  function incrementNonce(nonce) {
+    for (let i = 0; i < nonce.length; i++) if (++nonce[i] & 255) break;
+  }
   const pair = nacl.box.keyPair();
   let shared;
   let closed = false;
   async function start() {
     check(!closed && !shared);
     const action = "change-public-keys";
-    const nonce = encode(nacl.randomBytes(24));
+    const nonce = nacl.randomBytes(24);
     try {
-      const r = await exchange({action, nonce, publicKey: encode(pair.publicKey)});
-      check(!closed && r.action === action && r.nonce === nonce && r.success === "true" && !r.error);
+      const r = await exchange({action, nonce: encode(nonce), publicKey: encode(pair.publicKey)});
+      incrementNonce(nonce);
+      check(!closed && r.action === action && r.nonce === encode(nonce) && r.success === "true" && !r.error);
       const pk = decode(r.publicKey);
       check(pk.length === 32);
       const raw = nacl.scalarMult(pair.secretKey, pk);
@@ -47,7 +51,7 @@ function rustPassChannel(nacl, exchange) {
     const message = encode(new Uint8Array([...nonce, ...cipher]));
     const r = await exchange({action, nonce: encode(nonce), message});
     // RustPass increments the 24-byte nonce little-endian on reply.
-    for (let i = 0; i < nonce.length; i++) if (++nonce[i] & 255) break;
+    incrementNonce(nonce);
     check(!closed && r.action === action && r.nonce === encode(nonce) && !r.error);
     const frame = decode(r.message);
     check(frame.length >= 40 && nacl.verify(frame.subarray(0,24), nonce));
