@@ -12,7 +12,8 @@ use crate::proxy::ipc::{IpcBindError, IpcEndpoint, IpcServer, read_ipc_json, wri
 use crate::proxy::{
     BrowserChannel, database_hash, decode_association_key, entry_origin_decision,
     find_matching_browser_entries, normalize_origin, remember_entry_origin,
-    request_has_valid_vault_association, save_vault_association, verify_vault_association,
+    request_from_associated_connection, request_has_valid_vault_association,
+    save_vault_association, verify_vault_association,
 };
 use crate::totp::TotpConfig;
 use crate::ui::vectors::{Icon, draw_icon};
@@ -433,7 +434,11 @@ impl RustPassApp {
                     }));
                     return;
                 };
-                if !request_has_valid_vault_association(&req.inner, db) {
+                // The official extension sends `set-login` with `id` and no `keys`: accept it from an
+                // associated connection whose `id` names an association of this vault.
+                if !request_has_valid_vault_association(&req.inner, db)
+                    && !request_from_associated_connection(&req.inner, db)
+                {
                     let _ = req.reply_tx.send(json!({
                         "error": "client is not associated",
                         "errorCode": "8",
@@ -1392,5 +1397,277 @@ mod tests {
 
         client_handle.join().expect("client thread succeeded");
         app.browser.stop();
+    }
+
+    /// Opens an IPC connection and runs the key exchange; returns the stream and the shared box.
+    fn ipc_connect_and_exchange(ep: &IpcEndpoint, nonce24: [u8; 24]) -> (IpcStream, SalsaBox) {
+        let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce24);
+        let client_sk = SecretKey::from([0x34u8; 32]);
+        let mut stream = IpcStream::connect(ep).expect("connect");
+        write_ipc_json(
+            &mut stream,
+            &json!({
+                "action": "change-public-keys",
+                "publicKey": base64::engine::general_purpose::STANDARD
+                    .encode(client_sk.public_key().as_bytes()),
+                "nonce": nonce_b64,
+            }),
+        )
+        .unwrap();
+        let kx = read_ipc_json(&mut stream).unwrap().unwrap();
+        assert_eq!(kx["success"], "true");
+        let server_pk: [u8; 32] = base64::engine::general_purpose::STANDARD
+            .decode(kx["publicKey"].as_str().unwrap())
+            .unwrap()
+            .as_slice()
+            .try_into()
+            .unwrap();
+        let cbox = SalsaBox::new(&crypto_box::PublicKey::from(server_pk), &client_sk);
+        (stream, cbox)
+    }
+
+    /// Sends one boxed request and opens the reply.
+    fn ipc_send_boxed(
+        stream: &mut IpcStream,
+        cbox: &SalsaBox,
+        nonce24: [u8; 24],
+        action: &str,
+        extra: Value,
+    ) -> Value {
+        let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce24);
+        let mut inner = json!({ "action": action, "nonce": nonce_b64 });
+        for (k, v) in extra.as_object().expect("json object") {
+            inner[k.as_str()] = v.clone();
+        }
+        let ct = cbox
+            .encrypt(
+                crypto_box::Nonce::from_slice(&nonce24),
+                serde_json::to_vec(&inner).unwrap().as_slice(),
+            )
+            .unwrap();
+        let mut msg = nonce24.to_vec();
+        msg.extend_from_slice(&ct);
+        write_ipc_json(
+            stream,
+            &json!({
+                "action": action,
+                "message": base64::engine::general_purpose::STANDARD.encode(&msg),
+                "nonce": nonce_b64,
+            }),
+        )
+        .unwrap();
+        let outer = read_ipc_json(stream).unwrap().unwrap();
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(outer["message"].as_str().expect("boxed reply"))
+            .unwrap();
+        let (rn, ct) = raw.split_at(24);
+        let pt = cbox.decrypt(crypto_box::Nonce::from_slice(rn), ct).unwrap();
+        serde_json::from_slice(&pt).unwrap()
+    }
+
+    /// The official extension sends `set-login` with `id` and no `keys`: it is accepted from an
+    /// associated connection whose `id` names an association of the vault, and refused otherwise.
+    /// A valid `keys` save works on a fresh, unassociated connection and opens no keyless path,
+    /// every message carries a fresh nonce, and a save without the GUI approval never happens.
+    #[test]
+    fn gui_ipc_set_login_from_associated_connection_without_keys() {
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        let ep = test_endpoint("setlogin");
+        app.browser.start_on_endpoint(ep.clone(), ctx.clone());
+        // Fresh nonce per message, as the extension does (`getNonces`): the counter lives in the
+        // first four bytes of a fixed base, key exchange and boxed sends in separate ranges.
+        let nonce_from = |seq: u32| -> [u8; 24] {
+            let mut nonce = *b"setlogin-nonce-012345678";
+            nonce[..4].copy_from_slice(&seq.to_be_bytes());
+            nonce
+        };
+
+        let client_handle = std::thread::spawn(move || {
+            let mut seq: u32 = 0x10;
+            let mut send = move |stream: &mut IpcStream,
+                                 cbox: &SalsaBox,
+                                 action: &str,
+                                 extra: Value|
+                  -> Value {
+                seq += 1;
+                ipc_send_boxed(stream, cbox, nonce_from(seq), action, extra)
+            };
+
+            // 1. Pairing, approved by the GUI loop.
+            let (mut stream, cbox) = ipc_connect_and_exchange(&ep, nonce_from(0));
+            let id_key_b64 = base64::engine::general_purpose::STANDARD.encode([0x56u8; 32]);
+            let assoc = send(
+                &mut stream,
+                &cbox,
+                "associate",
+                json!({ "key": id_key_b64.clone() }),
+            );
+            assert_eq!(assoc["success"], "true", "{assoc}");
+            let id = assoc["id"].as_str().unwrap().to_string();
+
+            // 2. set-login as the extension sends it: `id`, no `keys`.
+            let saved = send(
+                &mut stream,
+                &cbox,
+                "set-login",
+                json!({
+                    "id": id.clone(),
+                    "login": "saved-from-browser",
+                    "password": "from-browser-secret",
+                    "url": "https://example.test/login",
+                    "submitUrl": "https://example.test/login",
+                }),
+            );
+            assert_eq!(saved["success"], "true", "{saved}");
+
+            // 3. set-login with keys keeps working on the associated connection.
+            let saved_keys = send(
+                &mut stream,
+                &cbox,
+                "set-login",
+                json!({
+                    "keys": [{ "id": id.clone(), "key": id_key_b64.clone() }],
+                    "login": "saved-with-keys",
+                    "password": "with-keys-secret",
+                    "url": "https://example.test/keys",
+                }),
+            );
+            assert_eq!(saved_keys["success"], "true", "{saved_keys}");
+
+            // 4. An `id` that names no association of the vault is refused.
+            let unknown = send(
+                &mut stream,
+                &cbox,
+                "set-login",
+                json!({
+                    "id": "not-an-association",
+                    "login": "x",
+                    "password": "y",
+                    "url": "https://example.test/unknown",
+                }),
+            );
+            assert_eq!(unknown["errorCode"], "8", "{unknown}");
+
+            // 5. A new connection is not associated: an `id`-only save is refused.
+            drop(stream);
+            let (mut stream, cbox) = ipc_connect_and_exchange(&ep, nonce_from(0x8000_0000));
+            let refused = send(
+                &mut stream,
+                &cbox,
+                "set-login",
+                json!({
+                    "id": id.clone(),
+                    "login": "x",
+                    "password": "y",
+                    "url": "https://example.test/reconnect",
+                }),
+            );
+            assert_eq!(refused["errorCode"], "8", "{refused}");
+
+            // 6. On that same unassociated connection, a valid `keys` save is still accepted,
+            //    and it opens no keyless path: the next `id`-only save stays refused.
+            let saved_keys = send(
+                &mut stream,
+                &cbox,
+                "set-login",
+                json!({
+                    "keys": [{ "id": id.clone(), "key": id_key_b64.clone() }],
+                    "login": "saved-with-keys-unassociated",
+                    "password": "unassociated-keys-secret",
+                    "url": "https://example.test/keys-unassociated",
+                }),
+            );
+            assert_eq!(saved_keys["success"], "true", "{saved_keys}");
+            let still_refused = send(
+                &mut stream,
+                &cbox,
+                "set-login",
+                json!({
+                    "id": id.clone(),
+                    "login": "x",
+                    "password": "y",
+                    "url": "https://example.test/still-unassociated",
+                }),
+            );
+            assert_eq!(still_refused["errorCode"], "8", "{still_refused}");
+
+            // 7. A successful test-associate opens the keyless path again.
+            let test = send(
+                &mut stream,
+                &cbox,
+                "test-associate",
+                json!({ "id": id.clone(), "key": id_key_b64 }),
+            );
+            assert_eq!(test["success"], "true", "{test}");
+            let accepted = send(
+                &mut stream,
+                &cbox,
+                "set-login",
+                json!({
+                    "id": id,
+                    "login": "saved-after-reconnect",
+                    "password": "after-reconnect-secret",
+                    "url": "https://example.test/after-reconnect",
+                }),
+            );
+            assert_eq!(accepted["success"], "true", "{accepted}");
+        });
+
+        // Drive the GUI event loop, approving the pairing and every save.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !client_handle.is_finished() {
+            assert!(Instant::now() < deadline, "IPC set-login test timed out");
+            app.poll_browser_requests(&ctx);
+            if let Some(prompt) = app.browser.prompts.pop_front() {
+                match prompt {
+                    ActiveBrowserPrompt::Associate {
+                        id_key,
+                        name_buf,
+                        reply_tx,
+                    } => app.complete_browser_associate(id_key, name_buf, reply_tx),
+                    ActiveBrowserPrompt::SaveLogin {
+                        url,
+                        login,
+                        password,
+                        update_uuid,
+                        reply_tx,
+                    } => {
+                        app.complete_browser_save_login(url, login, password, update_uuid, reply_tx)
+                    }
+                    other => {
+                        drop(other);
+                        panic!("only the pairing and save prompts are expected here")
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        client_handle.join().expect("client thread succeeded");
+        app.browser.stop();
+        let db = app
+            .active_session()
+            .and_then(|s| s.db.as_ref())
+            .expect("the showcase vault is open");
+        let usernames: Vec<&str> = db
+            .all_entries(false)
+            .into_iter()
+            .map(|(_, e)| e.username.as_str())
+            .collect();
+        for expected in [
+            "saved-from-browser",
+            "saved-with-keys",
+            "saved-with-keys-unassociated",
+            "saved-after-reconnect",
+        ] {
+            assert!(usernames.contains(&expected), "{expected} was not saved");
+        }
     }
 }

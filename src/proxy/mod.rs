@@ -91,6 +91,11 @@ struct ServerKeys {
     public: crypto_box::PublicKey,
 }
 
+/// Key the channel writes on every decrypted request with the association state of its
+/// connection. It is written after decryption and overwrites any client-supplied value, so a
+/// request can only claim an associated connection when the server established one.
+pub const CHANNEL_ASSOCIATED_KEY: &str = "rustPassChannelAssociated";
+
 /// Ephemeral X25519 encrypted channel for a single connected browser extension client.
 ///
 /// Handles `change-public-keys` directly and boxes/unboxes every subsequent KeePassXC-Browser
@@ -101,8 +106,8 @@ pub struct BrowserChannel {
     server: Option<ServerKeys>,
     client_pk: Option<crypto_box::PublicKey>,
     /// Set once `associate` or `test-associate` succeeded on this connection. KeePassXC keeps the
-    /// same flag (`m_associated`): the official extension sends `get-totp` without `keys`, after a
-    /// `test-associate` on the same connection.
+    /// same flag (`m_associated`): the official extension sends `get-totp` and `set-login`
+    /// without `keys`, after a `test-associate` on the same connection.
     associated: bool,
 }
 
@@ -148,7 +153,7 @@ impl BrowserChannel {
             (Some(client_pk), Some(server), Some(msg_b64)) => {
                 let box_ = SalsaBox::new(client_pk, &server.secret);
                 match decrypt_request(&box_, msg_b64) {
-                    Ok(inner) => {
+                    Ok(mut inner) => {
                         let inner_action =
                             inner.get("action").and_then(Value::as_str).unwrap_or("");
                         // `get-totp` carries no association keys on the wire, so it is gated on the
@@ -162,8 +167,15 @@ impl BrowserChannel {
                                 "errorCode": "8",
                             });
                         }
+                        // Record the association state of this connection for the dispatcher: the
+                        // official extension sends `set-login` with `id` and no `keys`, and the
+                        // value is the server's, never the client's.
+                        let opens_gate = matches!(inner_action, "associate" | "test-associate");
+                        if let Some(obj) = inner.as_object_mut() {
+                            obj.insert(CHANNEL_ASSOCIATED_KEY.into(), Value::Bool(self.associated));
+                        }
                         let mut response_inner = dispatch(&inner);
-                        if matches!(inner_action, "associate" | "test-associate")
+                        if opens_gate
                             && response_inner.get("success").and_then(Value::as_str) == Some("true")
                         {
                             self.associated = true;
@@ -290,6 +302,18 @@ pub fn request_has_valid_vault_association(inner: &Value, db: &Database) -> bool
                 verify_vault_association(db, id, key)
             })
         })
+}
+
+/// Returns `true` when the request comes from a connection the channel marked as associated and
+/// its `id` names an association stored in `db`. The official extension sends `set-login` with
+/// `id` only, and KeePassXC gates it on the session flag alone.
+#[must_use]
+pub fn request_from_associated_connection(inner: &Value, db: &Database) -> bool {
+    inner.get(CHANNEL_ASSOCIATED_KEY).and_then(Value::as_bool) == Some(true)
+        && inner
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| load_vault_associations(db).contains_key(id))
 }
 
 /// Decodes a 32-byte base64 `idKey` from an `associate` payload.
@@ -1541,6 +1565,246 @@ mod tests {
         let mut fresh = BrowserChannel::new();
         let fresh_box = exchange(&mut fresh);
         assert_refused(&send(&mut fresh, &fresh_box, "get-totp", "get-totp", true));
+    }
+
+    /// Boxes one inner payload as the extension does and returns the outer request.
+    fn boxed_request(
+        client_box: &SalsaBox,
+        nonce24: [u8; 24],
+        action: &str,
+        extra: Value,
+    ) -> Value {
+        use base64::Engine as _;
+        use crypto_box::aead::Aead;
+        let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce24);
+        let mut inner = json!({ "action": action, "nonce": nonce_b64 });
+        for (k, v) in extra.as_object().expect("json object") {
+            inner[k.as_str()] = v.clone();
+        }
+        let encrypted = client_box
+            .encrypt(
+                crypto_box::Nonce::from_slice(&nonce24),
+                serde_json::to_vec(&inner).expect("json").as_slice(),
+            )
+            .expect("box");
+        let mut message = nonce24.to_vec();
+        message.extend_from_slice(&encrypted);
+        json!({
+            "action": action,
+            "message": base64::engine::general_purpose::STANDARD.encode(&message),
+            "nonce": nonce_b64,
+        })
+    }
+
+    /// The channel stamps every decrypted request with the association state of its connection,
+    /// over whatever the client put there. `associate` and `test-associate` are dispatched with
+    /// the state that precedes their reply.
+    #[test]
+    fn channel_stamps_the_association_state_of_the_connection() {
+        use base64::Engine as _;
+        use crypto_box::SecretKey;
+        use std::cell::Cell;
+
+        let client_sk = SecretKey::from([0x45u8; 32]);
+        let nonce24 = [0x21u8; 24];
+        let nonce_b64 = base64::engine::general_purpose::STANDARD.encode(nonce24);
+
+        // Key exchange on a channel; returns the box the client shares with the server.
+        let exchange = |channel: &mut BrowserChannel| -> SalsaBox {
+            let resp = channel.handle_message(
+                &json!({
+                    "action": "change-public-keys",
+                    "publicKey": base64::engine::general_purpose::STANDARD
+                        .encode(client_sk.public_key().as_bytes()),
+                    "nonce": nonce_b64,
+                }),
+                |_| unreachable!("the key exchange is never dispatched"),
+            );
+            assert_eq!(resp["success"], "true");
+            let server_pk: [u8; 32] = base64::engine::general_purpose::STANDARD
+                .decode(resp["publicKey"].as_str().expect("server public key"))
+                .expect("base64")
+                .as_slice()
+                .try_into()
+                .expect("32-byte public key");
+            SalsaBox::new(&crypto_box::PublicKey::from(server_pk), &client_sk)
+        };
+
+        // Sends a boxed `action` that claims `claimed` under the channel key, answers it with
+        // `reply`, and returns what the dispatcher read under that key.
+        let seen = Cell::new(None);
+        let send = |channel: &mut BrowserChannel,
+                    client_box: &SalsaBox,
+                    action: &str,
+                    claimed: Value,
+                    reply: Value|
+         -> Value {
+            let mut extra = json!({});
+            extra[CHANNEL_ASSOCIATED_KEY] = claimed;
+            let req = boxed_request(client_box, nonce24, action, extra);
+            channel.handle_message(&req, |inner| {
+                seen.set(inner.get(CHANNEL_ASSOCIATED_KEY).cloned());
+                reply
+            });
+            seen.take().expect("the request reached the dispatcher")
+        };
+
+        // 1. A fresh connection is not associated, whatever the client claims.
+        let mut channel = BrowserChannel::new();
+        let client_box = exchange(&mut channel);
+        assert_eq!(
+            send(
+                &mut channel,
+                &client_box,
+                "get-logins",
+                json!(true),
+                json!({})
+            ),
+            Value::Bool(false)
+        );
+
+        // 2. The gate opens on the reply: the associate request itself still reads false, and
+        //    the next request reads true.
+        assert_eq!(
+            send(
+                &mut channel,
+                &client_box,
+                "associate",
+                json!(false),
+                json!({ "id": "assoc", "success": "true" })
+            ),
+            Value::Bool(false)
+        );
+        assert_eq!(
+            send(
+                &mut channel,
+                &client_box,
+                "set-login",
+                json!(false),
+                json!({})
+            ),
+            Value::Bool(true)
+        );
+
+        // 3. A new key exchange closes the gate again.
+        let client_box = exchange(&mut channel);
+        assert_eq!(
+            send(
+                &mut channel,
+                &client_box,
+                "set-login",
+                json!(true),
+                json!({})
+            ),
+            Value::Bool(false)
+        );
+
+        // 4. A refused test-associate leaves it closed, and so does a failed associate.
+        let _ = send(
+            &mut channel,
+            &client_box,
+            "test-associate",
+            json!(true),
+            json!({ "success": "false" }),
+        );
+        assert_eq!(
+            send(
+                &mut channel,
+                &client_box,
+                "set-login",
+                json!(true),
+                json!({})
+            ),
+            Value::Bool(false)
+        );
+        let _ = send(
+            &mut channel,
+            &client_box,
+            "associate",
+            json!(true),
+            json!({ "error": "Database not opened", "errorCode": "1" }),
+        );
+        assert_eq!(
+            send(
+                &mut channel,
+                &client_box,
+                "set-login",
+                json!(true),
+                json!({})
+            ),
+            Value::Bool(false)
+        );
+
+        // 5. A successful test-associate opens it.
+        let _ = send(
+            &mut channel,
+            &client_box,
+            "test-associate",
+            json!(false),
+            json!({ "success": "true" }),
+        );
+        assert_eq!(
+            send(
+                &mut channel,
+                &client_box,
+                "set-login",
+                json!(false),
+                json!({})
+            ),
+            Value::Bool(true)
+        );
+    }
+
+    /// A `set-login` without `keys`, as the official extension sends it, is accepted through the
+    /// connection flag alone, and only for an `id` the vault stores.
+    #[test]
+    fn keyless_set_login_needs_the_connection_flag_and_a_known_association() {
+        let mut db = test_db();
+        save_vault_association(&mut db, "assoc-1", "Browser", &[0x57u8; 32]);
+
+        let request = |id: Value, flag: Value| {
+            let mut inner = json!({
+                "action": "set-login",
+                "id": id,
+                "login": "user",
+                "password": "secret",
+                "url": "https://github.com/",
+            });
+            if !flag.is_null() {
+                inner[CHANNEL_ASSOCIATED_KEY] = flag;
+            }
+            inner
+        };
+
+        // The key-based check that serves get-logins sees nothing in that request.
+        assert!(!request_has_valid_vault_association(
+            &request(json!("assoc-1"), json!(true)),
+            &db
+        ));
+
+        // Associated connection and a known id.
+        assert!(request_from_associated_connection(
+            &request(json!("assoc-1"), json!(true)),
+            &db
+        ));
+
+        // No flag, a false flag, an unknown, a missing or a non-string id.
+        for inner in [
+            request(json!("assoc-1"), Value::Null),
+            request(json!("assoc-1"), json!(false)),
+            request(json!("assoc-2"), json!(true)),
+            request(Value::Null, json!(true)),
+            request(json!(42), json!(true)),
+        ] {
+            assert!(!request_from_associated_connection(&inner, &db), "{inner}");
+        }
+
+        // The flag alone grants nothing on a vault that does not store that id.
+        let other = test_db();
+        assert!(!request_from_associated_connection(
+            &request(json!("assoc-1"), json!(true)),
+            &other
+        ));
     }
 
     #[test]
