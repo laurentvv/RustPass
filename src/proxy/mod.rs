@@ -658,11 +658,25 @@ fn handle_key_exchange(req_val: &Value, session: &mut BrowserSession<'_>, nonce:
         });
     };
     let server_pk = b64(server.public.as_bytes());
+    // The reply carries the client nonce + 1, like every boxed reply. KeePassXC answers the same
+    // way (BrowserAction::handleChangePublicKeys), and the official extension pairs the reply
+    // with its request, and verifies the server key, on that incremented nonce only.
+    let reply_nonce = match response_nonce_bytes(nonce) {
+        Ok(bytes) => b64(&bytes),
+        Err(e) => {
+            return json!({
+                "action": "change-public-keys",
+                "error": e,
+                "errorCode": "4",
+                "nonce": nonce,
+            });
+        }
+    };
     json!({
         "action": "change-public-keys",
         "version": env!("CARGO_PKG_VERSION"),
         "publicKey": server_pk,
-        "nonce": nonce,
+        "nonce": reply_nonce,
         "success": "true",
     })
 }
@@ -703,6 +717,22 @@ fn encrypt_response_boxed(
     }
 }
 
+/// Nonce of a reply to `client_nonce`: the client nonce + 1 (libsodium increment), as KeePassXC
+/// and the official extension pair their messages. A client nonce that is not 24 bytes of base64
+/// gets a random one.
+fn response_nonce_bytes(client_nonce: &str) -> std::result::Result<[u8; 24], String> {
+    let mut nonce_bytes = [0u8; 24];
+    match b64_decode(client_nonce) {
+        Ok(n) if n.len() == 24 => {
+            nonce_bytes.copy_from_slice(&n);
+            nonce_increment(&mut nonce_bytes);
+        }
+        _ => crate::crypto::random_bytes(&mut nonce_bytes)
+            .map_err(|e| format!("failed to generate response nonce: {e}"))?,
+    }
+    Ok(nonce_bytes)
+}
+
 fn try_encrypt_response_boxed(
     action: &str,
     box_: &SalsaBox,
@@ -710,20 +740,9 @@ fn try_encrypt_response_boxed(
     inner: &mut Value,
 ) -> std::result::Result<Value, String> {
     use crypto_box::aead::Aead;
-    let mut nonce_bytes = [0u8; 24];
-    // Response nonce = client nonce + 1 (libsodium increment), echoed in the payload.
-    let resp_nonce_b64 = match b64_decode(client_nonce) {
-        Ok(n) if n.len() == 24 => {
-            nonce_bytes.copy_from_slice(&n);
-            nonce_increment(&mut nonce_bytes);
-            b64(&nonce_bytes)
-        }
-        _ => {
-            crate::crypto::random_bytes(&mut nonce_bytes)
-                .map_err(|e| format!("failed to generate response nonce: {e}"))?;
-            b64(&nonce_bytes)
-        }
-    };
+    // The response nonce is echoed in the payload.
+    let nonce_bytes = response_nonce_bytes(client_nonce)?;
+    let resp_nonce_b64 = b64(&nonce_bytes);
 
     if let Some(obj) = inner.as_object_mut() {
         obj.insert("nonce".to_string(), Value::String(resp_nonce_b64.clone()));
@@ -1819,6 +1838,70 @@ mod tests {
         let resp = handle_browser_message(&req, &mut session);
         assert!(resp.get("error").is_some(), "must reject all-zero key");
         assert!(session.client_pk.is_none());
+    }
+
+    /// The key exchange reply carries the client nonce + 1. The official extension pairs that
+    /// reply with its request, and verifies the server key, on the incremented nonce only
+    /// (`getMessage` and `verifyKeyResponse` in its `client.js`), and KeePassXC answers with it
+    /// (`BrowserAction::handleChangePublicKeys`).
+    #[test]
+    fn key_exchange_reply_carries_the_incremented_client_nonce() {
+        // Client nonce and expected reply nonce, written out rather than computed; the increment
+        // hits the first byte first (libsodium), as in the extension's `incrementedNonce`.
+        let cases: [([u8; 24], [u8; 24]); 2] = [
+            (*b"key-exchange-nonce-01234", *b"ley-exchange-nonce-01234"),
+            (
+                [
+                    0xFF, 0x00, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+                [
+                    0x00, 0x01, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            ),
+        ];
+        for (client_nonce, reply_nonce) in cases {
+            let request = json!({
+                "action": "change-public-keys",
+                "publicKey": b64(&[0x46u8; 32]),
+                "nonce": b64(&client_nonce),
+            });
+            let expected = b64(&reply_nonce);
+
+            // Standalone protocol handler, then live GUI channel.
+            let db = test_db();
+            let mut session = BrowserSession::new(Some(&db));
+            let reply = handle_browser_message(&request, &mut session);
+            assert_eq!(reply["success"], "true");
+            assert_eq!(
+                reply["nonce"], expected,
+                "the reply nonce is the client nonce + 1"
+            );
+
+            let mut channel = BrowserChannel::new();
+            let reply = channel.handle_message(&request, |_| {
+                unreachable!("the key exchange is never dispatched")
+            });
+            assert_eq!(reply["success"], "true");
+            assert_eq!(
+                reply["nonce"], expected,
+                "the reply nonce is the client nonce + 1"
+            );
+        }
+
+        // A client nonce that cannot be read gets a random 24-byte reply nonce.
+        for nonce in ["not base64!", &b64(&[0x12u8; 16]), ""] {
+            let request = json!({
+                "action": "change-public-keys",
+                "publicKey": b64(&[0x46u8; 32]),
+                "nonce": nonce,
+            });
+            let mut session = BrowserSession::new(None);
+            let reply = handle_browser_message(&request, &mut session);
+            assert_eq!(reply["success"], "true", "{reply}");
+            let raw = b64_decode(reply["nonce"].as_str().expect("reply nonce")).expect("base64");
+            assert_eq!(raw.len(), 24, "{reply}");
+            assert_ne!(reply["nonce"], nonce);
+        }
     }
 
     #[test]
