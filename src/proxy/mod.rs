@@ -161,11 +161,7 @@ impl BrowserChannel {
                         // No nonce in the refusal: the official extension pairs an error reply with
                         // its request only when the error carries none, like KeePassXC's own errors.
                         if inner_action == "get-totp" && !self.associated {
-                            return json!({
-                                "action": action,
-                                "error": "client is not associated",
-                                "errorCode": "8",
-                            });
+                            return plaintext_error_reply(action, "client is not associated", "8");
                         }
                         // Record the association state of this connection for the dispatcher: the
                         // official extension sends `set-login` with `id` and no `keys`, and the
@@ -182,22 +178,31 @@ impl BrowserChannel {
                         }
                         encrypt_response_boxed(action, &box_, nonce, &mut response_inner)
                     }
-                    Err(e) => json!({
-                        "action": action,
-                        "error": format!("decryption failed: {e}"),
-                        "errorCode": "1",
-                        "nonce": nonce,
-                    }),
+                    Err(e) => plaintext_error_reply(action, format!("decryption failed: {e}"), "1"),
                 }
             }
-            _ => json!({
-                "action": action,
-                "error": "encrypted channel not established (send change-public-keys first); credentials are never returned in plaintext",
-                "errorCode": "15",
-                "nonce": nonce,
-            }),
+            _ => plaintext_error_reply(
+                action,
+                "encrypted channel not established (send change-public-keys first); credentials are never returned in plaintext",
+                "15",
+            ),
         }
     }
+}
+
+/// Plaintext error reply, in the shape of KeePassXC's `getErrorReply`.
+///
+/// It carries no nonce on purpose. The official extension pairs an error with the request it
+/// answers only when the error has none (`getMessage` in its `client.js`); one that echoes the
+/// request's nonce matches neither that rule nor the incremented nonce of a regular reply, and is
+/// never paired.
+#[must_use]
+pub fn plaintext_error_reply(action: &str, error: impl Into<String>, error_code: &str) -> Value {
+    json!({
+        "action": action,
+        "error": error.into(),
+        "errorCode": error_code,
+    })
 }
 
 /// Vault metadata key storing persisted browser extension associations (`id -> { name, key }`).
@@ -445,12 +450,11 @@ pub fn handle_browser_message(req_val: &Value, session: &mut BrowserSession<'_>)
     let open_db = session.db;
 
     let no_encrypted_channel = || {
-        json!({
-            "action": action,
-            "error": "encrypted channel not established (send change-public-keys first); credentials are never returned in plaintext",
-            "errorCode": "15",
-            "nonce": nonce,
-        })
+        plaintext_error_reply(
+            action,
+            "encrypted channel not established (send change-public-keys first); credentials are never returned in plaintext",
+            "15",
+        )
     };
 
     // 1. Key exchange is the only plaintext action.
@@ -472,12 +476,7 @@ pub fn handle_browser_message(req_val: &Value, session: &mut BrowserSession<'_>)
                 let mut response_inner = dispatch_encrypted(&inner, session);
                 encrypt_response_boxed(action, &box_, nonce, &mut response_inner)
             }
-            Err(e) => json!({
-                "action": action,
-                "error": format!("decryption failed: {e}"),
-                "errorCode": "1",
-                "nonce": nonce,
-            }),
+            Err(e) => plaintext_error_reply(action, format!("decryption failed: {e}"), "1"),
         };
     }
 
@@ -507,12 +506,7 @@ pub fn handle_browser_message(req_val: &Value, session: &mut BrowserSession<'_>)
                     "success": "true",
                 })
             }
-            None => json!({
-                "action": "get-databasehash",
-                "error": "Database not opened",
-                "errorCode": "1",
-                "nonce": nonce,
-            }),
+            None => plaintext_error_reply("get-databasehash", "Database not opened", "1"),
         },
         // Plaintext association would fake a protected channel: refuse (the real
         // association flow runs inside the encrypted dispatch).
@@ -526,12 +520,7 @@ pub fn handle_browser_message(req_val: &Value, session: &mut BrowserSession<'_>)
                     "nonce": nonce,
                     "success": "true",
                 }),
-                Err(e) => json!({
-                    "action": "generate-password",
-                    "error": e.to_string(),
-                    "errorCode": "15",
-                    "nonce": nonce,
-                }),
+                Err(e) => plaintext_error_reply("generate-password", e.to_string(), "15"),
             }
         }
         "get-logins" => {
@@ -539,12 +528,7 @@ pub fn handle_browser_message(req_val: &Value, session: &mut BrowserSession<'_>)
                 return no_encrypted_channel();
             }
             let Some(db) = open_db else {
-                return json!({
-                    "action": "get-logins",
-                    "error": "Database not opened",
-                    "errorCode": "1",
-                    "nonce": nonce,
-                });
+                return plaintext_error_reply("get-logins", "Database not opened", "1");
             };
             let target_url = req_val.get("url").and_then(Value::as_str).unwrap_or("");
             let mut matches = Vec::new();
@@ -567,12 +551,7 @@ pub fn handle_browser_message(req_val: &Value, session: &mut BrowserSession<'_>)
                 "success": "true",
             })
         }
-        other => json!({
-            "action": other,
-            "error": format!("Unsupported action: {other}"),
-            "errorCode": "15",
-            "nonce": nonce,
-        }),
+        other => plaintext_error_reply(other, format!("Unsupported action: {other}"), "15"),
     }
 }
 
@@ -592,55 +571,32 @@ fn b64_decode(raw: &str) -> std::result::Result<Vec<u8>, String> {
 /// keypair, and answers with the server public key (plaintext per protocol).
 fn handle_key_exchange(req_val: &Value, session: &mut BrowserSession<'_>, nonce: &str) -> Value {
     let Some(client_key_b64) = req_val.get("publicKey").and_then(Value::as_str) else {
-        return json!({
-            "action": "change-public-keys",
-            "error": "missing publicKey",
-            "errorCode": "1",
-            "nonce": nonce,
-        });
+        return plaintext_error_reply("change-public-keys", "missing publicKey", "1");
     };
     let client_bytes = match b64_decode(client_key_b64) {
         Ok(b) => b,
-        Err(e) => {
-            return json!({
-                "action": "change-public-keys",
-                "error": e,
-                "errorCode": "1",
-                "nonce": nonce,
-            });
-        }
+        Err(e) => return plaintext_error_reply("change-public-keys", e, "1"),
     };
     let client_arr: [u8; 32] = match client_bytes.as_slice().try_into() {
         Ok(a) => a,
         Err(_) => {
-            return json!({
-                "action": "change-public-keys",
-                "error": "publicKey must be 32 bytes",
-                "errorCode": "1",
-                "nonce": nonce,
-            });
+            return plaintext_error_reply("change-public-keys", "publicKey must be 32 bytes", "1");
         }
     };
 
     if client_arr == [0u8; 32] {
-        return json!({
-            "action": "change-public-keys",
-            "error": "publicKey must not be all zeros",
-            "errorCode": "1",
-            "nonce": nonce,
-        });
+        return plaintext_error_reply("change-public-keys", "publicKey must not be all zeros", "1");
     }
 
     if session.server.is_none() {
         let raw_secret = match crate::crypto::random_array::<32>() {
             Ok(bytes) => Zeroizing::new(bytes),
             Err(e) => {
-                return json!({
-                    "action": "change-public-keys",
-                    "error": format!("failed to generate server keypair: {e}"),
-                    "errorCode": "4",
-                    "nonce": nonce,
-                });
+                return plaintext_error_reply(
+                    "change-public-keys",
+                    format!("failed to generate server keypair: {e}"),
+                    "4",
+                );
             }
         };
         let secret = SecretKey::from(*raw_secret);
@@ -650,12 +606,7 @@ fn handle_key_exchange(req_val: &Value, session: &mut BrowserSession<'_>, nonce:
     session.client_pk = Some(crypto_box::PublicKey::from(client_arr));
 
     let Some(server) = session.server.as_ref() else {
-        return json!({
-            "action": "change-public-keys",
-            "error": "server keypair unavailable",
-            "errorCode": "4",
-            "nonce": nonce,
-        });
+        return plaintext_error_reply("change-public-keys", "server keypair unavailable", "4");
     };
     let server_pk = b64(server.public.as_bytes());
     // The reply carries the client nonce + 1, like every boxed reply. KeePassXC answers the same
@@ -708,12 +659,7 @@ fn encrypt_response_boxed(
 ) -> Value {
     match try_encrypt_response_boxed(action, box_, client_nonce, inner) {
         Ok(boxed) => boxed,
-        Err(err) => json!({
-            "action": action,
-            "error": err,
-            "errorCode": "4",
-            "nonce": client_nonce,
-        }),
+        Err(err) => plaintext_error_reply(action, err, "4"),
     }
 }
 
@@ -1217,6 +1163,86 @@ mod tests {
             &mut session,
         );
         assert!(resp.get("error").is_some());
+    }
+
+    /// A plaintext error reply never echoes the request's nonce: the official extension pairs an
+    /// error with its request only when the error carries none, and a reply with the request's
+    /// own nonce matches neither that rule nor the incremented nonce of a regular reply. Every
+    /// refusal below is reached the way a client reaches it.
+    #[test]
+    fn plaintext_error_replies_carry_no_nonce() {
+        use base64::Engine as _;
+        use crypto_box::SecretKey;
+
+        let no_nonce = |label: &str, resp: &Value| {
+            assert!(
+                resp["error"].as_str().is_some_and(|e| !e.is_empty()),
+                "{label}: {resp}"
+            );
+            assert!(resp["errorCode"].as_str().is_some(), "{label}: {resp}");
+            assert!(
+                resp.get("nonce").is_none(),
+                "{label} echoes the nonce: {resp}"
+            );
+            assert!(resp.get("message").is_none(), "{label} is boxed: {resp}");
+        };
+        let nonce = "cGVzdC1ub25jZS0wMTIzNDU2Nzg5";
+        let boxed = |action: &str| json!({ "action": action, "nonce": nonce, "message": "AAAA" });
+
+        // Live GUI channel: before the key exchange, then a message that does not open.
+        let mut channel = BrowserChannel::new();
+        no_nonce(
+            "channel before the key exchange",
+            &channel.handle_message(&boxed("get-logins"), |_| {
+                unreachable!("nothing is dispatched")
+            }),
+        );
+        channel.handle_message(
+            &json!({
+                "action": "change-public-keys",
+                "publicKey": base64::engine::general_purpose::STANDARD
+                    .encode(SecretKey::from([0x47u8; 32]).public_key().as_bytes()),
+                "nonce": nonce,
+            }),
+            |_| unreachable!("the key exchange is never dispatched"),
+        );
+        no_nonce(
+            "message that does not open",
+            &channel.handle_message(&boxed("get-logins"), |_| {
+                unreachable!("nothing is dispatched")
+            }),
+        );
+
+        // Standalone handler: plaintext protocol refused, then allowed without a vault.
+        let mut session = BrowserSession::new(None);
+        no_nonce(
+            "no channel",
+            &handle_browser_message(&boxed("get-logins"), &mut session),
+        );
+        no_nonce(
+            "plaintext associate",
+            &handle_browser_message(
+                &json!({ "action": "associate", "nonce": nonce, "key": "k" }),
+                &mut session,
+            ),
+        );
+        session.allow_plaintext_logins = true;
+        for action in ["get-databasehash", "get-logins", "make-coffee"] {
+            no_nonce(
+                action,
+                &handle_browser_message(&json!({ "action": action, "nonce": nonce }), &mut session),
+            );
+        }
+
+        // Key exchange refusals.
+        for req in [
+            json!({ "action": "change-public-keys", "nonce": nonce }),
+            json!({ "action": "change-public-keys", "nonce": nonce, "publicKey": "not base64!" }),
+            json!({ "action": "change-public-keys", "nonce": nonce, "publicKey": b64(&[1u8; 31]) }),
+            json!({ "action": "change-public-keys", "nonce": nonce, "publicKey": b64(&[0u8; 32]) }),
+        ] {
+            no_nonce("key exchange", &handle_browser_message(&req, &mut session));
+        }
     }
 
     #[test]
