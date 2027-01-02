@@ -86,9 +86,8 @@ fn metadata(db: &Database, entry: &Entry, page: &str) -> Option<Value> {
     } else {
         origin(&entry.url)?
     };
-    allowed(entry, &saved, page).then(|| {
-        json!({"uuid":entry.uuid.simple().to_string(),"title":entry.title,"url":saved})
-    })
+    allowed(entry, &saved, page)
+        .then(|| json!({"uuid":entry.uuid.simple().to_string(),"title":entry.title,"url":saved}))
 }
 
 fn listing(db: &Database, page: &str) -> Value {
