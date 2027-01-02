@@ -16,6 +16,11 @@ function prepareLogin(token, page, href) {
     const action = new URL(form.getAttribute("action") || href, document.baseURI);
     if (action.origin !== page || action.protocol !== "https:" || action.username ||
         action.password || form.querySelector("[formaction]")) return;
+    // Submit controls can belong to this form via the form attribute even
+    // when they are outside its subtree.
+    for (const control of document.querySelectorAll("[formaction]")) {
+      if (control.form === form) return;
+    }
     const inputs = [...document.querySelectorAll("input")].filter(input =>
       input.form === form && ["email","text"].includes(input.type) && visible(input));
     if (inputs.length !== 1) return;
