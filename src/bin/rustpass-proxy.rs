@@ -14,10 +14,10 @@ use rustpass::proxy::manifest::{
     install_native_manifest,
 };
 use rustpass::proxy::{
-    BrowserSession, generate_chromium_native_manifest, handle_browser_message, read_native_message,
-    write_native_message,
+    BrowserSession, generate_chromium_native_manifest, handle_browser_message,
+    plaintext_error_reply, read_native_message, write_native_message,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -161,18 +161,18 @@ fn run_gui_relay(endpoint: &IpcEndpoint) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Answer when the GUI cannot be reached. No nonce: the official extension pairs an error with
+/// its request only when the error carries none.
 fn not_connected_error(req: &Value) -> Value {
     let action = req
         .get("action")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
-    let nonce = req.get("nonce").and_then(Value::as_str).unwrap_or("");
-    json!({
-        "action": action,
-        "error": "RustPass is not running or browser integration is disabled",
-        "errorCode": "1",
-        "nonce": nonce,
-    })
+    plaintext_error_reply(
+        action,
+        "RustPass is not running or browser integration is disabled",
+        "1",
+    )
 }
 
 fn run_standalone(path: &std::path::Path, key_file: Option<&std::path::Path>) -> ExitCode {
@@ -225,4 +225,26 @@ fn run_standalone(path: &std::path::Path, key_file: Option<&std::path::Path>) ->
     }
 
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The official extension pairs an error with its request only when the error carries no
+    /// nonce: the "not connected" reply must not echo the request's.
+    #[test]
+    fn not_connected_reply_carries_no_nonce() {
+        let req = json!({
+            "action": "get-logins",
+            "nonce": "MDEyMzQ1Njc4OWFiY2RlZg",
+            "message": "box",
+        });
+        let resp = not_connected_error(&req);
+        assert_eq!(resp["action"], "get-logins");
+        assert_eq!(resp["errorCode"], "1");
+        assert!(resp["error"].as_str().is_some_and(|e| !e.is_empty()));
+        assert!(resp.get("nonce").is_none(), "{resp}");
+    }
 }
