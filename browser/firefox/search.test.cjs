@@ -82,7 +82,7 @@ test("popup filters locally and clears results when the connection drops",()=>{
       replaceChildren(){this.children=[];},append(...items){this.children.push(...items);}};
   }
   const document={
-    createElement:element, querySelector(k){
+    createElement:element, createElementNS:element, querySelector(k){
       if(!nodes.has(k))nodes.set(k,element());
       return nodes.get(k);
     }
@@ -143,7 +143,12 @@ test("popup filters locally and clears results when the connection drops",()=>{
   const choice = list.children[1];
   assert.equal(choice.children[1].children[1].children[1].textContent,"· bbbbbbbb");
   assert.equal(choice.children[2].textContent,"Fill once…");
-  choice.children[0].onclick();
+  const icon = choice.children[0];
+  assert.deepEqual(icon.children.map(child=>child.class),["key","star"]);
+  assert.equal(icon.children[0].children[0].d,list.children[0].children[0].children[0].children[0].d);
+  assert.equal(icon["aria-pressed"],"false");
+  icon.onclick();
+  assert.equal(icon["aria-pressed"],"true");
   nodes.get("#fav").onclick();
   assert.equal(list.children.length,1);
   assert.equal(sent.length,3);

@@ -82,6 +82,21 @@ function reset() {
   site.textContent = "";
   hint.textContent = "";
 }
+// Same default key as Icon::Key in src/ui/vectors.rs (Lucide).
+const keyPath = "M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z M16.5 7.5h.01";
+const starPath = "M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z";
+function entryIcon(name, outline) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", name);
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", outline);
+  svg.append(path);
+  return svg;
+}
+
 function filter() {
   const q = field.value.trim().toLowerCase();
   list.replaceChildren();
@@ -111,7 +126,7 @@ function filter() {
     item.className = "row";
     const avatar = document.createElement("button");
     avatar.className = "avatar";
-    avatar.dataset.tone = String(parseInt(row.uuid.slice(0,2),16) % 4);
+    avatar.append(entryIcon("key", keyPath), entryIcon("star", starPath));
     function mark() {
       const starred = favorites.has(row.uuid);
       avatar.setAttribute("aria-pressed",String(starred));

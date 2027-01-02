@@ -33,12 +33,12 @@ main[data-state=connected] > svg { display:none }
 #matches { margin-left:auto; white-space:nowrap }
 .row { display:grid; grid-template-columns:36px minmax(0,1fr) auto; gap:11px; align-items:center; text-align:left; min-height:65px; padding:10px; border-radius:9px }
 .row:is(:hover,:focus-within),#results:not(:hover):not(:focus-within) .row:first-child { background:#08483e; box-shadow:inset 0 0 0 1px #22665a }
-.row .avatar { display:grid; place-items:center; width:36px; height:36px; padding:0; border-radius:10px; background:#d9ccff; color:#432477 }
-.avatar[data-tone="1"] { background:#cceaff; color:#23527d }
-.avatar[data-tone="2"] { background:#ffdcbf; color:#793622 }
-.avatar[data-tone="3"] { background:#b6f8e5; color:#17534b }
-.row .avatar::before { content:""; width:23px; height:23px; background:currentColor; mask:url("planet.svg") center/contain no-repeat }
-.row .avatar:is(:hover,:focus-visible,[aria-pressed=true])::before { content:"★"; mask:none; font:20px/23px system-ui }
+.row .avatar { display:grid; place-items:center; width:36px; height:36px; padding:0; color:var(--mint); background:transparent }
+#results .avatar svg { width:22px; height:22px; stroke-width:1.9 }
+.avatar .star { display:none }
+.avatar:is(:hover,:focus-visible,[aria-pressed=true]) .key { display:none }
+.avatar:is(:hover,:focus-visible,[aria-pressed=true]) .star { display:block }
+#results .avatar[aria-pressed=true] .star { fill:currentColor }
 .row bdi,.row em { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-style:normal }
 .row bdi { font-weight:650 }
 .row span { display:flex; gap:5px; margin-top:5px; font-size:12px; color:#add0c6 }
