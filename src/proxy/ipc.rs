@@ -10,6 +10,10 @@
 //!
 //! Framing: raw UTF-8 JSON objects (up to [`crate::proxy::MAX_NATIVE_MESSAGE_BYTES`]), compatible
 //! with both `rustpass-proxy` and the official `keepassxc-proxy` binary.
+//!
+//! A connection carries a pending read and a write from another thread at the same time: the Firefox
+//! listener reads on one thread while it answers on another, and `rustpass-firefox` relays browser
+//! requests while it waits for replies. Every platform stream keeps that possible.
 
 use crate::error::{Result, RustPassError};
 use crate::proxy::MAX_NATIVE_MESSAGE_BYTES;
@@ -255,15 +259,85 @@ pub fn write_ipc_json<W: Write>(writer: &mut W, value: &Value) -> Result<()> {
 pub struct IpcStream {
     #[cfg(windows)]
     inner: std::fs::File,
+    /// Event the call in progress waits on. One per handle, so clones never share one.
+    #[cfg(windows)]
+    done: std::os::windows::io::OwnedHandle,
     #[cfg(unix)]
     inner: std::os::unix::net::UnixStream,
 }
 
 impl IpcStream {
+    /// Wraps a pipe handle opened with `FILE_FLAG_OVERLAPPED`; see [`IpcStream::transfer`].
+    #[cfg(windows)]
+    fn overlapped(inner: std::fs::File) -> std::io::Result<Self> {
+        use std::os::windows::io::{FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        // SAFETY: unnamed, not inherited, auto-reset and initially clear. A null result is reported.
+        let done = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if done.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `done` is a new event that only this stream owns from here on.
+        let done = unsafe { OwnedHandle::from_raw_handle(done as _) };
+        Ok(Self { inner, done })
+    }
+
     pub fn try_clone(&self) -> std::io::Result<Self> {
-        Ok(Self {
-            inner: self.inner.try_clone()?,
-        })
+        let inner = self.inner.try_clone()?;
+        #[cfg(windows)]
+        {
+            Self::overlapped(inner)
+        }
+        #[cfg(unix)]
+        {
+            Ok(Self { inner })
+        }
+    }
+
+    /// Starts one read or write on the overlapped pipe handle and returns once it has completed.
+    ///
+    /// A synchronous pipe handle holds one operation at a time per connection: a read waiting for
+    /// the peer also holds up a write from another thread until that read completes. Both
+    /// directions are overlapped here instead, and the event belongs to this handle, so a pending
+    /// read on a clone never delays the write.
+    #[cfg(windows)]
+    fn transfer(&mut self, ptr: *mut u8, len: usize, write: bool) -> std::io::Result<usize> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, HANDLE};
+        use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+        use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+        use windows_sys::Win32::System::Threading::ResetEvent;
+
+        let handle = self.inner.as_raw_handle() as HANDLE;
+        let done = self.done.as_raw_handle() as HANDLE;
+        let len = len.min(u32::MAX as usize) as u32;
+        // SAFETY: both handles are live; `ptr` is valid for `len` bytes, which the caller owns for
+        // the whole call; `done` is signaled only for the operation started below and nobody else
+        // can wait on it (`&mut self`); the stack `OVERLAPPED` is alive until
+        // `GetOverlappedResult` reports the completion.
+        unsafe {
+            let mut over = OVERLAPPED {
+                hEvent: done,
+                ..Default::default()
+            };
+            ResetEvent(done);
+            let started = if write {
+                WriteFile(handle, ptr, len, std::ptr::null_mut(), &mut over)
+            } else {
+                ReadFile(handle, ptr, len, std::ptr::null_mut(), &mut over)
+            };
+            if started == 0 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                    return pipe_result(write, error);
+                }
+            }
+            let mut moved = 0u32;
+            if GetOverlappedResult(handle, &over, &mut moved, 1) == 0 {
+                return pipe_result(write, std::io::Error::last_os_error());
+            }
+            Ok(moved as usize)
+        }
     }
 
     pub(crate) fn disconnect_server(&self) {
@@ -285,11 +359,14 @@ impl IpcStream {
     pub fn connect(endpoint: &IpcEndpoint) -> std::io::Result<Self> {
         #[cfg(windows)]
         {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED;
             let file = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
+                .custom_flags(FILE_FLAG_OVERLAPPED)
                 .open(&endpoint.address)?;
-            Ok(Self { inner: file })
+            Self::overlapped(file)
         }
         #[cfg(unix)]
         {
@@ -301,13 +378,30 @@ impl IpcStream {
 
 impl Read for IpcStream {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.inner.read(buf)
+        #[cfg(windows)]
+        {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.transfer(buf.as_mut_ptr(), buf.len(), false)
+        }
+        #[cfg(unix)]
+        {
+            self.inner.read(buf)
+        }
     }
 }
 
 impl Write for IpcStream {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.inner.write(buf)
+        #[cfg(windows)]
+        {
+            self.transfer(buf.as_ptr() as *mut u8, buf.len(), true)
+        }
+        #[cfg(unix)]
+        {
+            self.inner.write(buf)
+        }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -367,6 +461,25 @@ impl Drop for IpcServer {
 // Windows Named Pipe Server
 // ---------------------------------------------------------------------------
 
+/// Win32 error of a pipe read that ended because the other end is gone: the peer closed its handle
+/// (`ERROR_BROKEN_PIPE`) or this end disconnected the instance (`ERROR_PIPE_NOT_CONNECTED`).
+#[cfg(windows)]
+fn pipe_ended(code: i32) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED};
+    matches!(code as u32, ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED)
+}
+
+/// Failed pipe operation: a read whose peer is gone is an end of file, as a synchronous handle
+/// reports it.
+#[cfg(windows)]
+fn pipe_result(write: bool, error: std::io::Error) -> std::io::Result<usize> {
+    if !write && error.raw_os_error().is_some_and(pipe_ended) {
+        Ok(0)
+    } else {
+        Err(error)
+    }
+}
+
 #[cfg(windows)]
 fn create_owner_only_pipe(
     name_wide: &[u16],
@@ -379,7 +492,7 @@ fn create_owner_only_pipe(
     use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
     };
     use windows_sys::Win32::System::Pipes::{
         CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
@@ -408,7 +521,10 @@ fn create_owner_only_pipe(
         bInheritHandle: 0,
     };
 
+    // Overlapped, so that a read waiting for the client never holds up a write
+    // (`IpcStream::transfer`).
     let open_mode = PIPE_ACCESS_DUPLEX
+        | FILE_FLAG_OVERLAPPED
         | if first_instance {
             FILE_FLAG_FIRST_PIPE_INSTANCE
         } else {
@@ -458,9 +574,13 @@ fn start_server_platform<F>(
 where
     F: Fn(IpcStream) + Send + Sync + 'static,
 {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{
+        ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError, HANDLE,
+    };
+    use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
     use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
+    use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent};
 
     let name_wide: Vec<u16> = endpoint
         .address
@@ -477,9 +597,21 @@ where
         }
     })?;
 
+    // The pipe handles are overlapped: waiting for a client is an operation with its own event.
+    // SAFETY: unnamed, not inherited, auto-reset and initially clear. A null result is reported.
+    let accepted = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    if accepted.is_null() {
+        return Err(IpcBindError::Os(
+            std::io::Error::last_os_error().to_string(),
+        ));
+    }
+    // SAFETY: `accepted` is a new event that only the accept thread owns from here on.
+    let accepted = unsafe { OwnedHandle::from_raw_handle(accepted as _) };
+
     std::thread::Builder::new()
         .name("rustpass-browser-ipc".to_string())
         .spawn(move || {
+            let accepted = accepted.as_raw_handle() as HANDLE;
             let mut next_pipe = Some(first_pipe);
             while !stop.load(Ordering::SeqCst) {
                 let pipe = match next_pipe.take() {
@@ -489,10 +621,27 @@ where
                         Err(_) => break,
                     },
                 };
-                // SAFETY: `pipe` is a valid server-side named pipe handle.
+                let handle = pipe.as_raw_handle() as HANDLE;
+                // SAFETY: `pipe` is a valid server-side pipe handle; `accepted` is a live event
+                // that only this thread waits on; `over` outlives the operation.
                 let connected = unsafe {
-                    let ok = ConnectNamedPipe(pipe.as_raw_handle() as _, std::ptr::null_mut());
-                    ok != 0 || GetLastError() == ERROR_PIPE_CONNECTED
+                    let mut over = OVERLAPPED {
+                        hEvent: accepted,
+                        ..Default::default()
+                    };
+                    ResetEvent(accepted);
+                    if ConnectNamedPipe(handle, &mut over) != 0 {
+                        true
+                    } else {
+                        match GetLastError() {
+                            ERROR_PIPE_CONNECTED => true,
+                            ERROR_IO_PENDING => {
+                                let mut ignored = 0u32;
+                                GetOverlappedResult(handle, &over, &mut ignored, 1) != 0
+                            }
+                            _ => false,
+                        }
+                    }
                 };
                 if stop.load(Ordering::SeqCst) {
                     break;
@@ -500,10 +649,13 @@ where
                 if !connected {
                     continue;
                 }
+                let Ok(stream) = IpcStream::overlapped(pipe) else {
+                    continue;
+                };
                 let handler = Arc::clone(&handler);
                 let _ = std::thread::Builder::new()
                     .name("rustpass-browser-client".to_string())
-                    .spawn(move || handler(IpcStream { inner: pipe }));
+                    .spawn(move || handler(stream));
             }
         })
         .map_err(|e| IpcBindError::Os(e.to_string()))
@@ -574,6 +726,8 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Cursor;
+    use std::sync::mpsc;
+    use std::time::Duration;
 
     #[cfg(unix)]
     #[test]
@@ -631,6 +785,155 @@ mod tests {
         assert_eq!(reply["echo"], "hello-ipc");
         assert_eq!(reply["ok"], true);
         drop(client);
+        drop(server);
+    }
+
+    /// Reads one message on a helper thread, so a stalled connection fails the test instead of
+    /// hanging the suite.
+    /// The listener disconnects a connection it no longer trusts while its reader thread is
+    /// waiting on it: that read ends as a clean end of file.
+    #[test]
+    fn listener_disconnect_ends_its_pending_read() {
+        let ep = IpcEndpoint::for_test();
+        let (tx, rx) = mpsc::channel();
+        let server = IpcServer::start(ep.clone(), move |stream| {
+            let control = stream.try_clone().expect("clone the server stream");
+            let replies = read_on_thread(stream);
+            std::thread::sleep(SETTLED);
+            control.disconnect_server();
+            let _ = tx.send(replies.recv_timeout(SETTLED_TIMEOUT));
+        })
+        .expect("start server");
+        let _client = IpcStream::connect(&ep).expect("connect client");
+        assert!(
+            rx.recv_timeout(SETTLED_TIMEOUT)
+                .expect("the listener disconnected")
+                .expect("the read ended")
+                .expect("clean end of file")
+                .is_none()
+        );
+        drop(server);
+    }
+
+    fn read_on_thread(mut stream: IpcStream) -> mpsc::Receiver<Result<Option<Value>>> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_ipc_json(&mut stream));
+        });
+        rx
+    }
+
+    /// Long enough for the other thread to be waiting inside its read.
+    const SETTLED: Duration = Duration::from_millis(200);
+    /// Far beyond any step of these tests.
+    const SETTLED_TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// Shape of the Firefox listener on the desktop: one thread keeps reading the connection
+    /// while another thread answers on it.
+    #[test]
+    fn listener_answer_crosses_while_a_read_is_pending() {
+        let ep = IpcEndpoint::for_test();
+        let server = IpcServer::start(ep.clone(), |stream| {
+            let mut writer = stream;
+            let mut reader = writer.try_clone().expect("clone the server stream");
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                while let Ok(Some(request)) = read_ipc_json(&mut reader) {
+                    if tx.send(request).is_err() {
+                        break;
+                    }
+                }
+            });
+            for request in rx {
+                std::thread::sleep(SETTLED);
+                if write_ipc_json(&mut writer, &json!({ "echo": request["msg"] })).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("start server");
+
+        let mut client = IpcStream::connect(&ep).expect("connect client");
+        let replies = read_on_thread(client.try_clone().expect("clone the client stream"));
+        write_ipc_json(&mut client, &json!({ "msg": "while-reading" })).expect("write");
+        let reply = replies
+            .recv_timeout(SETTLED_TIMEOUT)
+            .expect("the answer must cross while the listener's reader is waiting")
+            .expect("read")
+            .expect("value");
+        assert_eq!(reply["echo"], "while-reading");
+        drop(client);
+        drop(server);
+    }
+
+    /// Shape of `rustpass-firefox`: the reply reader waits on the connection while another
+    /// thread relays a browser request on it.
+    #[test]
+    fn request_crosses_while_the_reply_reader_is_pending() {
+        let ep = IpcEndpoint::for_test();
+        let server = IpcServer::start(ep.clone(), |mut stream| {
+            while let Ok(Some(request)) = read_ipc_json(&mut stream) {
+                if write_ipc_json(&mut stream, &json!({ "echo": request["msg"] })).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("start server");
+
+        let reader = IpcStream::connect(&ep).expect("connect client");
+        let mut writer = reader.try_clone().expect("clone the client stream");
+        let replies = read_on_thread(reader);
+        std::thread::sleep(SETTLED);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(write_ipc_json(&mut writer, &json!({ "msg": "relay" })));
+        });
+        rx.recv_timeout(SETTLED_TIMEOUT)
+            .expect("the request must cross while the reply reader is waiting")
+            .expect("write");
+        let reply = replies
+            .recv_timeout(SETTLED_TIMEOUT)
+            .expect("the reply must cross")
+            .expect("read")
+            .expect("value");
+        assert_eq!(reply["echo"], "relay");
+        drop(server);
+    }
+
+    /// Whichever end closes, the other reads a clean end of file.
+    #[test]
+    fn a_closed_peer_reads_as_an_end_of_file() {
+        let ep = IpcEndpoint::for_test();
+        let (tx, rx) = mpsc::channel();
+        let (accepted, accepted_rx) = mpsc::channel();
+        let server = IpcServer::start(ep.clone(), move |mut stream| {
+            let _ = accepted.send(());
+            let _ = tx.send(read_ipc_json(&mut stream));
+        })
+        .expect("start server");
+        let client = IpcStream::connect(&ep).expect("connect client");
+        // A client that vanishes before the server picks up its connection is simply skipped.
+        accepted_rx
+            .recv_timeout(SETTLED_TIMEOUT)
+            .expect("server accepted");
+        drop(client);
+        assert!(
+            rx.recv_timeout(SETTLED_TIMEOUT)
+                .expect("server read ended")
+                .expect("clean end of file")
+                .is_none()
+        );
+        drop(server);
+
+        // The other way: the server drops the connection as soon as it accepts it.
+        let ep = IpcEndpoint::for_test();
+        let server = IpcServer::start(ep.clone(), drop).expect("start server");
+        let mut client = IpcStream::connect(&ep).expect("connect client");
+        assert!(
+            read_ipc_json(&mut client)
+                .expect("client read ended")
+                .is_none()
+        );
         drop(server);
     }
 }
