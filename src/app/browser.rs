@@ -50,6 +50,13 @@ struct LoginCandidate {
 }
 
 enum ActiveBrowserPrompt {
+    FirefoxFill {
+        peer: Arc<firefox::Peer>,
+        request: Value,
+        shown: Option<Box<firefox::Selection>>,
+        window: firefox::ApprovalWindow,
+        reply_tx: mpsc::SyncSender<Value>,
+    },
     Associate {
         firefox: Option<Arc<firefox::Peer>>,
         window: firefox::ApprovalWindow,
@@ -206,7 +213,8 @@ impl BrowserServerState {
 
 fn reply_rejected(prompt: ActiveBrowserPrompt) {
     let reply_tx = match prompt {
-        ActiveBrowserPrompt::Associate { reply_tx, .. }
+        ActiveBrowserPrompt::FirefoxFill { reply_tx, .. }
+        | ActiveBrowserPrompt::Associate { reply_tx, .. }
         | ActiveBrowserPrompt::ApproveLogins { reply_tx, .. }
         | ActiveBrowserPrompt::SaveLogin { reply_tx, .. }
         | ActiveBrowserPrompt::PasskeyRegister { reply_tx, .. }
@@ -244,9 +252,14 @@ impl RustPassApp {
         self.browser
             .firefox
             .sync(self.sessions.get(self.active_tab));
-        self.browser.prompts.retain(
-            |p| !matches!(p,ActiveBrowserPrompt::Associate {firefox:Some(peer),..} if !peer.live()),
-        );
+        self.browser.prompts.retain(|p| match p {
+            ActiveBrowserPrompt::Associate {
+                firefox: Some(peer),
+                ..
+            }
+            | ActiveBrowserPrompt::FirefoxFill { peer, .. } => peer.live(),
+            _ => true,
+        });
     }
 
     fn handle_decrypted_browser_request(
@@ -384,6 +397,30 @@ impl RustPassApp {
                         }));
                     }
                 }
+            }
+            "get-logins" if req.firefox.is_some() => {
+                let Some(peer) = req.firefox else {
+                    return;
+                };
+                let db = self.active_session().and_then(|s| s.db.as_ref());
+                if db.and_then(|db| peer.select(db, &req.inner)).is_none() {
+                    let code = if db.is_none() { "1" } else { "15" };
+                    let error = json!({"error":"Fill unavailable","errorCode":code});
+                    let _ = req.reply_tx.send(error);
+                    return;
+                }
+                self.browser
+                    .prompts
+                    .push_back(ActiveBrowserPrompt::FirefoxFill {
+                        peer,
+                        request: req.inner,
+                        shown: None,
+                        window: Default::default(),
+                        reply_tx: req.reply_tx,
+                    });
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
             }
             "get-logins" => {
                 let Some(db) = self.active_session().and_then(|s| s.db.as_ref()) else {
@@ -704,6 +741,80 @@ impl RustPassApp {
         let palette = self.palette;
 
         match &mut prompt {
+            ActiveBrowserPrompt::FirefoxFill {
+                peer,
+                request,
+                shown,
+                window,
+                reply_tx,
+            } => {
+                let Some(db) = self.active_session().and_then(|s| s.db.as_ref()) else {
+                    reply_rejected(prompt);
+                    return;
+                };
+                if shown.is_none() {
+                    *shown = peer.select(db, request).map(Box::new);
+                }
+                let Some(entry) = shown.as_deref() else {
+                    reply_rejected(prompt);
+                    return;
+                };
+                if !window.show(ctx) {
+                    reply_rejected(prompt);
+                    return;
+                }
+                let mut allow = false;
+                let mut cancel = false;
+                let ((), dismissed) = modal_dialog(
+                    ctx,
+                    "firefox_fill_once",
+                    t.fx_fill_title,
+                    500.0,
+                    &palette,
+                    |ui| {
+                        ui.label(RichText::new(&entry.title).strong());
+                        ui.monospace(format!("ID {}", &entry.uuid[..8]));
+                        ui.separator();
+                        ui.label(t.fx_fill_saved);
+                        if entry.saved.is_empty() {
+                            ui.label(t.fx_fill_none);
+                        } else {
+                            ui.monospace(&entry.saved);
+                        }
+                        ui.label(t.fx_fill_page);
+                        ui.monospace(&entry.page);
+                        if entry.saved != entry.page {
+                            let warning = if entry.saved.is_empty() {
+                                t.fx_fill_missing
+                            } else {
+                                t.fx_fill_mismatch
+                            };
+                            ui.label(RichText::new(warning).strong());
+                        }
+                        ui.add_space(14.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let once = ui.add(primary_button(t.fx_fill_once, &palette));
+                            allow = once.clicked_by(egui::PointerButton::Primary);
+                            let stop = ui.add(secondary_button(t.cancel, &palette));
+                            stop.request_focus();
+                            cancel = stop.clicked();
+                        });
+                    },
+                );
+                if dismissed || cancel || window.expired() {
+                    reply_rejected(prompt);
+                } else if allow {
+                    // The prompt has been popped. Never requeue after an approval attempt.
+                    let reply = peer
+                        .select(db, request)
+                        .filter(|current| current == entry && !window.expired() && peer.live())
+                        .map(|current| current.reply(db))
+                        .unwrap_or_else(|| json!({"error":"Fill unavailable","errorCode":"15"}));
+                    let _ = reply_tx.send(reply);
+                } else {
+                    self.browser.prompts.push_front(prompt);
+                }
+            }
             ActiveBrowserPrompt::Associate {
                 name_buf,
                 firefox,
@@ -1581,6 +1692,7 @@ mod tests {
                     out.textures_delta.clear();
                 }
                 match app.browser.prompts.pop_front().unwrap() {
+                    ActiveBrowserPrompt::FirefoxFill { .. } => panic!("unexpected fill"),
                     ActiveBrowserPrompt::Associate {
                         id_key,
                         name_buf,

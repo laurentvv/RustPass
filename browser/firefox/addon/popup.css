@@ -15,3 +15,6 @@ p,li { overflow-wrap:anywhere }
 ul { max-height:300px; overflow:auto; list-style:none; margin:8px 0 0; padding:0 }
 li { background:#062921; margin:5px 0; padding:10px 12px; border-radius:8px }
 bdi { font-weight:650 }
+li { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:10px }
+li button { grid-column:2; grid-row:1/3; align-self:center; margin:0; background:transparent; color:#27edcf }
+li button:hover { background:#11463f }

@@ -111,5 +111,7 @@ test("only listing responses may exceed the small frame limit",async()=>{
   amount++;
   await assert.rejects(c.call("get-database-entries"));
   await assert.rejects(c.call("get-logins"));
+  amount=512;
+  assert.equal((await c.call("get-logins")).success,"true");
   c.close();
 });

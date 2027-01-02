@@ -19,7 +19,7 @@ function fixture() {
       return [{frameId:0,result,documentId:sender.documentId}];
     }}
   };
-  return {search:createSearch(api),sender,tab,messages,view,events};
+  return {api,search:createSearch(api),sender,tab,messages,view,events};
 }
 test("only a verified top-level HTTPS document can start a search", async()=>{
   for (const mutation of [
@@ -106,4 +106,83 @@ test("popup filters locally and clears results when the connection drops",()=>{
   assert.equal(list.children.length,0);
   assert.equal(input.value,"");
   assert.equal(nodes.get("section").hidden,true);
+});
+
+async function setupFill() {
+  const f = fixture();
+  const probe = f.api.scripting.executeScript;
+  f.inserted = [];
+  f.api.scripting.executeScript = async request => {
+    if (!request.target.documentIds) return probe(request);
+    assert.deepEqual(request.target.documentIds, ["doc"]);
+    const port = {
+      name:"fill:" + request.args[0], sender:f.sender,
+      onDisconnect:{addListener(fn){f.lost=fn;}},
+      onMessage:{addListener(fn){f.send=fn;}},
+      disconnect(){f.closed=true;},
+      postMessage(msg){
+        if (msg.kind === "check") f.send("ready");
+        else f.inserted.push(msg);
+      }
+    };
+    f.search.attach(port);
+    f.send("prepared");
+    return [{frameId:0,documentId:"doc",result:true}];
+  };
+  await f.search.run(f.view,async()=>({success:"true",entries:[row]}));
+  return f;
+}
+
+const synthetic = {uuid:row.uuid,login:"test-user",password:"synthetic-password"};
+test("one selection survives popup closure and desktop focus without exposing secrets",async()=>{
+  const f = await setupFill();
+  let count = 0;
+  const request = async (origin,live,id) => {
+    count++;
+    assert.equal(origin,row.url);
+    assert.equal(id,row.uuid);
+    f.search.clear(f.view);
+    f.events.focus(-1);
+    assert.ok(live());
+    return {success:"true",entries:[synthetic]};
+  };
+  await f.search.fill(f.view,row.uuid,request);
+  await f.search.fill(f.view,row.uuid,request);
+  assert.equal(count,1);
+  assert.deepEqual(f.inserted,[{kind:"insert",login:synthetic.login,password:synthetic.password}]);
+  assert.ok(!JSON.stringify(f.messages).includes(synthetic.password));
+});
+
+test("discard a late approval on navigation, switch, form loss or disconnect",async()=>{
+  for (const change of [
+    f=>f.events.update(7,{status:"loading"}),
+    f=>f.events.switch(),
+    f=>f.lost(),
+    f=>f.search.invalidate(),
+    f=>{f.sender.documentId="other";}
+  ]) {
+    const f = await setupFill();
+    await f.search.fill(f.view,row.uuid,async()=>{
+      change(f);
+      return {success:"true",entries:[synthetic]};
+    });
+    assert.deepEqual(f.inserted,[]);
+    assert.equal(f.closed,true);
+  }
+});
+
+test("reject unknown selections, cancellation, duplicate rows and substituted IDs",async()=>{
+  for (const result of [
+    {errorCode:"7"}, {success:"true",entries:[synthetic,synthetic]},
+    {success:"true",entries:[{...synthetic,uuid:"b".repeat(32)}]}
+  ]) {
+    const f = await setupFill();
+    let calls = 0;
+    const request = async()=>{calls++;return result;};
+    await f.search.fill(f.view,"b".repeat(32),request);
+    assert.equal(calls,0);
+    await f.search.fill(f.view,row.uuid,request);
+    assert.equal(calls,1);
+    assert.deepEqual(f.inserted,[]);
+  }
 });

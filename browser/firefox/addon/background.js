@@ -1,7 +1,7 @@
 "use strict";
 
 const store = createPairingStore(indexedDB, crypto);
-const search = createVaultSearch(browser);
+const search = createVaultSearch(browser, typeof prepareLogin === "function" ? prepareLogin : undefined);
 const views = new Set();
 const alarm = "rustpass-reconnect";
 let current, timer, retry = 1000, state = "connecting", pairPending = false;
@@ -38,8 +38,8 @@ function connect() {
   const c = {port};
   c.channel = rustPassChannel(nacl, request => new Promise((resolve, reject) => {
     if (c !== current || c.reject) return reject(new Error("Invalid session"));
-    // Only the desktop knows when a queued pairing prompt becomes visible.
-    const deadline = request.action === "associate" ? undefined : setTimeout(() => drop(c), 8000);
+    // Only the desktop knows when a queued approval prompt becomes visible.
+    const deadline = ["associate","get-logins"].includes(request.action) ? undefined : setTimeout(() => drop(c), 8000);
     function finish(fn, value) {
       clearTimeout(deadline);
       c.resolve = c.reject = undefined;
@@ -121,7 +121,7 @@ async function poll(pair = false) {
   }
 }
 
-async function lookup(origin, live) {
+async function lookup(origin, live, uuid, onCancel) {
   const c = current;
   if (!c || state !== "connected") throw Error("Disconnected");
   await c.checking;
@@ -132,11 +132,18 @@ async function lookup(origin, live) {
     const saved = await store.load(hash);
     if (!saved || !live() || current !== c) throw Error("Cancelled");
     const {id, key} = saved;
-    const result = await c.channel.call("get-database-entries", {
+    if (uuid) onCancel(() => { if (current === c) drop(c); });
+    const result = await c.channel.call(uuid ? "get-logins" : "get-database-entries", {
+      ...(uuid ? {url:"keepassxc://by-uuid/" + uuid} : {}),
       hash, submitUrl:origin, keys:[{id,key}]
     });
     if (current !== c || (!result.errorCode && result.hash !== hash)) throw Error("Wrong vault");
+    if (uuid) onCancel(undefined);
+    if (uuid && ["1","15"].includes(result.errorCode)) drop(c);
     return result;
+  } catch (error) {
+    if (current === c) drop(c);
+    throw error;
   } finally {
     c.busy = false;
     if (current === c) schedule(15000);
@@ -144,11 +151,15 @@ async function lookup(origin, live) {
 }
 
 browser.runtime.onConnect.addListener(view => {
+  if (view.name?.startsWith("fill:")) return search.attach(view);
   if (view.name !== "status" || view.sender?.id !== browser.runtime.id ||
       view.sender.url !== browser.runtime.getURL("popup.html")) return view.disconnect();
   views.add(view);
   view.onDisconnect.addListener(() => { search.clear(view); views.delete(view); });
   view.onMessage.addListener(action => {
+    if (action?.kind === "fill" && views.has(view) && state === "connected") {
+      search.fill(view, action.uuid, lookup);
+    }
     if (action === "search" && views.has(view) && state === "connected") search.run(view, lookup);
     if (action === "pair" && ["unpaired", "revoked"].includes(state)) poll(true);
     if (action === "retry") poll();

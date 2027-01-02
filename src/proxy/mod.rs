@@ -174,7 +174,7 @@ impl BrowserChannel {
                             inner.get("action").and_then(Value::as_str).unwrap_or("");
                         let permitted = match inner_action {
                             "get-databasehash" | "associate" | "test-associate" => true,
-                            "get-database-entries" => self.associated,
+                            "get-database-entries" | "get-logins" => self.associated,
                             _ => false,
                         };
                         if firefox && (inner_action != action || !permitted) {
@@ -1452,6 +1452,7 @@ mod tests {
             ("get-databasehash", "get-databasehash"),
             ("test-associate", "test-associate"),
             ("associate", "get-logins"),
+            ("get-logins", "get-logins"),
             ("test-associate", "associate"),
             ("get-totp", "get-totp"),
             ("get-database-entries", "get-database-entries"),
@@ -1475,7 +1476,7 @@ mod tests {
             });
             let allowed = outer == inner
                 && (matches!(inner, "associate" | "get-databasehash" | "test-associate")
-                    || (verified && inner == "get-database-entries"));
+                    || (verified && matches!(inner, "get-database-entries" | "get-logins")));
             assert_eq!(dispatched, allowed);
             if allowed {
                 assert_eq!(

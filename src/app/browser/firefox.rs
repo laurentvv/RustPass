@@ -1,5 +1,6 @@
 //! An independent listener. A client cannot select this policy in a JSON field.
 mod search;
+pub(super) use search::Selection;
 
 use super::{
     BrowserChannel, IncomingBrowserRequest, IpcEndpoint, IpcServer, egui, mpsc, read_ipc_json,
@@ -106,6 +107,13 @@ impl Peer {
             return serde_json::json!({"error":"Disconnected","errorCode":"15"});
         }
         search::list(&self.session, db, request)
+    }
+
+    pub(super) fn select(&self, db: &Database, req: &serde_json::Value) -> Option<Selection> {
+        if !self.live() {
+            return None;
+        }
+        search::select(&self.session, db, req)
     }
 
     fn close(&self) {
@@ -223,9 +231,9 @@ impl Listener {
                         return refused();
                     }
                     ctx.request_repaint();
-                    // The UI owns the pairing deadline. A dropped prompt or a
+                    // The UI owns the approval deadline. A dropped prompt or a
                     // disconnected peer releases the sender, including while queued.
-                    if inner["action"] == "associate" {
+                    if matches!(inner["action"].as_str(), Some("associate" | "get-logins")) {
                         reply_rx.recv().unwrap_or_else(|_| refused())
                     } else {
                         reply_rx

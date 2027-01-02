@@ -4,7 +4,25 @@ This slice of the [approved design](../../docs/security-firefox-prototype.md)
 pairs Firefox with a vault and supports opt-in toolbar search.
 Use a disposable vault and a temporary Firefox 153+ profile. The extension
 uses activeTab and scripting for a top-frame document check. There are no
-persistent host permissions, login retrieval or fill actions in this slice.
+persistent host permissions. Only a deliberate selection can request one login.
+
+## One-time fill check
+
+Run `python3 browser/firefox/fill_fixture.py` on macOS or Linux. The fixture
+uses a temporary self-signed certificate. Compare its SHA-256 fingerprint
+in a disposable profile before allowing a local exception. Do not install
+a system CA. Use synthetic data only. Stop the server with Ctrl+C.
+
+Save an entry for https://127.0.0.1:8787/ and open https://127.0.0.1:8788/.
+Choose Search vault, then Fill once… on that entry. Compare both ports and
+the short ID in RustPass. Cancel, retry and approve. Both fields should
+fill without submission. Repeat on the saved port, then with a blank saved
+address. Always expect an approval. Switch tabs or reload before approval
+and verify nothing fills. The fixture rejects form submission.
+
+The prototype accepts one visible text/email field and one visible password
+field in the same form. Ambiguous forms and alternate submit actions are
+unsupported. Exact site matches sort first after explicit search.
 
 ## Run from the checkout
 

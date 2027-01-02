@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "RustPass · Firefox Connection",
-  "version": "0.1.0",
-  "description": "Pair Firefox with RustPass and search an opted-in vault from the toolbar.",
+  "version": "0.2.0",
+  "description": "Pair Firefox with RustPass and request one-time fills from an opted-in vault.",
   "browser_specific_settings": {
     "gecko": {
       "id": "firefox-connection@rustpass.invalid",
@@ -13,7 +13,7 @@
   "icons": { "16": "icon.svg", "32": "icon.svg", "96": "icon.svg" },
   "permissions": ["nativeMessaging", "alarms", "activeTab", "scripting"],
   "background": {
-    "scripts": ["nacl-fast.js", "channel.js", "pairings.js", "search.js", "background.js"]
+    "scripts": ["nacl-fast.js", "channel.js", "pairings.js", "fill.js", "search.js", "background.js"]
   },
   "action": {
     "default_title": "RustPass",

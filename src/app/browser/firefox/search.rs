@@ -1,4 +1,4 @@
-//! Metadata-only listing for an authenticated Firefox peer. No credential resolution.
+//! Metadata listing and selection share the same authentication and eligibility rules.
 use super::Session;
 use crate::model::{Database, Entry};
 use crate::proxy::{
@@ -145,6 +145,61 @@ pub(super) fn list(session: &Session, db: &Database, request: &Value) -> Value {
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub(in crate::app::browser) struct Selection {
+    pub(in crate::app::browser) uuid: String,
+    pub(in crate::app::browser) title: String,
+    pub(in crate::app::browser) saved: String,
+    pub(in crate::app::browser) page: String,
+    login: crate::model::ProtectedString,
+    password: crate::model::ProtectedString,
+}
+
+impl Selection {
+    pub(in crate::app::browser) fn reply(self, db: &Database) -> Value {
+        let row = json!({
+            "uuid": self.uuid,
+            "login": self.login.as_str(),
+            "password": self.password.as_str(),
+        });
+        json!({"success":"true","hash":database_hash(db),"entries":[row]})
+    }
+}
+
+pub(super) fn select(session: &Session, db: &Database, req: &Value) -> Option<Selection> {
+    let page = authorized(session, db, req)?;
+    let id = req["url"].as_str()?.strip_prefix("keepassxc://by-uuid/")?;
+    let uuid = uuid::Uuid::parse_str(id).ok()?;
+    if uuid.simple().to_string() != id {
+        return None;
+    }
+
+    // Reject ambiguous identifiers among non-trashed entries.
+    let mut groups = vec![&db.root];
+    let mut found = None;
+    while let Some(group) = groups.pop() {
+        if !db.meta.recycle_bin_uuid.is_nil() && group.uuid == db.meta.recycle_bin_uuid {
+            continue;
+        }
+        groups.extend(&group.children);
+        for entry in &group.entries {
+            if entry.uuid == uuid && found.replace(entry).is_some() {
+                return None;
+            }
+        }
+    }
+    let entry = found?;
+    let row = metadata(db, entry, &page)?;
+    Some(Selection {
+        uuid: id.to_owned(),
+        title: entry.title.clone(),
+        saved: row["url"].as_str()?.to_owned(),
+        page,
+        login: entry.username.clone().into(),
+        password: entry.password.clone(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +258,45 @@ mod tests {
         denied(&db, &invalid);
         assert!(set_firefox_search_enabled(&mut db, "one", &key, false));
         denied(&db, &request);
+    }
+
+    #[test]
+    fn firefox_selection_requires_a_unique_eligible_entry_and_current_consent() {
+        let mut db = Database::new("Synthetic");
+        let session = Session::default();
+        let key = [7; 32];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(key);
+        save_association(&mut db, "one", "Firefox", &key, Some(FIREFOX));
+        assert!(set_firefox_search_enabled(&mut db, "one", &key, true));
+        assert!(session.verify(&db, "one", &encoded));
+        let mut entry = Entry::new("Example");
+        entry.username = "user".into();
+        entry.password = "synthetic".into();
+        let id = entry.uuid.simple().to_string();
+        db.root.entries.push(entry.clone());
+        let mut req = json!({
+            "hash":database_hash(&db), "submitUrl":PAGE,
+            "keys":[{"id":"one","key":encoded}], "url":PAGE
+        });
+        req[CHANNEL_ASSOCIATED_KEY] = json!(true);
+        assert!(select(&session, &db, &req).is_none());
+        req["url"] = json!(format!("keepassxc://by-uuid/{id}"));
+        let shown = select(&session, &db, &req).unwrap();
+        assert!(shown.saved.is_empty());
+        db.root.entries[0].password = "changed".into();
+        assert!(select(&session, &db, &req).unwrap() != shown);
+        db.root.entries.push(entry);
+        assert!(select(&session, &db, &req).is_none());
+        db.root.entries.remove(0);
+        db.root.entries[0].url = PAGE.into();
+        let matched = select(&session, &db, &req).unwrap();
+        assert_eq!(matched.page, matched.saved);
+        assert_eq!(
+            matched.reply(&db)["entries"],
+            json!([{"uuid":id,"login":"user","password":"synthetic"}])
+        );
+        assert!(set_firefox_search_enabled(&mut db, "one", &key, false));
+        assert!(select(&session, &db, &req).is_none());
     }
 
     #[test]
