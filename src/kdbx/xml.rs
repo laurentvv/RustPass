@@ -344,10 +344,17 @@ fn parse_entry(
                 };
 
                 match key {
-                    "Title" => entry.title = decoded_val.as_str().to_string(),
+                    "Title" => {
+                        entry.title = decoded_val.as_str().to_string();
+                        // A later duplicate field must not erase a protection marker.
+                        entry.title_protected |= protect_in_mem;
+                    }
                     "UserName" => entry.username = decoded_val.as_str().to_string(),
                     "Password" => entry.password = ProtectedString::new(decoded_val.as_str()),
-                    "URL" => entry.url = decoded_val.as_str().to_string(),
+                    "URL" => {
+                        entry.url = decoded_val.as_str().to_string();
+                        entry.url_protected |= protect_in_mem;
+                    }
                     "Notes" => entry.notes = decoded_val.as_str().to_string(),
                     "otp" => entry.otp = Some(ProtectedString::new(decoded_val.as_str())),
                     other if !other.is_empty() => {
@@ -867,7 +874,7 @@ fn write_entry(
         depth + 1,
         "Title",
         &entry.title,
-        meta.protect_title,
+        entry.is_title_protected(meta),
         mode.encrypt_protected,
         inner_stream,
     );
@@ -876,7 +883,7 @@ fn write_entry(
         depth + 1,
         "URL",
         &entry.url,
-        meta.protect_url,
+        entry.is_url_protected(meta),
         mode.encrypt_protected,
         inner_stream,
     );
@@ -1222,6 +1229,130 @@ mod tests {
         // Permitted whitespace survives.
         assert_eq!(escape_xml("tab\tlf\nr\r"), "tab\tlf\nr\r");
         assert_eq!(escape_xml("<&\"'>"), "&lt;&amp;&quot;&apos;&gt;");
+    }
+
+    #[test]
+    fn title_and_url_protection_survives_import_and_duplicate_fields() {
+        use crate::model::InnerStreamAlgorithm;
+
+        let mut encoder = InnerStream::new(InnerStreamAlgorithm::Salsa20, &[7; 32]);
+        let title = encoder.encrypt_to_base64("Hidden title");
+        let empty_url = encoder.encrypt_to_base64("");
+        let xml = format!(
+            r#"<KeePassFile><Root><Group><Name>Fixtures</Name>
+                <Entry>
+                    <String><Key>Title</Key><Value Protected="True">{title}</Value></String>
+                    <String><Key>Title</Key><Value>Replacement</Value></String>
+                    <String><Key>URL</Key><Value ProtectInMemory="True">https://example.test/</Value></String>
+                </Entry>
+                <Entry>
+                    <String><Key>Title</Key><Value>Plain title</Value></String>
+                    <String><Key>URL</Key><Value Protected="True">{empty_url}</Value></String>
+                </Entry>
+            </Group></Root></KeePassFile>"#
+        );
+        let mut decoder = InnerStream::new(InnerStreamAlgorithm::Salsa20, &[7; 32]);
+        let (meta, root, _) = parse_keepass_xml(&xml, &mut decoder, &[]).unwrap();
+        assert!(!meta.protect_title);
+        assert!(!meta.protect_url);
+        let first = &root.entries[0];
+        assert_eq!(first.title, "Replacement");
+        assert_eq!(first.url, "https://example.test/");
+        assert!(first.is_title_protected(&meta));
+        assert!(first.is_url_protected(&meta));
+        let second = &root.entries[1];
+        assert!(!second.is_title_protected(&meta));
+        assert!(second.url.is_empty());
+        assert!(second.is_url_protected(&meta));
+    }
+
+    #[test]
+    fn per_entry_title_and_url_protection_survives_kdbx_and_history_roundtrips() {
+        use crate::crypto::kdf::MasterCredentials;
+        use crate::model::{KdbxVersion, KdfConfig};
+
+        for version in [
+            KdbxVersion::V3_1,
+            KdbxVersion::V4_0 { minor: 0 },
+            KdbxVersion::V4_0 { minor: 1 },
+        ] {
+            let mut db = Database::new("Protection fixtures");
+            db.version = version;
+            db.kdf = KdfConfig::AesKdf {
+                rounds: 1_000,
+                seed: [9; 32],
+            };
+            db.meta.protect_title = false;
+            db.meta.protect_url = false;
+
+            let mut entry = Entry::new("Fixture title");
+            entry.title_protected = true;
+            entry.url = "https://fixture.example.test/private".into();
+            entry.password = "synthetic-password".into();
+            entry.push_history_snapshot(10);
+            entry.title = "Current title".into();
+            entry.title_protected = false;
+            entry.url_protected = true;
+            let id = entry.uuid;
+            db.root.entries.push(entry);
+            db.root.entries.push(Entry::new("Unprotected"));
+
+            let credentials = MasterCredentials::with_password("synthetic-master");
+            let bytes = db.to_kdbx_bytes(&credentials).unwrap();
+            let mut reopened = Database::from_kdbx_bytes(&bytes, &credentials).unwrap();
+            assert!(!reopened.meta.protect_title);
+            assert!(!reopened.meta.protect_url);
+            let current = reopened.root.find_entry_by_uuid(id).unwrap();
+            assert_eq!(current.title, "Current title");
+            assert_eq!(current.url, "https://fixture.example.test/private");
+            assert_eq!(current.password.as_str(), "synthetic-password");
+            assert!(!current.title_protected);
+            assert!(current.url_protected);
+            assert_eq!(current.history.len(), 1);
+            assert_eq!(current.history[0].title, "Fixture title");
+            assert!(current.history[0].title_protected);
+            assert!(!current.history[0].url_protected);
+            let ordinary = &reopened.root.entries[1];
+            assert!(!ordinary.title_protected);
+            assert!(!ordinary.url_protected);
+
+            let bytes = reopened.to_kdbx_bytes(&credentials).unwrap();
+            let twice = Database::from_kdbx_bytes(&bytes, &credentials).unwrap();
+            let saved = twice.root.find_entry_by_uuid(id).unwrap();
+            assert!(saved.url_protected);
+            assert!(saved.history[0].title_protected);
+            assert_eq!(saved.password.as_str(), "synthetic-password");
+        }
+    }
+
+    #[test]
+    fn effective_protection_keeps_entry_flags_when_vault_policy_changes() {
+        let mut db = Database::new("Policy fixture");
+        db.meta.protect_title = true;
+        db.meta.protect_url = true;
+        let mut entry = Entry::new("Global title");
+        entry.url = "https://global.example.test".into();
+        assert!(entry.is_title_protected(&db.meta));
+        assert!(entry.is_url_protected(&db.meta));
+        db.root.entries.push(entry);
+
+        let (xml, _) = serialize_keepass_xml(
+            &db,
+            XmlSerializeMode {
+                is_kdbx4: false,
+                encrypt_protected: false,
+            },
+            &mut none_stream(),
+        )
+        .unwrap();
+        let (mut meta, root, _) = parse_keepass_xml(&xml, &mut none_stream(), &[]).unwrap();
+        let entry = &root.entries[0];
+        assert!(entry.title_protected);
+        assert!(entry.url_protected);
+        meta.protect_title = false;
+        meta.protect_url = false;
+        assert!(entry.is_title_protected(&meta));
+        assert!(entry.is_url_protected(&meta));
     }
 
     #[test]
