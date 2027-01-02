@@ -145,6 +145,9 @@ async function lookup(origin, live, uuid, onCancel, siteOnly = false, view) {
     if (current !== c || (!result.errorCode && result.hash !== hash)) throw Error("Wrong vault");
     if (uuid) onCancel(undefined);
     if (result.errorCode === "1") drop(c,"locked");
+    // A refused metadata listing is a valid desktop reply. Let search.run
+    // clear the result and report the permission hint without disconnecting.
+    if (!uuid && result.errorCode === "15" && result.error === "Search unavailable") return result;
     if (result.errorCode === "15") {
       if (view && live()) denied.set(view,result.error === "Listing too large" ? "limit" : "disabled");
       drop(c);

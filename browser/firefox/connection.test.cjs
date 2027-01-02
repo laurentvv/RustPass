@@ -33,7 +33,7 @@ function start(records = new Map()) {
         h.calls.push(action);
         if (action==="get-logins") h.siteArgs=args;
         if (h.paused === action) await new Promise(resolve => { h.release = resolve; });
-        if (h.error) return {errorCode:h.error};
+        if (h.error) return {errorCode:h.error,error:h.detail};
         const id = "b".repeat(32);
         if (action === "associate" && h.wait) await h.wait;
         if (action === "test-associate") assert.equal(args.id,id);
@@ -189,6 +189,27 @@ test("site lookup and polling never request the full vault listing",async()=>{
   h.click("search");
   await h.search;
   assert.equal(h.calls.filter(a=>a==="get-database-entries").length,1);
+});
+
+test("disabled vault search keeps the pairing online across scope changes", async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  h.error="15";
+  h.detail="Search unavailable";
+  const before=h.states.length;
+  for (const action of ["site","search","site"]) {
+    h.click(action);
+    assert.equal((await h.search).error,h.detail);
+    assert.equal(h.states.length,before);
+    assert.equal(h.states.at(-1),"connected");
+  }
+  assert.deepEqual(h.calls.slice(-3),["get-logins","get-database-entries","get-logins"]);
+  h.error=null;
+  h.click("search");
+  assert.equal((await h.search).success,"true");
+  assert.equal(h.connections,1);
 });
 
 test("listing loss closes the channel without replaying a denied search", async()=>{

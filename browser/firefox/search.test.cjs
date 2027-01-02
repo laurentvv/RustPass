@@ -190,6 +190,15 @@ test("popup filters locally and clears results when the connection drops",()=>{
   input.input();
   assert.equal(list.children.length,2);
   assert.equal(sent.length,8);
+  receive({kind:"clear"});
+  for (const scope of ["here","all","here"]) {
+    nodes.get("#"+scope).onclick();
+    receive({kind:"failed",reason:"disabled"});
+    assert.equal(nodes.get("#badge").textContent,"Connected");
+    assert.match(nodes.get("#notice").textContent,/Enable Vault search/);
+    assert.equal(list.children.length,0);
+  }
+  assert.deepEqual(sent.slice(-3),["site","search","site"]);
   receive("unpaired");
   assert.equal(nodes.get("#pair").hidden,false);
   assert.equal(nodes.get("#search").hidden,true);
