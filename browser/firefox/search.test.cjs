@@ -247,13 +247,49 @@ test("one selection survives popup closure and desktop focus without exposing se
   assert.ok(!JSON.stringify(f.messages).includes(synthetic.password));
 });
 
+test("Spaces focus detour waits for the original window without retargeting",async()=>{
+  for (const action of ["return","switch","other"]) {
+    const f = await setupFill();
+    let pending;
+    const result = f.search.fill(f.view,row.uuid,async(_,live)=>{
+      f.events.focus(5);
+      f.events.focus(-1);
+      pending = live();
+      return {success:"true",entries:[synthetic]};
+    });
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(pending,true);
+    assert.deepEqual(f.inserted,[]);
+    if (action === "switch") f.events.switch({windowId:4,tabId:8});
+    if (action === "other") f.events.focus(6);
+    f.events.focus(4);
+    await result;
+    assert.equal(f.inserted.length,action === "return" ? 1 : 0);
+  }
+});
+
+test("approval expires without delivery if the original window never returns",async t=>{
+  const f = await setupFill();
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const result = f.search.fill(f.view,row.uuid,async()=>{
+    f.events.focus(5);
+    return {success:"true",entries:[synthetic]};
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(12000);
+  await result;
+  f.events.focus(4);
+  assert.equal(f.search.takeFailure(),"window");
+  assert.deepEqual(f.inserted,[]);
+});
+
 test("discard a late approval on navigation, switch, form loss or disconnect",async()=>{
   for (const change of [
     f=>f.events.update(7,{status:"loading"}),
     f=>f.events.switch(),
     f=>f.events.switch({windowId:4,tabId:8}),
     f=>f.events.update(7,{frozen:true}),
-    f=>f.events.focus(5),
+    f=>{f.tab.windowId=5;},
     f=>f.lost(),
     f=>f.search.invalidate(),
     f=>{f.sender.documentId="other";}

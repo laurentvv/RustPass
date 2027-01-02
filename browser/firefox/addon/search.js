@@ -51,7 +51,7 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       });
       check(result.length === 1 && result[0].frameId === 0 && result[0].result === true &&
         pending.document && result[0].documentId === pending.document);
-      return pending;
+      return {...pending, window:tab.windowId};
     } finally {
       probes.delete(challenge);
     }
@@ -62,6 +62,9 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
   }
   function invalidate(tabId, reason = "connection") {
     if (pendingFill && (tabId === undefined || pendingFill.tab === tabId)) pendingFill.stop(reason);
+    clearListings(tabId);
+  }
+  function clearListings(tabId) {
     for (const [view, job] of active) {
       if (tabId !== undefined && job.tab !== undefined && job.tab !== tabId) continue;
       clear(view);
@@ -77,8 +80,20 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
     if (change.url || change.status === "loading" || change.discarded || change.frozen) invalidate(id, "navigation");
   });
   api.windows.onFocusChanged.addListener(id => {
-    // The user must be able to switch to the desktop to review the prompt.
-    if (pendingFill && (id === (api.windows.WINDOW_ID_NONE ?? -1) || id === pendingFill.window)) return;
+    // Spaces can briefly focus another Firefox window on the way to RustPass.
+    // Never retarget a fill. Require a return to the original window if this happens.
+    const job = pendingFill;
+    if (job && id === (api.windows.WINDOW_ID_NONE ?? -1)) return;
+    if (job && id === job.window) {
+      job.away = false;
+      job.resume?.();
+      return;
+    }
+    if (job?.reviewing) {
+      job.away = true;
+      clearListings();
+      return;
+    }
     invalidate(undefined, "window");
   });
 
@@ -161,20 +176,21 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       lastFailure = reason;
       pendingFill = undefined;
       job.signal?.(false);
+      job.resume?.();
       job.abort?.();
       try { job.port?.disconnect(); } catch {}
     };
-    function waitFor(expected) {
+    function waitFor(expected, timeout = 4000) {
       job.expected = expected;
       return new Promise(resolve => {
-        const timer = setTimeout(() => resolve(false), expected === "ready" ? 12000 : 4000);
+        const timer = setTimeout(() => resolve(false), timeout);
         job.signal = ok => { clearTimeout(timer); resolve(ok); };
       });
     }
     async function verify() {
       const [tab] = await api.tabs.query({active:true,lastFocusedWindow:true});
       check(live() && tab?.id === job.tab && tab.url === job.url);
-      job.window = tab.windowId;
+      check(Number.isInteger(job.window) && tab.windowId === job.window);
       const verified = await documentFor(tab);
       check(live() && verified.document === job.document && verified.origin === job.origin);
     }
@@ -190,6 +206,7 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       await verify();
       try { view.postMessage({kind:"approval"}); } catch {}
       stage = "desktop";
+      job.reviewing = true;
       const reply = await lookup(job.origin, live, uuid, abort => { job.abort = abort; });
       if (reply.errorCode === "7") {
         stage = reply.error === "Approval expired" ? "approval expired (60 s)" : "cancelled";
@@ -199,9 +216,19 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       const row = reply.entries[0];
       check(row?.uuid === uuid && typeof row.login === "string" && typeof row.password === "string" &&
         Object.keys(row).sort().join(",") === "login,password,uuid");
-      stage = "visibility";
+      job.reviewing = false;
       const until = Date.now() + 12000;
-      const ready = waitFor("ready");
+      if (job.away) {
+        stage = "window";
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, 12000);
+          job.resume = () => { clearTimeout(timer); resolve(); };
+        });
+        job.resume = undefined;
+        check(live() && !job.away && Date.now() < until);
+      }
+      stage = "visibility";
+      const ready = waitFor("ready", until - Date.now());
       job.port.postMessage({kind:"check"});
       check(await ready && live() && Date.now() < until);
       stage = "recheck";
