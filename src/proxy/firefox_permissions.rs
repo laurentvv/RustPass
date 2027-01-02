@@ -23,6 +23,7 @@ pub(crate) struct Draft {
     vault: Uuid,
     revision: [u8; 32],
     pub connections: Vec<Connection>,
+    pub legacy: Vec<(String, String)>,
 }
 
 fn raw(db: &Database) -> &str {
@@ -40,11 +41,16 @@ impl Draft {
     pub fn load(db: &Database) -> Self {
         let records = serde_json::from_str::<Records>(raw(db)).unwrap_or_default();
         let mut connections = Vec::new();
+        let mut legacy = Vec::new();
         for (id, record) in records {
-            if id.is_empty()
-                || record.endpoint.as_deref() != Some(FIREFOX)
-                || decode_association_key(&record.key).is_err()
-            {
+            if id.is_empty() || decode_association_key(&record.key).is_err() {
+                continue;
+            }
+            if record.endpoint.is_none() {
+                legacy.push((id, record.name));
+                continue;
+            }
+            if record.endpoint.as_deref() != Some(FIREFOX) {
                 continue;
             }
             let enabled = record.settings.get(FIREFOX_SEARCH) == Some(&Value::Bool(true));
@@ -60,6 +66,7 @@ impl Draft {
             vault: db.root.uuid,
             revision: revision(db),
             connections,
+            legacy,
         }
     }
 
@@ -127,6 +134,8 @@ mod tests {
         let mut db = fixture();
         let mut draft = Draft::load(&db);
         assert_eq!(draft.connections.len(), 2);
+        assert_eq!(draft.legacy.len(), 1);
+        assert_eq!(draft.legacy[0].0, "legacy");
         assert!(!draft.changed());
         draft.connections[0].enabled = true;
         assert!(draft.changed());
