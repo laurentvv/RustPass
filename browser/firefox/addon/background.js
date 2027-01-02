@@ -3,6 +3,9 @@
 const store = createPairingStore(indexedDB, crypto);
 const search = createVaultSearch(browser, typeof prepareLogin === "function" ? prepareLogin : undefined);
 const views = new Set();
+// Consume one automatic site refresh after a denied listing. A reconnect
+// must not loop on a valid pairing with search disabled.
+const denied = new WeakMap();
 const alarm = "rustpass-reconnect";
 let current, timer, retry = 1000, state = "connecting", pairPending = false;
 
@@ -39,7 +42,8 @@ function connect() {
   c.channel = rustPassChannel(nacl, request => new Promise((resolve, reject) => {
     if (c !== current || c.reject) return reject(new Error("Invalid session"));
     // Only the desktop knows when a queued approval prompt becomes visible.
-    const deadline = ["associate","get-logins"].includes(request.action) ? undefined : setTimeout(() => drop(c), 8000);
+    const interactive = request.action === "associate" || (request.action === "get-logins" && c.filling);
+    const deadline = interactive ? undefined : setTimeout(() => drop(c), 8000);
     function finish(fn, value) {
       clearTimeout(deadline);
       c.resolve = c.reject = undefined;
@@ -121,7 +125,7 @@ async function poll(pair = false) {
   }
 }
 
-async function lookup(origin, live, uuid, onCancel, siteOnly = false) {
+async function lookup(origin, live, uuid, onCancel, siteOnly = false, view) {
   const c = current;
   if (!c || state !== "connected") throw Error("Disconnected");
   await c.checking;
@@ -133,18 +137,24 @@ async function lookup(origin, live, uuid, onCancel, siteOnly = false) {
     if (!saved || !live() || current !== c) throw Error("Cancelled");
     const {id, key} = saved;
     if (uuid) onCancel(() => { if (current === c) drop(c); });
+    c.filling = Boolean(uuid);
     const result = await c.channel.call(uuid || siteOnly ? "get-logins" : "get-database-entries", {
       ...(uuid ? {url:"keepassxc://by-uuid/" + uuid} : siteOnly ? {url:origin} : {}),
       hash, submitUrl:origin, keys:[{id,key}]
     });
     if (current !== c || (!result.errorCode && result.hash !== hash)) throw Error("Wrong vault");
     if (uuid) onCancel(undefined);
-    if (uuid && ["1","15"].includes(result.errorCode)) drop(c);
+    if (result.errorCode === "1") drop(c,"locked");
+    if (result.errorCode === "15") {
+      if (view && live()) denied.set(view,result.error === "Listing too large" ? "limit" : "disabled");
+      drop(c);
+    }
     return result;
   } catch (error) {
     if (current === c) drop(c);
     throw error;
   } finally {
+    c.filling = false;
     c.busy = false;
     if (current === c) schedule(15000);
   }
@@ -161,9 +171,13 @@ browser.runtime.onConnect.addListener(view => {
       search.fill(view, action.uuid, lookup);
     }
     if (views.has(view) && state === "connected") {
-      if (action === "site") {
-        search.run(view, (origin, live) => lookup(origin, live, null, null, true), true);
-      } else if (action === "search") search.run(view, lookup);
+      if (action === "site" || action === "search") {
+        const siteOnly = action === "site";
+        const reason = denied.get(view);
+        denied.delete(view);
+        if (siteOnly && reason) return view.postMessage({kind:"failed",reason});
+        search.run(view, (origin, live) => lookup(origin, live, null, null, siteOnly, view), siteOnly);
+      }
     }
     if (action === "pair" && ["unpaired", "revoked"].includes(state)) poll(true);
     if (action === "retry") poll();

@@ -243,7 +243,11 @@ impl Listener {
                     ctx.request_repaint();
                     // The UI owns the approval deadline. A dropped prompt or a
                     // disconnected peer releases the sender, including while queued.
-                    if matches!(inner["action"].as_str(), Some("associate" | "get-logins")) {
+                    let fill = inner["action"] == "get-logins"
+                        && inner["url"]
+                            .as_str()
+                            .is_some_and(|url| url.starts_with("keepassxc://by-uuid/"));
+                    if inner["action"] == "associate" || fill {
                         reply_rx.recv().unwrap_or_else(|_| refused())
                     } else {
                         reply_rx

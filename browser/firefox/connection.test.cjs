@@ -141,35 +141,37 @@ test("losing a pending approval never replays or saves it",async()=>{
   assert.equal(h.calls.filter(c=>c==="associate").length,1);
 });
 
-test("pairing waits for the desktop display deadline but still aborts on disconnect", async () => {
-  const timers = new Map();
-  let disconnect, exchange;
-  const event = {addListener(){}};
-  const port = {
-    onDisconnect:{addListener(fn){disconnect=fn;}},
-    onMessage:event, postMessage(){}, disconnect(){}
-  };
-  const browser = {
-    runtime:{connectNative:()=>port,onConnect:event},
-    tabs:{onActivated:event}, windows:{onFocusChanged:event},
-    alarms:{clear(){},create(){},onAlarm:event}
-  };
-  vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
-    createVaultSearch:()=>({invalidate(){},clear(){}}),
-    browser, nacl, indexedDB:{}, crypto, createPairingStore:()=>({}),
-    rustPassChannel(_,send) {
-      exchange=send;
-      return {start:()=>new Promise(()=>{}),close(){}};
-    },
-    setTimeout(fn,ms){timers.set(fn,ms); return fn;},
-    clearTimeout(fn){timers.delete(fn);}
+for (const action of ["associate","get-logins"]) {
+  test("transport timeout for " + action + " without a selected UUID", async () => {
+    const timers = new Map();
+    let disconnect, exchange;
+    const event = {addListener(){}};
+    const port = {
+      onDisconnect:{addListener(fn){disconnect=fn;}},
+      onMessage:event, postMessage(){}, disconnect(){}
+    };
+    const browser = {
+      runtime:{connectNative:()=>port,onConnect:event},
+      tabs:{onActivated:event}, windows:{onFocusChanged:event},
+      alarms:{clear(){},create(){},onAlarm:event}
+    };
+    vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
+      createVaultSearch:()=>({invalidate(){},clear(){}}),
+      browser, nacl, indexedDB:{}, crypto, createPairingStore:()=>({}),
+      rustPassChannel(_,send) {
+        exchange=send;
+        return {start:()=>new Promise(()=>{}),close(){}};
+      },
+      setTimeout(fn,ms){timers.set(fn,ms); return fn;},
+      clearTimeout(fn){timers.delete(fn);}
+    });
+    const pending = exchange({action});
+    assert.deepEqual([...timers.values()],action === "associate" ? [] : [8000]);
+    disconnect();
+    await assert.rejects(pending,/Disconnected/);
+    assert.deepEqual([...timers.values()],[1000]);
   });
-  const pending = exchange({action:"associate"});
-  assert.equal(timers.size,0);
-  disconnect();
-  await assert.rejects(pending,/Disconnected/);
-  assert.deepEqual([...timers.values()],[1000]);
-});
+}
 
 test("site lookup and polling never request the full vault listing",async()=>{
   const h=start();
@@ -187,4 +189,34 @@ test("site lookup and polling never request the full vault listing",async()=>{
   h.click("search");
   await h.search;
   assert.equal(h.calls.filter(a=>a==="get-database-entries").length,1);
+});
+
+test("listing loss closes the channel without replaying a denied search", async()=>{
+  for (const action of ["site","search"]) {
+    for (const code of ["1","15"]) {
+      const h=start();
+      await flush();
+      h.click("pair");
+      await flush();
+      h.error=code;
+      h.click(action);
+      await h.search;
+      assert.equal(h.states.at(-1),code==="1" ? "locked" : "offline");
+      h.error=null;
+      h.tick();
+      await flush();
+      assert.equal(h.connections,2);
+      assert.equal(h.states.at(-1),"connected");
+      const before=h.calls.length;
+      h.click("site");
+      await h.search;
+      if (code==="15") {
+        assert.equal(h.calls.length,before);
+        assert.equal(h.states.at(-1).reason,"disabled");
+        h.click("site");
+        await h.search;
+      }
+      assert.equal(h.calls.length,before+1);
+    }
+  }
 });

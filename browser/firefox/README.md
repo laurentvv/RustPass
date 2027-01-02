@@ -1,7 +1,7 @@
-# Firefox connection prototype (#94)
+# Firefox connection, vault search and one-time fill (#94)
 
 This slice of the [approved design](../../docs/security-firefox-prototype.md)
-pairs Firefox with a vault and supports opt-in toolbar search.
+pairs Firefox with a vault and supports opt-in toolbar search and one-time fill.
 Use a disposable vault and a temporary Firefox 153+ profile. The extension
 uses activeTab and scripting for a top-frame document check. There are no
 persistent host permissions. Only a deliberate selection can request one login.
@@ -72,14 +72,23 @@ unsupported. Exact site matches sort first after explicit search.
 ## Boundaries and checks
 
 The dedicated endpoint accepts key exchange, database hash, associate,
-test-associate and get-database-entries. Listing requires a verified
-connection and explicit consent for that pairing. Each replacement port starts a new
+test-associate, get-database-entries and get-logins. Both listing and
+fill require a verified connection and explicit search consent for that pairing.
+A site lookup returns only title, UUID and saved origin. A UUID lookup always
+requires **Fill once** in RustPass, even for an exact match. **Cancel** has
+keyboard focus. Each approval has 60 seconds from first display. Closing
+the toolbar does not cancel a submitted choice. Switching tabs, navigating,
+changing the form or disconnecting invalidates it. After approval, return to
+the original window and visible form within 12 seconds. The extension never
+submits the form or saves a grant.
+
+Each replacement port starts a new
 encrypted session. The key exchange and encrypted replies use the request
 nonce incremented as a 24-byte little-endian integer, matching the desktop
 protocol after #99. Retry delays double from one second to sixty seconds.
 A failed Firefox listener retries independently on the same schedule without
-restarting the legacy listener. The pairing dialog has 60 seconds from its
-first display. Waiting behind another request does not consume that time.
+restarting the legacy listener. Time spent waiting behind another request
+does not count toward an approval deadline.
 Pairing requires user action. IndexedDB holds the wrapped association and
 a non-extractable wrapping key in the same profile. This does not protect
 against compromise of that profile. The profile stores no login entries.

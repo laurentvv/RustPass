@@ -169,6 +169,29 @@ mod tests {
     }
 
     #[test]
+    fn firefox_consent_and_revocation_survive_vault_reopen() {
+        let credentials = crate::crypto::kdf::MasterCredentials::with_password("synthetic-master");
+        let mut db = fixture();
+        let mut draft = Draft::load(&db);
+        draft.connections[0].enabled = true;
+        assert!(draft.apply(&mut db));
+        let bytes = db.to_kdbx_bytes(&credentials).unwrap();
+        let mut reopened = Database::from_kdbx_bytes(&bytes, &credentials).unwrap();
+        assert!(firefox_search_enabled(&reopened, "a", &[1; 32]));
+        assert!(!firefox_search_enabled(&reopened, "b", &[2; 32]));
+
+        let mut draft = Draft::load(&reopened);
+        draft.connections[0].revoke = true;
+        assert!(draft.apply(&mut reopened));
+        let bytes = reopened.to_kdbx_bytes(&credentials).unwrap();
+        let saved = Database::from_kdbx_bytes(&bytes, &credentials).unwrap();
+        let remaining = Draft::load(&saved).connections;
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.iter().all(|c| c.id != "a" && !c.enabled));
+        assert!(load_vault_associations(&saved).contains_key("legacy"));
+    }
+
+    #[test]
     fn browser_revoke_allows_undo_and_keeps_other_pairings() {
         let mut db = fixture();
         let mut draft = Draft::load(&db);
