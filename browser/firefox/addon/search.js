@@ -3,6 +3,13 @@
 // Only the toolbar receives metadata. The page probe exchanges a random challenge only.
 function createVaultSearch(api, prepare = globalThis.prepareLogin) {
   let pendingFill;
+  // Transient diagnostic for the next toolbar opening. Never record page or vault data.
+  let lastFailure;
+  function takeFailure() {
+    const code = lastFailure;
+    lastFailure = undefined;
+    return code;
+  }
   const probes = new Map();
   const active = new Map();
 
@@ -53,23 +60,26 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
   function clear(view) {
     active.delete(view);
   }
-  function invalidate(tabId) {
-    if (pendingFill && (tabId === undefined || pendingFill.tab === tabId)) pendingFill.stop();
+  function invalidate(tabId, reason = "connection") {
+    if (pendingFill && (tabId === undefined || pendingFill.tab === tabId)) pendingFill.stop(reason);
     for (const [view, job] of active) {
       if (tabId !== undefined && job.tab !== undefined && job.tab !== tabId) continue;
       clear(view);
       try { view.postMessage({kind:"clear"}); } catch {}
     }
   }
-  api.tabs.onActivated.addListener(() => invalidate());
-  api.tabs.onRemoved.addListener(id => invalidate(id));
+  api.tabs.onActivated.addListener(info => {
+    if (pendingFill && info?.tabId === pendingFill.tab && info.windowId === pendingFill.window) return;
+    invalidate(undefined, "tab");
+  });
+  api.tabs.onRemoved.addListener(id => invalidate(id, "closed"));
   api.tabs.onUpdated.addListener((id, change) => {
-    if (change.url || change.status === "loading" || change.discarded) invalidate(id);
+    if (change.url || change.status === "loading" || change.discarded || change.frozen) invalidate(id, "navigation");
   });
   api.windows.onFocusChanged.addListener(id => {
     // The user must be able to switch to the desktop to review the prompt.
-    if (pendingFill && (id === -1 || id === pendingFill.window)) return;
-    invalidate();
+    if (pendingFill && (id === (api.windows.WINDOW_ID_NONE ?? -1) || id === pendingFill.window)) return;
+    invalidate(undefined, "window");
   });
 
   async function run(view, lookup, siteOnly = false) {
@@ -128,9 +138,9 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
         sender.documentId !== job.document || sender.url !== job.url ||
         (sender.origin !== undefined && sender.origin !== job.origin)) return port.disconnect();
     job.port = port;
-    port.onDisconnect.addListener(job.stop);
+    port.onDisconnect.addListener(() => job.stop("form"));
     port.onMessage.addListener(msg => {
-      if (pendingFill !== job || msg !== job.expected) return job.stop();
+      if (pendingFill !== job || msg !== job.expected) return job.stop("protocol");
       job.expected = null;
       job.signal(true);
     });
@@ -143,9 +153,12 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
     clear(view);
     const job = {...listing.target, token:crypto.randomUUID()};
     pendingFill = job;
+    lastFailure = undefined;
+    let stage = "document";
     const live = () => pendingFill === job;
-    job.stop = () => {
+    job.stop = reason => {
       if (!live()) return;
+      lastFailure = reason;
       pendingFill = undefined;
       job.signal?.(false);
       job.abort?.();
@@ -154,7 +167,7 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
     function waitFor(expected) {
       job.expected = expected;
       return new Promise(resolve => {
-        const timer = setTimeout(() => resolve(false), 4000);
+        const timer = setTimeout(() => resolve(false), expected === "ready" ? 12000 : 4000);
         job.signal = ok => { clearTimeout(timer); resolve(ok); };
       });
     }
@@ -176,24 +189,30 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
         result[0].frameId === 0 && result[0].result === true && await prepared && live());
       await verify();
       try { view.postMessage({kind:"approval"}); } catch {}
+      stage = "desktop";
       const reply = await lookup(job.origin, live, uuid, abort => { job.abort = abort; });
+      if (reply.errorCode === "7") stage = "cancelled";
       check(live() && reply.success === "true" && Array.isArray(reply.entries) &&
         reply.entries.length === 1);
       const row = reply.entries[0];
       check(row?.uuid === uuid && typeof row.login === "string" && typeof row.password === "string" &&
         Object.keys(row).sort().join(",") === "login,password,uuid");
-      await verify();
+      stage = "visibility";
+      const until = Date.now() + 12000;
       const ready = waitFor("ready");
       job.port.postMessage({kind:"check"});
-      check(await ready && live());
+      check(await ready && live() && Date.now() < until);
+      stage = "recheck";
+      await verify();
+      check(live() && Date.now() < until);
       // Consume before delivery. A disconnected port cannot be replaced or retried.
       pendingFill = undefined;
       job.port.postMessage({kind:"insert",login:row.login,password:row.password});
     } catch {
-      job.stop();
+      job.stop(stage);
       fail();
     }
   }
-  return {run, clear, invalidate, attach, fill};
+  return {run, clear, invalidate, attach, fill, takeFailure};
 }
 if (typeof module !== "undefined") module.exports = createVaultSearch;

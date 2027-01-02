@@ -17,7 +17,7 @@ function fixture(action="/login") {
   }
   const password = new Input("password"), login = new Input("email");
   const port = {onDisconnect:{addListener(){}},onMessage:{addListener(fn){events.receive=fn;}},
-    postMessage(){},disconnect(){events.closed=true;}};
+    postMessage(msg){events.last=msg;},disconnect(){events.closed=true;}};
   const hooks = {addEventListener(k,v){events[k]=v;},removeEventListener(){}};
   const window = {...hooks,origin};
   window.top=window;
@@ -27,7 +27,7 @@ function fixture(action="/login") {
     URL,Event,window,document,location:{href},HTMLInputElement:Input,
     MutationObserver:class {observe(){} disconnect(){}},browser:{runtime:{connect:()=>port}}
   });
-  return {form,login,password,events,run:()=>run("test",origin,href)};
+  return {form,login,password,events,document,run:()=>run("test",origin,href)};
 }
 const insert = {kind:"insert",login:"alice",password:"synthetic"};
 test("require a stable same-origin form, including at insertion",()=>{
@@ -41,7 +41,7 @@ test("require a stable same-origin form, including at insertion",()=>{
   }
 });
 test("consume the form once and discard after page suspension or edits",()=>{
-  for(const invalidate of [e=>e.pagehide(),e=>e.pageshow({persisted:true}), (e,f)=>e.input({target:f.login})]){
+  for(const invalidate of [e=>e.freeze(),e=>e.pagehide(),e=>e.pageshow({persisted:true}), (e,f)=>e.input({target:f.login})]){
     const f=fixture();
     assert.ok(f.run());
     invalidate(f.events,f);
@@ -54,4 +54,39 @@ test("consume the form once and discard after page suspension or edits",()=>{
   f.events.receive({...insert,password:"duplicate"});
   assert.equal(f.login.filled,"alice");
   assert.equal(f.password.filled,"synthetic");
+});
+
+test("covering Firefox preserves approval but never inserts into a hidden document",()=>{
+  const f=fixture();
+  assert.ok(f.run());
+  f.document.visibilityState="hidden";
+  f.events.visibilitychange();
+  assert.ok(!f.events.closed);
+  f.events.receive({kind:"check"});
+  assert.equal(f.events.last,"prepared");
+  f.document.visibilityState="visible";
+  f.events.visibilitychange();
+  assert.equal(f.events.last,"ready");
+  f.events.receive(insert);
+  assert.equal(f.password.filled,"synthetic");
+
+  const hidden=fixture();
+  assert.ok(hidden.run());
+  hidden.document.visibilityState="hidden";
+  hidden.events.receive(insert);
+  assert.equal(hidden.password.filled,undefined);
+});
+
+test("suspension or a changed form while covered invalidates a waiting fill",()=>{
+  for (const change of [f=>f.events.freeze(),f=>f.events.pagehide(),f=>{f.form.action="/other";}]) {
+    const f=fixture();
+    assert.ok(f.run());
+    f.document.visibilityState="hidden";
+    f.events.receive({kind:"check"});
+    change(f);
+    f.document.visibilityState="visible";
+    f.events.visibilitychange();
+    assert.equal(f.events.closed,true);
+    assert.equal(f.events.last,"prepared");
+  }
 });

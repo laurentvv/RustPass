@@ -168,6 +168,12 @@ field.addEventListener("input", () => {
   filter();
 });
 function render(state) {
+  if (state?.kind === "fillStatus") {
+    const label = document.createElement("p");
+    label.textContent = "Last fill stopped · " + state.code;
+    settings.append(label);
+    return;
+  }
   if (state?.kind === "approval") {
     hint.textContent = "Review this request in RustPass.";
     return;

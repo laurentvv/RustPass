@@ -169,6 +169,8 @@ browser.runtime.onConnect.addListener(view => {
     if (action === "retry") poll();
   });
   view.postMessage(state);
+  const code = search.takeFailure?.();
+  if (code) view.postMessage({kind:"fillStatus",code});
   poll();
 });
 browser.alarms.onAlarm.addListener(a => { if (a.name === alarm) poll(); });

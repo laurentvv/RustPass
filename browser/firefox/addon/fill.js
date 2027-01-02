@@ -7,8 +7,7 @@ function prepareLogin(token, page, href) {
     field.checkVisibility({opacityProperty:true, visibilityProperty:true}) &&
     field.getClientRects().length > 0;
   function inspect() {
-    if (window !== window.top || window.origin !== page || location.href !== href ||
-        document.visibilityState !== "visible") return;
+    if (window !== window.top || window.origin !== page || location.href !== href) return;
     const passwords = [...document.querySelectorAll('input[type="password"]')].filter(visible);
     if (passwords.length !== 1) return;
     const password = passwords[0];
@@ -23,13 +22,14 @@ function prepareLogin(token, page, href) {
     return {form,login:inputs[0],password,action:action.href};
   }
   const start = inspect();
-  if (!start) return false;
+  if (!start || document.visibilityState !== "visible") return false;
   const port = browser.runtime.connect({name:"fill:" + token});
-  let done = false;
+  let done = false, awaitingVisibility = false;
   function cancel() {
     if (done) return;
     done = true;
     observer.disconnect();
+    document.removeEventListener("freeze", cancel, true);
     window.removeEventListener("pagehide", cancel, true);
     window.removeEventListener("pageshow", restore, true);
     document.removeEventListener("visibilitychange", visibility, true);
@@ -37,7 +37,14 @@ function prepareLogin(token, page, href) {
     port.disconnect();
   }
   function restore(e) { if (e.persisted) cancel(); }
-  function visibility() { if (document.visibilityState !== "visible") cancel(); }
+  // A desktop approval window can temporarily cover Firefox. A hidden form
+  // cannot receive a fill. Navigation, suspension and tab changes still cancel.
+  function visibility() {
+    if (done || !awaitingVisibility || document.visibilityState !== "visible") return;
+    if (!valid()) return cancel();
+    awaitingVisibility = false;
+    port.postMessage("ready");
+  }
   function edited(e) { if (e.target === start.login || e.target === start.password) cancel(); }
   function valid() {
     const now = inspect();
@@ -52,6 +59,7 @@ function prepareLogin(token, page, href) {
   });
   observer.observe(document, {subtree:true,childList:true,attributes:true,
     attributeFilter:["action","formaction","form","type","disabled","readonly","href","id"]});
+  document.addEventListener("freeze", cancel, true);
   window.addEventListener("pagehide", cancel, true);
   window.addEventListener("pageshow", restore, true);
   document.addEventListener("visibilitychange", visibility, true);
@@ -61,11 +69,12 @@ function prepareLogin(token, page, href) {
     if (done) return;
     if (message.kind === "check") {
       if (!valid()) return cancel();
-      port.postMessage("ready");
+      awaitingVisibility = true;
+      visibility();
       return;
     }
     cancel();
-    if (message.kind !== "insert" || !valid()) return;
+    if (message.kind !== "insert" || document.visibilityState !== "visible" || !valid()) return;
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set;
     set.call(start.login, message.login);
     set.call(start.password, message.password);

@@ -6,7 +6,7 @@ const row = {uuid:"a".repeat(32),title:"Orbit",url:"https://example.test"};
 function fixture() {
   const events = {};
   const event = name => ({addListener(fn) { events[name] = fn; }});
-  const tab = {id:7,url:"https://example.test/login"};
+  const tab = {id:7,windowId:4,url:"https://example.test/login"};
   const sender = {id:"extension",tab,frameId:0,documentId:"doc",url:tab.url,origin:row.url};
   const messages = [];
   const view = {postMessage:msg=>messages.push(msg)};
@@ -235,6 +235,8 @@ test("one selection survives popup closure and desktop focus without exposing se
     assert.equal(id,row.uuid);
     f.search.clear(f.view);
     f.events.focus(-1);
+    f.events.focus(4);
+    f.events.switch({windowId:4,tabId:7});
     assert.ok(live());
     return {success:"true",entries:[synthetic]};
   };
@@ -249,6 +251,9 @@ test("discard a late approval on navigation, switch, form loss or disconnect",as
   for (const change of [
     f=>f.events.update(7,{status:"loading"}),
     f=>f.events.switch(),
+    f=>f.events.switch({windowId:4,tabId:8}),
+    f=>f.events.update(7,{frozen:true}),
+    f=>f.events.focus(5),
     f=>f.lost(),
     f=>f.search.invalidate(),
     f=>{f.sender.documentId="other";}
@@ -260,6 +265,8 @@ test("discard a late approval on navigation, switch, form loss or disconnect",as
     });
     assert.deepEqual(f.inserted,[]);
     assert.equal(f.closed,true);
+    assert.ok(f.search.takeFailure());
+    assert.equal(f.search.takeFailure(),undefined);
   }
 });
 
