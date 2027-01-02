@@ -90,6 +90,18 @@ impl Session {
         true
     }
 
+    // Only the connection that just added a grant rebinds its own revision, so the
+    // approved reply and the next silent fill are not cut off by a session drop.
+    // External removals (Vault settings) do not rebind and therefore close sessions.
+    fn rebind(&self, db: &Database) {
+        if let Ok(mut guard) = self.0.lock()
+            && let Some(current) = guard.as_mut()
+            && current.vault == db.root.uuid
+        {
+            current.revision = revision(db);
+        }
+    }
+
     fn stale(&self, db: &Database, cached: &mut Option<[u8; 32]>) -> bool {
         let Ok(verified) = self.0.lock() else {
             return true;
@@ -124,6 +136,34 @@ impl Peer {
             return None;
         }
         search::select(&self.session, db, req)
+    }
+
+    pub(super) fn select_remembered(
+        &self,
+        db: &Database,
+        req: &serde_json::Value,
+    ) -> Option<Selection> {
+        if !self.live() {
+            return None;
+        }
+        search::select_remembered(&self.session, db, req)
+    }
+
+    pub(super) fn remember_grant(
+        &self,
+        db: &mut Database,
+        req: &serde_json::Value,
+        uuid: &str,
+        page: &str,
+    ) -> bool {
+        if !self.live() {
+            return false;
+        }
+        if !search::store_grant(&self.session, db, req, uuid, page) {
+            return false;
+        }
+        self.session.rebind(db);
+        true
     }
 
     fn close(&self) {
@@ -372,6 +412,54 @@ mod tests {
         db.meta.custom_data.remove(crate::proxy::BROWSER_ASSOC_KEY);
         assert!(session.stale(&db, &mut None));
         assert!(!session.verify(&db, "one", &key));
+    }
+
+    #[test]
+    fn firefox_grant_write_rebinds_only_when_rebinding_the_owning_session() {
+        use crate::proxy::{set_firefox_grant, set_firefox_search_enabled};
+
+        let (mut db, key) = paired_vault();
+        assert!(set_firefox_search_enabled(&mut db, "one", &[7; 32], true));
+        let session = Session::default();
+        assert!(session.verify(&db, "one", &key));
+
+        // An external grant change (e.g. another write or settings revoke) makes
+        // this session stale until a fresh verification or explicit own-write rebind.
+        assert!(set_firefox_grant(
+            &mut db,
+            "one",
+            &[7; 32],
+            "https://example.test",
+            &"a".repeat(32),
+            true,
+        ));
+        assert!(session.stale(&db, &mut None));
+        assert!(!session.verify(&db, "one", &key));
+        assert!(session.verify(&db, "one", &key));
+
+        // Own grant write followed by rebind keeps the session live without closing it.
+        assert!(set_firefox_grant(
+            &mut db,
+            "one",
+            &[7; 32],
+            "https://other.test",
+            &"b".repeat(32),
+            true,
+        ));
+        assert!(session.stale(&db, &mut None));
+        session.rebind(&db);
+        assert!(!session.stale(&db, &mut None));
+
+        // Revoking a grant later is external to the session and closes it via stale().
+        assert!(set_firefox_grant(
+            &mut db,
+            "one",
+            &[7; 32],
+            "https://example.test",
+            &"a".repeat(32),
+            false,
+        ));
+        assert!(session.stale(&db, &mut None));
     }
 
     #[test]

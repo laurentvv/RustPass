@@ -459,3 +459,127 @@ test("desktop expiry is distinct from cancellation and never delivers a login",a
     assert.equal(f.search.takeFailure(),reason);
   }
 });
+
+test("listing grants are site-only and must name listed rows",async()=>{
+  const f=fixture();
+  await f.search.run(f.view,async()=>({success:"true",entries:[row],grants:[row.uuid]}),true);
+  assert.deepEqual(f.messages,[{kind:"listing",rows:[row],origin:row.url,grants:[row.uuid]}]);
+  for (const grants of [[row.uuid,"bad"],["b".repeat(32)],"not-array"]) {
+    const s=fixture();
+    await s.search.run(s.view,async()=>({success:"true",entries:[row],grants}),true);
+    assert.deepEqual(s.messages,[{kind:"failed",reason:"unavailable"}]);
+  }
+});
+
+async function setupGrantedFill(grants, siteOnly = true) {
+  const f = fixture();
+  const probe = f.api.scripting.executeScript;
+  f.inserted = [];
+  f.api.scripting.executeScript = async request => {
+    if (!request.target.documentIds) return probe(request);
+    const port = {
+      name:"fill:" + request.args[0], sender:f.sender,
+      onDisconnect:{addListener(fn){f.lost=fn;}},
+      onMessage:{addListener(fn){f.send=fn;}},
+      disconnect(){f.closed=true;},
+      postMessage(msg){
+        if (msg.kind === "check") f.send("ready");
+        else f.inserted.push(msg);
+      }
+    };
+    f.search.attach(port);
+    f.send("prepared");
+    return [{frameId:0,documentId:"doc",result:true}];
+  };
+  await f.search.run(f.view,async()=>({success:"true",entries:[row],grants}),siteOnly);
+  return f;
+}
+
+test("remembered site fill skips approval mode only for a granted site row",async()=>{
+  const granted=await setupGrantedFill([row.uuid],true);
+  let seenArgs;
+  await granted.search.fill(granted.view,row.uuid,async(...args)=>{
+    seenArgs=args;
+    return {success:"true",entries:[synthetic]};
+  },true);
+  assert.equal(seenArgs[2],row.uuid);
+  assert.equal(seenArgs[3],undefined);
+  assert.equal(seenArgs[4],true);
+  assert.ok(!granted.messages.some(m=>m.kind==="approval"));
+  assert.deepEqual(granted.inserted,[{kind:"insert",login:synthetic.login,password:synthetic.password}]);
+
+  // No grant for the row, or a click outside site scope: falls back to by-uuid approval.
+  for (const [grants,siteOnly,siteFlag] of [
+    [[],true,true], [[row.uuid],false,true], [[row.uuid],true,false]
+  ]) {
+    const f=await setupGrantedFill(grants,siteOnly);
+    let seen;
+    await f.search.fill(f.view,row.uuid,async(...args)=>{
+      seen=args;
+      return {success:"true",entries:[synthetic]};
+    },siteFlag);
+    assert.equal(seen[4],false);
+    assert.equal(typeof seen[3],"function");
+    assert.ok(f.messages.some(m=>m.kind==="approval"));
+  }
+});
+
+test("remembered site fill never uses review focus detours or delivers on refusal",async()=>{
+  const away=await setupGrantedFill([row.uuid],true);
+  await away.search.fill(away.view,row.uuid,async()=>{
+    away.events.focus(5);
+    away.events.focus(-1);
+    return {success:"true",entries:[synthetic]};
+  },true);
+  assert.deepEqual(away.inserted,[]);
+  assert.ok(away.search.takeFailure());
+
+  const refused=await setupGrantedFill([row.uuid],true);
+  await refused.search.fill(refused.view,row.uuid,async()=>({errorCode:"7",error:"Approval required"}),true);
+  assert.deepEqual(refused.inserted,[]);
+  assert.equal(refused.search.takeFailure(),"grant unavailable");
+});
+
+test("popup labels Fill only for granted exact-origin rows in This site",()=>{
+  const vm=require("node:vm");
+  const fs=require("node:fs");
+  const nodes=new Map(), sent=[];
+  let receive;
+  const port={onDisconnect:{addListener(){}},onMessage:{addListener(fn){receive=fn;}},postMessage:msg=>sent.push(msg)};
+  function element(){
+    return {dataset:{},children:[],value:"",setAttribute(k,v){this[k]=v;},focus(){},addEventListener(k,f){this[k]=f;},
+      replaceChildren(){this.children=[];},append(...items){this.children.push(...items);}};
+  }
+  const document={
+    createElement:element, createElementNS:element, querySelector(k){
+      if(!nodes.has(k))nodes.set(k,element());
+      return nodes.get(k);
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(__dirname+"/addon/popup.js","utf8"),{
+    document,browser:{runtime:{connect:()=>port}}
+  });
+  const list=nodes.get("#results");
+  receive("connected");
+  receive({kind:"listing",origin:row.url,rows:[row],grants:[row.uuid]});
+  assert.equal(list.children[0].children[2].textContent,"Fill");
+
+  // Typing switches to All logins and renders Fill once… even for a granted uuid.
+  nodes.get("#query").value="orb";
+  nodes.get("#query").input();
+  receive({kind:"listing",origin:row.url,rows:[row],grants:[row.uuid]});
+  assert.equal(list.children[0].children[2].textContent,"Fill once…");
+  list.children[0].children[2].onclick();
+  assert.equal(sent.at(-1).kind,"fill");
+  assert.equal(sent.at(-1).uuid,row.uuid);
+  assert.equal(sent.at(-1).site,undefined);
+
+  // A fresh This-site listing for the granted pair shows Fill and sends the site flag.
+  receive({kind:"fillFailed"});
+  receive({kind:"listing",origin:row.url,rows:[row],grants:[row.uuid]});
+  assert.equal(list.children[0].children[2].textContent,"Fill");
+  list.children[0].children[2].onclick();
+  assert.equal(sent.at(-1).kind,"fill");
+  assert.equal(sent.at(-1).uuid,row.uuid);
+  assert.equal(sent.at(-1).site,true);
+});

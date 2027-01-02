@@ -1845,7 +1845,9 @@ impl DbSettingsModal {
                         match page {
                             VaultPage::General => self.general_page(ui, palette, t),
                             VaultPage::Security => self.security_page(ui, palette, t, db),
-                            VaultPage::Connections => self.connections_page(ui, palette, t),
+                            VaultPage::Connections => {
+                                self.connections_page(ui, palette, t, db);
+                            }
                         }
                         // Keep the warning visible if the user changes tabs before applying.
                         if !self.is_kdbx4 && self.has_sections {
@@ -1890,7 +1892,13 @@ impl DbSettingsModal {
             .any(|c| !c.firefox && c.revoke)
     }
 
-    fn connections_page(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &Texts) {
+    fn connections_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &VaultPalette,
+        t: &Texts,
+        db: &Database,
+    ) {
         let draft = &mut self.browser_draft;
         let count = draft.connections.len();
         if count == 0 {
@@ -1947,6 +1955,57 @@ impl DbSettingsModal {
                         t.dbs_firefox_notice,
                         palette,
                     );
+                    if !connection.grants.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(t.dbs_firefox_grants)
+                                .size(12.5)
+                                .color(palette.text_muted),
+                        );
+                        for grant in &mut connection.grants {
+                            let grant_key = format!("{}\u{0}{}", grant.origin, grant.uuid);
+                            ui.push_id(&grant_key, |ui| {
+                                let action = if grant.revoke {
+                                    t.dbs_undo
+                                } else {
+                                    t.dbs_revoke
+                                };
+                                let account = Uuid::parse_str(&grant.uuid)
+                                    .ok()
+                                    .and_then(|uuid| db.root.find_entry_by_uuid(uuid))
+                                    .map(|entry| entry.title.as_str())
+                                    .unwrap_or("");
+                                let label = if account.is_empty() {
+                                    format!("{}  ·  {}", grant.origin, &grant.uuid[..8])
+                                } else {
+                                    format!("{}  ·  {}", grant.origin, account)
+                                };
+                                let full = format!("{}  ·  {}", grant.origin, grant.uuid);
+                                let row = egui::vec2(ui.available_width(), 30.0);
+                                ui.allocate_ui_with_layout(
+                                    row,
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if settings_secondary(ui, action, palette) {
+                                            grant.revoke = !grant.revoke;
+                                        }
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(label)
+                                                    .size(12.5)
+                                                    .color(palette.text_muted),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(full);
+                                    },
+                                );
+                            });
+                        }
+                        if connection.grants.iter().any(|g| g.revoke) {
+                            ui.colored_label(palette.warning, t.dbs_connections_hint);
+                        }
+                    }
                 }
             });
         }
@@ -2303,6 +2362,18 @@ mod tests {
             &[1; 32],
             Some(crate::proxy::FIREFOX),
         );
+        let mut remembered = Entry::new("Remembered Orbit");
+        remembered.uuid = Uuid::parse_str("0a1b2c3d4e5f60718293a4b5c6d7e8f9").unwrap();
+        let remembered_id = remembered.uuid.simple().to_string();
+        db.root.entries.push(remembered);
+        assert!(crate::proxy::set_firefox_grant(
+            &mut db,
+            "desktop",
+            &[1; 32],
+            "https://orbit.example",
+            &remembered_id,
+            true,
+        ));
         let original = db.kdf.clone();
         let mut draft = DbSettingsModal::default();
         draft.load_from(&db);

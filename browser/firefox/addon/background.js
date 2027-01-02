@@ -135,12 +135,12 @@ async function poll(pair = false) {
   }
 }
 
-async function fill(view, uuid) {
+async function fill(view, uuid, site = false) {
   const c = current;
   const request = crypto.randomUUID();
   try {
-    await search.fill(view, uuid, (origin, live, id, onCancel) =>
-      lookup(origin, live, {uuid:id, onCancel, request}));
+    await search.fill(view, uuid, (origin, live, id, onCancel, grant) =>
+      lookup(origin, live, {uuid:id, onCancel, request, grant}), site);
   } finally {
     // Approval may precede delivery while Firefox waits for the original window.
     if (c && current === c && c.filling === request) {
@@ -151,7 +151,7 @@ async function fill(view, uuid) {
   }
 }
 
-async function lookup(origin, live, {uuid, onCancel, siteOnly, view, request}) {
+async function lookup(origin, live, {uuid, onCancel, siteOnly, view, request, grant = false}) {
   const c = current;
   if (!c || state !== "connected") throw Error("Disconnected");
   await c.checking;
@@ -162,19 +162,31 @@ async function lookup(origin, live, {uuid, onCancel, siteOnly, view, request}) {
     const saved = await store.load(hash);
     if (!saved || !live() || current !== c) throw Error("Cancelled");
     const {id, key} = saved;
-    if (uuid) {
-      onCancel(() => { if (current === c) drop(c); });
+    const byUuid = Boolean(uuid) && !grant;
+    if (byUuid) {
+      if (onCancel) onCancel(() => { if (current === c) drop(c); });
+      // Only by-uuid fills can sit on a desktop approval prompt. A remembered
+      // fill is answered immediately and keeps the standard request timeout.
       c.filling = request;
       for (const view of views) search.clear(view);
       publish();
     }
-    const result = await c.channel.call(uuid || siteOnly ? "get-logins" : "get-database-entries", {
-      ...(uuid ? {url:"keepassxc://by-uuid/" + uuid} : siteOnly ? {url:origin} : {}),
-      hash, submitUrl:origin, keys:[{id,key}]
-    });
+    const args = {hash, submitUrl:origin, keys:[{id,key}]};
+    if (grant) {
+      args.url = origin;
+      args.entry = uuid;
+    } else if (byUuid) {
+      args.url = "keepassxc://by-uuid/" + uuid;
+    } else if (siteOnly) {
+      args.url = origin;
+    }
+    const result = await c.channel.call(byUuid || siteOnly || grant ? "get-logins" : "get-database-entries", args);
     if (current !== c || (!result.errorCode && result.hash !== hash)) throw Error("Wrong vault");
-    if (uuid) onCancel(undefined);
+    if (byUuid && onCancel) onCancel(undefined);
     if (result.errorCode === "1") drop(c,"locked");
+    // A refused silent fill is a valid desktop reply (grant missing or revoked).
+    // Keep the channel connected so the popup can refresh its labels.
+    if (grant && result.errorCode === "7") return result;
     // A refused metadata listing is a valid desktop reply. Let search.run
     // clear the result and report the permission hint without disconnecting.
     if (!uuid && result.errorCode === "15" && result.error === "Search unavailable") return result;
@@ -208,7 +220,7 @@ browser.runtime.onConnect.addListener(view => {
       return;
     }
     if (action?.kind === "fill" && state === "connected") {
-      return fill(view, action.uuid);
+      return fill(view, action.uuid, action.site === true);
     }
     if (state === "connected") {
       if (action === "site" || action === "search") {
