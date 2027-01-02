@@ -187,10 +187,15 @@ function render(state) {
     return;
   }
   if (state?.kind === "listing" && pending) {
-    full = pending === "search";
+    const isSite = pending === "site";
+    full = !isSite;
     pending = null;
     rows = state.rows.sort((a,b) => Number(b.url === state.origin) - Number(a.url === state.origin));
-    grants = new Set(Array.isArray(state.grants) ? state.grants.filter(g => typeof g === "string") : []);
+    // Only a site listing carries authoritative grants; an All logins response
+    // has none and must not erase the remembered labels used back in This site.
+    if (isSite) {
+      grants = new Set(Array.isArray(state.grants) ? state.grants.filter(g => typeof g === "string") : []);
+    }
     revision++;
     origin = state.origin;
     site.textContent = origin;

@@ -138,9 +138,15 @@ async function poll(pair = false) {
 async function fill(view, uuid, site = false) {
   const c = current;
   const request = crypto.randomUUID();
+  let silent = false;
   try {
-    await search.fill(view, uuid, (origin, live, id, onCancel, grant) =>
-      lookup(origin, live, {uuid:id, onCancel, request, grant}), site);
+    await search.fill(view, uuid, (origin, live, id, onCancel, grant) => {
+      silent = Boolean(grant);
+      return lookup(origin, live, {uuid:id, onCancel, request, grant});
+    }, site);
+    // A silent fill posts no approval state and never sets c.filling; refresh the
+    // popup explicitly after delivery (or failure) instead of waiting for the poll.
+    if (silent && current === c && state === "connected") publish();
   } finally {
     // Approval may precede delivery while Firefox waits for the original window.
     if (c && current === c && c.filling === request) {

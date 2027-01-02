@@ -337,8 +337,12 @@ test("remembered site fill sends a site-scoped entry request and survives a refu
   h.click("pair");
   await flush();
   const uuid="c".repeat(32);
+  const beforeStates=h.states.length;
   h.click({kind:"fill",uuid,site:true});
   await h.fill;
+  await flush();
+  assert.equal(h.states.at(-1),"connected");
+  assert.ok(h.states.length>beforeStates,"silent fill publishes a fresh popup state after completion");
   assert.equal(h.siteArgs.url,"https://example.test");
   assert.equal(h.siteArgs.entry,uuid);
   assert.equal(h.siteArgs.submitUrl,"https://example.test");
@@ -356,7 +360,7 @@ test("remembered site fill sends a site-scoped entry request and survives a refu
   assert.equal(refused.errorCode,"7");
   assert.equal(refused.error,"Approval required");
   assert.equal(h.states.at(-1),"connected");
-  assert.equal(h.states.length,before);
+  assert.ok(h.states.slice(before).every(s=>s==="connected"),"refused silent fill only publishes connected, never disconnects or waits");
   assert.equal(h.connections,1);
 
   // A refusal of the channel itself (search consent lost) still drops it.

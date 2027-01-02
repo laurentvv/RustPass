@@ -583,3 +583,42 @@ test("popup labels Fill only for granted exact-origin rows in This site",()=>{
   assert.equal(sent.at(-1).uuid,row.uuid);
   assert.equal(sent.at(-1).site,true);
 });
+
+test("switching to All logins and back to This site keeps Fill labels",()=>{
+  const vm=require("node:vm");
+  const fs=require("node:fs");
+  const nodes=new Map(), sent=[];
+  let receive;
+  const port={onDisconnect:{addListener(){}},onMessage:{addListener(fn){receive=fn;}},postMessage:msg=>sent.push(msg)};
+  function element(){
+    return {dataset:{},children:[],value:"",setAttribute(k,v){this[k]=v;},focus(){},addEventListener(k,f){this[k]=f;},
+      replaceChildren(){this.children=[];},append(...items){this.children.push(...items);}};
+  }
+  const document={
+    createElement:element, createElementNS:element, querySelector(k){
+      if(!nodes.has(k))nodes.set(k,element());
+      return nodes.get(k);
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(__dirname+"/addon/popup.js","utf8"),{
+    document,browser:{runtime:{connect:()=>port}}
+  });
+  const list=nodes.get("#results");
+  receive("connected");
+  receive({kind:"listing",origin:row.url,rows:[row],grants:[row.uuid]});
+  assert.equal(list.children[0].children[2].textContent,"Fill");
+
+  // All logins listing carries no grants field at all and must not wipe site grants.
+  nodes.get("#all").onclick();
+  assert.equal(sent.at(-1),"search");
+  receive({kind:"listing",origin:row.url,rows:[row]});
+  assert.equal(list.children[0].children[2].textContent,"Fill once…");
+
+  // Back to This site: requestListing reuses rows (full is true), label must be Fill again.
+  nodes.get("#here").onclick();
+  assert.equal(list.children.length,1);
+  assert.equal(list.children[0].children[2].textContent,"Fill");
+  list.children[0].children[2].onclick();
+  assert.equal(sent.at(-1).site,true);
+});
+

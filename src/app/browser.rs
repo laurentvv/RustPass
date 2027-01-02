@@ -102,6 +102,7 @@ pub(super) struct BrowserServerState {
     pub(super) status: BrowserServerStatus,
     attempted_start: bool,
     prompts: VecDeque<ActiveBrowserPrompt>,
+    firefox_autosave_pending: bool,
 }
 
 impl BrowserServerState {
@@ -245,6 +246,24 @@ impl RustPassApp {
         self.browser.firefox.drain(&mut incoming);
         for req in incoming {
             self.handle_decrypted_browser_request(req, ctx);
+        }
+        self.flush_firefox_autosave();
+    }
+
+    fn flush_firefox_autosave(&mut self) {
+        if !self.browser.firefox_autosave_pending || self.bg_op.is_some() {
+            return;
+        }
+        self.browser.firefox_autosave_pending = false;
+        if !self.settings.auto_save_on_change {
+            return;
+        }
+        // Never trigger a Save As dialog here: only save an already-pathed dirty vault.
+        let ready = self
+            .active_session()
+            .is_some_and(|s| s.dirty && s.path.is_some() && !s.saving && s.db.is_some());
+        if ready {
+            self.save_active_vault(false);
         }
     }
 
@@ -1250,21 +1269,29 @@ impl RustPassApp {
         }
         // Release only if the grant was stored in this same vault snapshot;
         // otherwise fail closed rather than surprise the user silently.
-        let mut response = json!({"error":"Fill unavailable","errorCode":"15"});
-        let mut save_after = false;
-        let auto_save = self.settings.auto_save_on_change;
-        if let Some((uuid, page, reply)) = prepared
-            && let Some(sess) = self.active_session_mut()
-            && let Some(vault) = sess.db.as_mut()
-            && peer.remember_grant(vault, request, &uuid, &page)
-        {
+        // Note: while sess.saving is true, sess.db is None so `prepared` already failed closed.
+        let stored = prepared.and_then(|(uuid, page, reply)| {
+            let sess = self.active_session_mut()?;
+            let vault = sess.db.as_mut()?;
+            if !peer.remember_grant(vault, request, &uuid, &page) {
+                return None;
+            }
             sess.mark_dirty();
-            save_after = auto_save && sess.path.is_some() && !sess.saving;
-            response = reply;
-        }
-        let _ = reply_tx.send(response);
-        if save_after {
-            self.save_active_vault(false);
+            Some((reply, sess.path.is_some()))
+        });
+        match stored {
+            Some((reply, has_path)) => {
+                if has_path && self.settings.auto_save_on_change {
+                    // Coalesces grants and waits for any in-flight background op to finish;
+                    // poll_browser_requests flushes it on a later frame.
+                    self.browser.firefox_autosave_pending = true;
+                }
+                let _ = reply_tx.send(reply);
+                self.flush_firefox_autosave();
+            }
+            None => {
+                let _ = reply_tx.send(json!({"error":"Fill unavailable","errorCode":"15"}));
+            }
         }
     }
 
@@ -1514,6 +1541,72 @@ mod tests {
         state.ensure_listeners(&ctx, Instant::now(), || legacy, || Ok(ep.clone()));
         assert!(!matches!(state.status, BrowserServerStatus::Listening(_)));
         IpcStream::connect(&ep).expect("Firefox endpoint remains available");
+    }
+
+    #[test]
+    fn firefox_remembered_grant_autosave_flushes_after_busy_slot_and_never_prompts_dialog() {
+        use crate::model::Database;
+        use crate::proxy::{
+            FIREFOX, firefox_grants, save_association, set_firefox_grant,
+            set_firefox_search_enabled,
+        };
+
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        app.settings.auto_save_on_change = true;
+        let key = [7u8; 32];
+        let assoc = "b".repeat(32);
+        let origin = "https://orbit.example";
+        let uuid = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+        {
+            let sess = app.active_session_mut().unwrap();
+            let db = sess.db.as_mut().unwrap();
+            save_association(db, &assoc, "Firefox", &key, Some(FIREFOX));
+            assert!(set_firefox_search_enabled(db, &assoc, &key, true));
+            assert!(set_firefox_grant(db, &assoc, &key, origin, uuid, true));
+            sess.mark_dirty();
+        }
+
+        // Without a file path: flag clears without starting a background save or FileDialog.
+        app.browser.firefox_autosave_pending = true;
+        assert!(app.active_session().unwrap().path.is_none());
+        app.flush_firefox_autosave();
+        assert!(!app.browser.firefox_autosave_pending);
+        assert!(!app.bg_op_active_for_test());
+
+        let path = std::env::temp_dir().join(format!(
+            "rustpass_firefox_grant_autosave_{}_{}.kdbx",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        app.active_session_mut().unwrap().path = Some(path.clone());
+        app.browser.firefox_autosave_pending = true;
+        app.flush_firefox_autosave();
+        assert!(!app.browser.firefox_autosave_pending);
+        assert!(app.bg_op_active_for_test(), "save worker started");
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.bg_op_active_for_test() {
+            assert!(Instant::now() < deadline, "grant autosave timed out");
+            app.poll_background_op_for_test(&ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let sess = app.active_session().unwrap();
+        assert!(!sess.dirty, "autosave persisted the dirty session");
+        let creds = sess.credentials.clone();
+        let bytes = std::fs::read(&path).unwrap();
+        let reopened = Database::from_kdbx_bytes(&bytes, &creds).unwrap();
+        assert_eq!(
+            firefox_grants(&reopened, &assoc, &key),
+            vec![(origin.to_owned(), uuid.to_owned())]
+        );
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
