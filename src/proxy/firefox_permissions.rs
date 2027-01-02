@@ -1,5 +1,7 @@
 //! Draft desktop permissions. Only the vault stores the pairing keys.
-use super::{BROWSER_ASSOC_KEY, FIREFOX, FIREFOX_SEARCH, StoredAssociation, decode_association_key};
+use super::{
+    BROWSER_ASSOC_KEY, FIREFOX, FIREFOX_SEARCH, StoredAssociation, decode_association_key,
+};
 use crate::model::Database;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -98,7 +100,9 @@ impl Draft {
         let Ok(updated) = serde_json::to_string(&records) else {
             return false;
         };
-        db.meta.custom_data.insert(BROWSER_ASSOC_KEY.into(), updated);
+        db.meta
+            .custom_data
+            .insert(BROWSER_ASSOC_KEY.into(), updated);
         true
     }
 }
