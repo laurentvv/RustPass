@@ -126,6 +126,15 @@ impl BrowserChannel {
         req_val: &Value,
         dispatch: impl FnOnce(&Value) -> Value,
     ) -> Value {
+        self.handle_on_endpoint(req_val, false, dispatch)
+    }
+
+    pub(crate) fn handle_on_endpoint(
+        &mut self,
+        req_val: &Value,
+        firefox: bool,
+        dispatch: impl FnOnce(&Value) -> Value,
+    ) -> Value {
         let action = req_val
             .get("action")
             .and_then(Value::as_str)
@@ -156,6 +165,15 @@ impl BrowserChannel {
                     Ok(mut inner) => {
                         let inner_action =
                             inner.get("action").and_then(Value::as_str).unwrap_or("");
+                        if firefox
+                            && (inner_action != action
+                                || !matches!(
+                                    inner_action,
+                                    "get-databasehash" | "associate" | "test-associate"
+                                ))
+                        {
+                            return json!({"action":action,"error":"Unsupported action","errorCode":"15"});
+                        }
                         // `get-totp` carries no association keys on the wire, so it is gated on the
                         // association established on this connection, like KeePassXC's `m_associated`.
                         // No nonce in the refusal: the official extension pairs an error reply with
@@ -213,6 +231,8 @@ pub const ENTRY_BROWSER_SETTINGS_KEY: &str = "KeePassXC-Browser Settings";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct StoredAssociation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
     name: String,
     key: String,
 }
@@ -236,9 +256,13 @@ pub fn database_hash(db: &Database) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Loads all persisted browser associations (`id -> (label, 32-byte key)`) from `db`.
+/// Loads legacy browser associations (`id -> (label, 32-byte key)`) from `db`.
 #[must_use]
 pub fn load_vault_associations(db: &Database) -> HashMap<String, (String, [u8; 32])> {
+    associations_for(db, None)
+}
+
+fn associations_for(db: &Database, endpoint: Option<&str>) -> HashMap<String, (String, [u8; 32])> {
     let Some(raw) = db.meta.custom_data.get(BROWSER_ASSOC_KEY) else {
         return HashMap::new();
     };
@@ -247,6 +271,9 @@ pub fn load_vault_associations(db: &Database) -> HashMap<String, (String, [u8; 3
     };
     let mut out = HashMap::new();
     for (id, item) in map {
+        if item.endpoint.as_deref() != endpoint {
+            continue;
+        }
         if let Ok(bytes) = b64_decode(&item.key)
             && let Ok(arr) = <[u8; 32]>::try_from(bytes.as_slice())
         {
@@ -258,6 +285,18 @@ pub fn load_vault_associations(db: &Database) -> HashMap<String, (String, [u8; 3
 
 /// Persists a browser extension association in `db.meta.custom_data`.
 pub fn save_vault_association(db: &mut Database, id: &str, name: &str, key: &[u8; 32]) {
+    save_association(db, id, name, key, None);
+}
+
+pub(crate) const FIREFOX: &str = "org.rustpass.browser";
+
+pub(crate) fn save_association(
+    db: &mut Database,
+    id: &str,
+    name: &str,
+    key: &[u8; 32],
+    endpoint: Option<&str>,
+) {
     let mut map: HashMap<String, StoredAssociation> = db
         .meta
         .custom_data
@@ -267,6 +306,7 @@ pub fn save_vault_association(db: &mut Database, id: &str, name: &str, key: &[u8
     map.insert(
         id.to_string(),
         StoredAssociation {
+            endpoint: endpoint.map(str::to_owned),
             name: name.to_string(),
             key: b64(key),
         },
@@ -281,7 +321,16 @@ pub fn save_vault_association(db: &mut Database, id: &str, name: &str, key: &[u8
 /// Verifies a single `(id, key_b64)` pair against persisted associations in `db`.
 #[must_use]
 pub fn verify_vault_association(db: &Database, id: &str, key_b64: &str) -> bool {
-    let assocs = load_vault_associations(db);
+    verify_association_for(db, id, key_b64, None)
+}
+
+pub(crate) fn verify_association_for(
+    db: &Database,
+    id: &str,
+    key_b64: &str,
+    endpoint: Option<&str>,
+) -> bool {
+    let assocs = associations_for(db, endpoint);
     let Some((_, stored)) = assocs.get(id) else {
         return false;
     };
@@ -1133,6 +1182,80 @@ mod tests {
         e.url = "https://github.com/login".to_string();
         db.add_entry_at_path("Web/GitHub", e).expect("add");
         db
+    }
+
+    #[test]
+    fn firefox_associations_are_endpoint_specific() {
+        let mut db = test_db();
+        let key = [7; 32];
+        save_association(&mut db, "dedicated", "Firefox", &key, Some(FIREFOX));
+        save_vault_association(&mut db, "legacy", "Browser", &key);
+        for (id, firefox) in [("dedicated", true), ("legacy", false)] {
+            assert_eq!(
+                verify_association_for(&db, id, &b64(&key), Some(FIREFOX)),
+                firefox
+            );
+            assert_eq!(verify_vault_association(&db, id, &b64(&key)), !firefox);
+        }
+        assert!(!verify_association_for(
+            &db,
+            "dedicated",
+            &b64(&[8; 32]),
+            Some(FIREFOX)
+        ));
+    }
+
+    #[test]
+    fn firefox_dispatch_is_connection_only_even_with_a_mismatched_envelope() {
+        use crypto_box::aead::Aead;
+        let client = SecretKey::from([0x31; 32]);
+        let mut channel = BrowserChannel::new();
+        let hello = channel.handle_on_endpoint(
+            &json!({"action":"change-public-keys","publicKey":b64(client.public_key().as_bytes())}),
+            true,
+            |_| unreachable!(),
+        );
+        assert_eq!(hello["success"], "true");
+        let server = &channel.server.as_ref().unwrap().public;
+        let cipher = SalsaBox::new(server, &client);
+        for (outer, inner) in [
+            ("associate", "associate"),
+            ("get-databasehash", "get-databasehash"),
+            ("test-associate", "test-associate"),
+            ("associate", "get-logins"),
+            ("test-associate", "associate"),
+            ("get-totp", "get-totp"),
+            ("get-database-entries", "get-database-entries"),
+            ("set-login", "set-login"),
+            ("lock-database", "lock-database"),
+        ] {
+            let nonce = crate::crypto::random_array::<24>().unwrap();
+            let payload = serde_json::to_vec(&json!({"action":inner})).unwrap();
+            let mut frame = nonce.to_vec();
+            frame.extend(
+                cipher
+                    .encrypt(crypto_box::Nonce::from_slice(&nonce), payload.as_slice())
+                    .unwrap(),
+            );
+            let request = json!({"action":outer,"nonce":b64(&nonce),"message":b64(&frame)});
+            let mut dispatched = false;
+            let reply = channel.handle_on_endpoint(&request, true, |_| {
+                dispatched = true;
+                json!({"success":"true"})
+            });
+            let allowed = outer == inner
+                && matches!(inner, "associate" | "get-databasehash" | "test-associate");
+            assert_eq!(dispatched, allowed);
+            if allowed {
+                assert_eq!(
+                    decrypt_request(&cipher, reply["message"].as_str().unwrap()).unwrap()["success"],
+                    "true"
+                );
+            } else {
+                assert_eq!(reply["errorCode"], "15");
+                assert!(reply.get("message").is_none());
+            }
+        }
     }
 
     fn decode_frame(req: &Value) -> Value {
