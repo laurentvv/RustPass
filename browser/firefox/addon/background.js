@@ -1,11 +1,13 @@
 "use strict";
 
 const store = createPairingStore(indexedDB, crypto);
+const search = createVaultSearch(browser);
 const views = new Set();
 const alarm = "rustpass-reconnect";
 let current, timer, retry = 1000, state = "connecting", pairPending = false;
 
 function update(next) {
+  if (next !== "connected") search.invalidate();
   state = next;
   for (const view of views) {
     try { view.postMessage(state); } catch { views.delete(view); }
@@ -62,6 +64,7 @@ async function poll(pair = false) {
     const fresh = !c;
     if (fresh) current = c = connect();
     c.busy = true;
+    c.checking = new Promise(resolve => { c.checked = resolve; });
     if (fresh) await c.channel.start();
     const info = await c.channel.call("get-databasehash");
     if (current !== c) return;
@@ -109,6 +112,7 @@ async function poll(pair = false) {
   } catch {
     drop(c);
   } finally {
+    c?.checked?.();
     if (c && current === c) {
       c.busy = false;
       retry = 1000;
@@ -117,12 +121,35 @@ async function poll(pair = false) {
   }
 }
 
+async function lookup(origin, live) {
+  const c = current;
+  if (!c || state !== "connected") throw Error("Disconnected");
+  await c.checking;
+  if (!live() || current !== c || state !== "connected" || c.busy) throw Error("Busy");
+  c.busy = true;
+  try {
+    const hash = c.hash;
+    const saved = await store.load(hash);
+    if (!saved || !live() || current !== c) throw Error("Cancelled");
+    const {id, key} = saved;
+    const result = await c.channel.call("get-database-entries", {
+      hash, submitUrl:origin, keys:[{id,key}]
+    });
+    if (current !== c || (!result.errorCode && result.hash !== hash)) throw Error("Wrong vault");
+    return result;
+  } finally {
+    c.busy = false;
+    if (current === c) schedule(15000);
+  }
+}
+
 browser.runtime.onConnect.addListener(view => {
   if (view.name !== "status" || view.sender?.id !== browser.runtime.id ||
       view.sender.url !== browser.runtime.getURL("popup.html")) return view.disconnect();
   views.add(view);
-  view.onDisconnect.addListener(() => views.delete(view));
+  view.onDisconnect.addListener(() => { search.clear(view); views.delete(view); });
   view.onMessage.addListener(action => {
+    if (action === "search" && views.has(view) && state === "connected") search.run(view, lookup);
     if (action === "pair" && ["unpaired", "revoked"].includes(state)) poll(true);
     if (action === "retry") poll();
   });

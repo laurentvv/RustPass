@@ -1,9 +1,10 @@
 # Firefox connection prototype (#94)
 
 This slice of the [approved design](../../docs/security-firefox-prototype.md)
-only pairs Firefox with the active vault and reports connection status.
+pairs Firefox with a vault and supports opt-in toolbar search.
 Use a disposable vault and a temporary Firefox 153+ profile. The extension
-has no host permissions, content scripts, credential lookup or fill actions.
+uses activeTab and scripting for a top-frame document check. There are no
+persistent host permissions, login retrieval or fill actions in this slice.
 
 ## Run from the checkout
 
@@ -26,21 +27,28 @@ has no host permissions, content scripts, credential lookup or fill actions.
    in the toolbar, select **Pair**, approve in RustPass and save the vault.
    The toolbar should now say **Connected**. A pairing from the earlier lab
    or the KeePassXC host does not grant access.
-4. Leave a tab open throughout the checks. Record time to Connected and any
+4. In Vault settings → Browser, enable Vault search for this pairing,
+   apply and save. Open an ordinary HTTPS page such as https://example.org/
+   and click Search vault in the toolbar. Search for a synthetic entry.
+   Verify that no username, password or saved URL path appears. Confirm that
+   switching tabs clears the list, HTTP is refused, and disabling consent
+   blocks further searches. The localhost Orbit lab is a separate build.
+5. Leave a tab open throughout the checks. Record time to Connected and any
    user actions after sleep/wake, desktop restart with the same vault, and
    event-page suspension. Check lock/unlock, a different vault, pairing
    refusal, and disabling integration during a pending request. No prompt
    should survive disconnect or cross vault boundaries. Repeat with the
    legacy endpoint already occupied by KeePassXC. No page reload should be
    necessary. The desktop's legacy status describes only the legacy socket.
-5. Remove the temporary add-on and disposable profile. Remove the manifest
+6. Remove the temporary add-on and disposable profile. Remove the manifest
    printed by the installer and, on Windows, its HKCU registration under
    `Software\Mozilla\NativeMessagingHosts\org.rustpass.browser`.
 
 ## Boundaries and checks
 
-The desktop accepts only key exchange, database hash, associate and
-test-associate over this endpoint. Each replacement port starts a new
+The dedicated endpoint accepts key exchange, database hash, associate,
+test-associate and get-database-entries. Listing requires a verified
+connection and explicit consent for that pairing. Each replacement port starts a new
 encrypted session. The key exchange and encrypted replies use the request
 nonce incremented as a 24-byte little-endian integer, matching the desktop
 protocol after #99. Retry delays double from one second to sixty seconds.

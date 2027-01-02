@@ -1,4 +1,4 @@
-body { margin:0; width:320px; background:#031e1a; color:#ebfffb; font:14px/1.45 system-ui,sans-serif }
+body { margin:0; width:380px; background:#031e1a; color:#ebfffb; font:14px/1.45 system-ui,sans-serif }
 header { display:flex; align-items:center; gap:10px; padding:14px 18px; border-bottom:1px solid #2a544b; font-size:17px; font-weight:700; background:#062921 }
 main { padding:18px }
 strong { font-size:18px }
@@ -7,3 +7,11 @@ strong[data-state="connected"]::before { background:#54f6d0 }
 p { margin:6px 0 0; color:#bddbd4 }
 button { margin-top:16px; border:none; border-radius:8px; background:#27edcf; color:#00211e; font:inherit; font-weight:650; padding:9px; width:100%; cursor:pointer }
 button:focus-visible { outline:2px solid white; outline-offset:3px }
+
+input { box-sizing:border-box; width:100%; margin:12px 0; font:inherit; color:inherit; padding:10px; border-radius:9px; border:1px solid #52978a; background:#062921 }
+input:focus { outline:2px solid #27edcf }
+p,li { overflow-wrap:anywhere }
+#summary,small { display:block; color:#bddbd4; font-size:12px }
+ul { max-height:300px; overflow:auto; list-style:none; margin:8px 0 0; padding:0 }
+li { background:#062921; margin:5px 0; padding:10px 12px; border-radius:8px }
+bdi { font-weight:650 }

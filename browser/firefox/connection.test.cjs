@@ -41,6 +41,9 @@ function start(records = new Map()) {
     };
   }
   vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
+    createVaultSearch:()=>({invalidate(){},clear(){},run(view,lookup){
+      h.search=lookup("https://example.test",()=>true);
+    }}),
     browser, nacl, indexedDB:{}, crypto, createPairingStore:()=>store, rustPassChannel,
     btoa, clearTimeout(){}, setTimeout(fn,ms){h.tick=fn; h.ms=ms;}
   });
@@ -49,12 +52,12 @@ function start(records = new Map()) {
   return h;
 }
 
-test("MV3 has no site access or injection permission", () => {
+test("MV3 uses temporary tab access without persistent site access", () => {
   const m = require("./addon/manifest.json");
   assert.equal(m.manifest_version,3);
   assert.deepEqual(Object.keys(m.background), ["scripts"]);
   assert.ok(m.background.scripts.includes("background.js"));
-  assert.deepEqual(m.permissions,["nativeMessaging","alarms"]);
+  assert.deepEqual(m.permissions,["nativeMessaging","alarms","activeTab","scripting"]);
   assert.equal(m.content_scripts,undefined);
   assert.equal(m.host_permissions,undefined);
 });
@@ -151,6 +154,7 @@ test("pairing waits for the desktop display deadline but still aborts on disconn
     alarms:{clear(){},create(){},onAlarm:event}
   };
   vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
+    createVaultSearch:()=>({invalidate(){},clear(){}}),
     browser, nacl, indexedDB:{}, crypto, createPairingStore:()=>({}),
     rustPassChannel(_,send) {
       exchange=send;
@@ -164,4 +168,17 @@ test("pairing waits for the desktop display deadline but still aborts on disconn
   disconnect();
   await assert.rejects(pending,/Disconnected/);
   assert.deepEqual([...timers.values()],[1000]);
+});
+
+test("opening the toolbar and polling never request a listing",async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  h.tick();
+  await flush();
+  assert.ok(!h.calls.includes("get-database-entries"));
+  h.click("search");
+  await h.search;
+  assert.equal(h.calls.filter(a=>a==="get-database-entries").length,1);
 });

@@ -6,12 +6,62 @@ const messages = {
   unpaired: ["Pair Firefox", "Connect this Firefox profile to the active vault.", "Pair"],
   revoked: ["Pairing expired", "Pair again to use the active vault.", "Pair"],
   approving: ["Waiting for approval", "Review the pairing request in RustPass."],
-  connected: ["Connected", "Firefox is paired with your active vault."],
+  connected: ["Connected", "Search on a secure HTTPS page.", "Search vault"],
   storage: ["Pairing unavailable", "Check local storage permissions in Firefox.", "Retry"]
 };
 const port = browser.runtime.connect({name:"status"});
 const button = document.querySelector("button");
+const section = document.querySelector("section");
+const field = document.querySelector("input");
+const list = document.querySelector("ul");
+const summary = document.querySelector("#summary");
+const hint = document.querySelector("p");
+let rows = [], searching = false;
+function reset() {
+  rows = [];
+  searching = false;
+  field.value = "";
+  list.replaceChildren();
+  section.hidden = true;
+  summary.textContent = "";
+  button.disabled = false;
+}
+function filter() {
+  const q = field.value.trim().toLowerCase();
+  const matches = rows.filter(r => (r.title + " " + r.url).toLowerCase().includes(q));
+  summary.textContent = matches.length > 100 ? "Showing 100 of " + matches.length :
+    matches.length ? "Vault results · " + matches.length : "No matching accounts";
+  list.replaceChildren();
+  for (const row of matches.slice(0,100)) {
+    const item = document.createElement("li");
+    const name = document.createElement("bdi");
+    const detail = document.createElement("small");
+    name.textContent = row.title;
+    detail.textContent = (row.url || "No saved address") + " · " + row.uuid.slice(0,8);
+    item.append(name, detail);
+    list.append(item);
+  }
+}
+field.addEventListener("input", filter);
 function render(state) {
+  if (state?.kind === "listing" && searching) {
+    rows = state.rows;
+    hint.textContent = state.origin;
+    button.hidden = true;
+    section.hidden = false;
+    filter();
+    field.focus();
+    return;
+  }
+  if (state?.kind === "failed" && searching) {
+    reset();
+    hint.textContent = state.reason === "disabled" ? "Enable Vault search in Vault settings → Browser." :
+      state.reason === "limit" ? "Listing too large." : "Search unavailable. Check the HTTPS tab and try again.";
+    return;
+  }
+  if (state?.kind === "clear") { reset(); state = "connected"; }
+  if (!Object.hasOwn(messages,state) || (state === "connected" && searching)) return;
+  reset();
   const [title, text, action] = messages[state];
   const status = document.querySelector("strong");
   status.dataset.state = state;
@@ -19,7 +69,13 @@ function render(state) {
   document.querySelector("p").textContent = text;
   button.hidden = !action;
   button.textContent = action || "";
-  button.onclick = () => port.postMessage(action === "Pair" ? "pair" : "retry");
+  button.onclick = () => {
+    if (state !== "connected") return port.postMessage(action === "Pair" ? "pair" : "retry");
+    searching = true;
+    button.disabled = true;
+    hint.textContent = "Searching…";
+    port.postMessage("search");
+  };
 }
 port.onMessage.addListener(render);
 port.onDisconnect.addListener(() => {
