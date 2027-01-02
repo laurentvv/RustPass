@@ -1362,6 +1362,8 @@ mod tests {
             ep
         };
         let (ready, locked) = mpsc::channel();
+        let (resume_save, save_requested) = mpsc::channel();
+        let (saved, wait_for_save) = mpsc::channel();
         // Background client speaking KeePassXC-Browser encrypted protocol over local IPC.
         let client_handle = std::thread::spawn(move || {
             let mut stream = IpcStream::connect(&ep).expect("connect");
@@ -1445,9 +1447,28 @@ mod tests {
             assert_eq!(test["success"], "true");
 
             if firefox {
+                // The GUI has not polled the pairing autosave yet. A verified channel
+                // must not expose any entries while the worker owns the database.
+                let request = json!({
+                    "hash": test["hash"],
+                    "submitUrl": "https://example.test",
+                    "keys": [{"id": id, "key": id_key_b64}],
+                });
+                let action = "get-database-entries";
+                let busy = send_boxed(&mut stream, action, request.clone());
+                assert_eq!(busy["errorCode"], "1");
+                assert!(busy.get("entries").is_none());
+
+                // Once the vault is back, pairing alone still does not grant search.
+                resume_save.send(()).unwrap();
+                wait_for_save.recv_timeout(Duration::from_secs(15)).unwrap();
+                let denied = send_boxed(&mut stream, action, request);
+                assert_eq!(denied["errorCode"], "15");
+                assert_eq!(denied["error"], "Search unavailable");
+                assert!(denied.get("entries").is_none());
+
                 for action in [
                     "get-logins",
-                    "get-database-entries",
                     "set-login",
                     "get-totp",
                     "lock-database",
@@ -1533,12 +1554,16 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !client_handle.is_finished() {
             assert!(Instant::now() < deadline, "IPC e2e test timed out");
-            if let Ok((id, key)) = locked.try_recv() {
-                // Firefox pairing starts its autosave after test-associate; let it finish.
+            if save_requested.try_recv().is_ok() {
                 while app.bg_op_active_for_test() {
+                    assert!(Instant::now() < deadline, "pairing autosave timed out");
                     app.poll_background_op_for_test(&ctx);
                     std::thread::sleep(Duration::from_millis(5));
                 }
+                assert!(app.active_session().unwrap().db.is_some());
+                saved.send(()).unwrap();
+            }
+            if let Ok((id, key)) = locked.try_recv() {
                 let session = app.active_session_mut().unwrap();
                 let db = session.db.as_ref().unwrap();
                 assert!(!crate::proxy::verify_vault_association(db, &id, &key));
