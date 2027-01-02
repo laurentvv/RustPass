@@ -2313,7 +2313,11 @@ mod tests {
         ] {
             let palette = crate::ui::themes::apply_theme(&ctx, choice);
             for lang in [Language::English, Language::French] {
-                for page in [VaultPage::General, VaultPage::Security, VaultPage::Connections] {
+                for page in [
+                    VaultPage::General,
+                    VaultPage::Security,
+                    VaultPage::Connections,
+                ] {
                     draft.page = page;
                     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                         assert!(!draft.ui(ui.ctx(), &mut db, &palette, texts(lang)));
