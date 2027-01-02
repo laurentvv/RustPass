@@ -1,6 +1,7 @@
 //! Chrome / Firefox / Edge Native Messaging framing (`u32 LE` length + UTF-8 JSON) and
 //! KeePassXC-Browser compatible protocol responder (`rustpass-proxy`).
 
+pub(crate) mod firefox_permissions;
 pub mod ipc;
 pub mod manifest;
 
@@ -330,6 +331,21 @@ pub(crate) fn save_association(
 
 const FIREFOX_SEARCH: &str = "search";
 
+impl StoredAssociation {
+    fn set_search(&mut self, enabled: bool) -> bool {
+        let settings = &mut self.settings;
+        if enabled {
+            if settings.get(FIREFOX_SEARCH) == Some(&Value::Bool(true)) {
+                return false;
+            }
+            settings.insert(FIREFOX_SEARCH.into(), Value::Bool(true));
+            true
+        } else {
+            settings.remove(FIREFOX_SEARCH).is_some()
+        }
+    }
+}
+
 fn matches_firefox_key(record: &StoredAssociation, key: &[u8; 32]) -> bool {
     record.endpoint.as_deref() == Some(FIREFOX)
         && decode_association_key(&record.key).is_ok_and(|stored| constant_time_eq_32(&stored, key))
@@ -372,13 +388,7 @@ pub fn set_firefox_search_enabled(
     if id.is_empty() || !matches_firefox_key(record, key) {
         return false;
     }
-    let settings = &mut record.settings;
-    if enabled {
-        if settings.get(FIREFOX_SEARCH) == Some(&Value::Bool(true)) {
-            return false;
-        }
-        settings.insert(FIREFOX_SEARCH.into(), Value::Bool(true));
-    } else if settings.remove(FIREFOX_SEARCH).is_none() {
+    if !record.set_search(enabled) {
         return false;
     }
     let Ok(updated) = serde_json::to_string(&records) else {

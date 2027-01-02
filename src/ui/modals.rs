@@ -1717,11 +1717,13 @@ enum VaultPage {
     #[default]
     General,
     Security,
+    Firefox,
 }
 
 /// Database Security & Encryption Settings modal.
 #[derive(Default)]
 pub struct DbSettingsModal {
+    firefox: crate::proxy::firefox_permissions::Draft,
     password: Option<master_password::PasswordDraft>,
     pub(crate) password_ready: bool,
     pub(crate) password_request: Option<(Zeroizing<String>, Zeroizing<String>)>,
@@ -1743,6 +1745,7 @@ pub struct DbSettingsModal {
 
 impl DbSettingsModal {
     pub fn load_from(&mut self, db: &Database) {
+        self.firefox = crate::proxy::firefox_permissions::Draft::load(db);
         self.password = None;
         self.password_request = None;
         self.open = true;
@@ -1784,7 +1787,8 @@ impl DbSettingsModal {
     }
 
     fn has_changes(&self, db: &Database) -> bool {
-        self.db_name != db.meta.database_name
+        self.firefox.changed()
+            || self.db_name != db.meta.database_name
             || self.db_description != db.meta.database_description
             || self.default_username != db.meta.default_username
             || self.recycle_bin_enabled != db.meta.recycle_bin_enabled
@@ -1817,6 +1821,7 @@ impl DbSettingsModal {
         let pages = [
             (VaultPage::General, Icon::Sliders, t.prefs_general),
             (VaultPage::Security, Icon::Shield, t.prefs_security),
+            (VaultPage::Firefox, Icon::Search, "Firefox"),
         ];
         let (mut apply, mut cancel) = (false, false);
         let (_, dismissed) =
@@ -1832,6 +1837,7 @@ impl DbSettingsModal {
                         match page {
                             VaultPage::General => self.general_page(ui, palette, t),
                             VaultPage::Security => self.security_page(ui, palette, t, db),
+                            VaultPage::Firefox => self.firefox_page(ui, palette, t),
                         }
                         // Keep the warning visible if the user changes tabs before applying.
                         if !self.is_kdbx4 && self.has_sections {
@@ -1839,7 +1845,12 @@ impl DbSettingsModal {
                                 RichText::new(t.dbs_kdbx3_sections).color(palette.warning);
                             ui.add(egui::Label::new(warning).wrap());
                         }
-                        self.has_changes(db)
+                        if self.firefox.stale(db) {
+                            ui.colored_label(palette.warning, t.dbs_firefox_changed);
+                            false
+                        } else {
+                            self.has_changes(db)
+                        }
                     },
                     |ui, changed| {
                         let hint = if changed { t.dbs_pending } else { "" };
@@ -1857,11 +1868,35 @@ impl DbSettingsModal {
         if dismissed || cancel || apply {
             self.open = false;
         }
-        if apply && !cancel {
+        if apply && !cancel && !dismissed && self.firefox.apply(db) {
             self.apply_to(db);
             return true;
         }
         false
+    }
+
+    fn firefox_page(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &Texts) {
+        ui.label(semibold_text(t.dbs_firefox_search, 14.5).color(palette.text_primary));
+        if self.firefox.connections.is_empty() {
+            ui.label(t.dbs_firefox_empty);
+            return;
+        }
+        ui.add(egui::Label::new(t.dbs_firefox_notice).wrap());
+        for connection in &mut self.firefox.connections {
+            card_divider(ui, palette);
+            ui.push_id(&connection.id, |ui| {
+                ui.add_enabled_ui(!connection.revoke, |ui| {
+                    switch(
+                        ui,
+                        &mut connection.enabled,
+                        &connection.name,
+                        &connection.id,
+                        palette,
+                    );
+                });
+                ui.checkbox(&mut connection.revoke, t.dbs_firefox_revoke);
+            });
+        }
     }
 
     fn general_page(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &Texts) {
@@ -2198,6 +2233,13 @@ mod tests {
         crate::ui::fonts::configure_fonts(&ctx);
         let mut db = Database::new("Demo");
         db.version = KdbxVersion::V4_0 { minor: 1 };
+        crate::proxy::save_association(
+            &mut db,
+            "desktop",
+            "Desktop Firefox",
+            &[1; 32],
+            Some(crate::proxy::FIREFOX),
+        );
         let original = db.kdf.clone();
         let mut draft = DbSettingsModal::default();
         draft.load_from(&db);
@@ -2208,7 +2250,7 @@ mod tests {
         ] {
             let palette = crate::ui::themes::apply_theme(&ctx, choice);
             for lang in [Language::English, Language::French] {
-                for page in [VaultPage::General, VaultPage::Security] {
+                for page in [VaultPage::General, VaultPage::Security, VaultPage::Firefox] {
                     draft.page = page;
                     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                         assert!(!draft.ui(ui.ctx(), &mut db, &palette, texts(lang)));

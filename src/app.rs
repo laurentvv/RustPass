@@ -2449,6 +2449,7 @@ impl RustPassApp {
                     .ui(&ctx, db, &palette, texts(self.settings.language))
             {
                 sess.mark_dirty();
+                self.sync_firefox_scope();
                 self.status_message = texts(self.settings.language)
                     .st_settings_updated
                     .to_string();

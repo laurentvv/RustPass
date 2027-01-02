@@ -233,7 +233,7 @@ impl RustPassApp {
         }
     }
 
-    fn sync_firefox_scope(&mut self) {
+    pub(super) fn sync_firefox_scope(&mut self) {
         self.browser
             .firefox
             .sync(self.sessions.get(self.active_tab));

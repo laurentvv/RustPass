@@ -4,26 +4,14 @@ use super::{
     write_ipc_json,
 };
 use crate::model::Database;
-use crate::proxy::BROWSER_ASSOC_KEY;
+use crate::proxy::firefox_permissions::revision;
 use crate::proxy::ipc::IpcStream;
-use sha2::{Digest, Sha256};
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-
-fn revision(db: &Database) -> [u8; 32] {
-    Sha256::digest(
-        db.meta
-            .custom_data
-            .get(BROWSER_ASSOC_KEY)
-            .map_or("", String::as_str)
-            .as_bytes(),
-    )
-    .into()
-}
 
 /// Each queued request owns an unstarted clock until its first visible frame.
 #[derive(Default)]
@@ -350,7 +338,7 @@ mod tests {
         assert!(session.stale(&other, &mut None));
         assert!(set_firefox_search_enabled(&mut db, "one", &[7; 32], false));
         assert!(session.stale(&db, &mut None));
-        db.meta.custom_data.remove(BROWSER_ASSOC_KEY);
+        db.meta.custom_data.remove(crate::proxy::BROWSER_ASSOC_KEY);
         assert!(session.stale(&db, &mut None));
         assert!(!session.verify(&db, "one", &key));
     }
