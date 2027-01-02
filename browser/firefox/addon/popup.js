@@ -39,10 +39,39 @@ async function displaySite(version) {
     if (url.protocol === "https:" && !url.username && !url.password && !url.hostname.endsWith(".")) {
       site.textContent = url.origin;
     } else site.textContent = "Open a secure HTTPS page";
-  } catch { /* Restricted browser pages may have no accessible URL. */ }
+  } catch {
+    if (version === revision) site.textContent = "Open a secure HTTPS page";
+  }
 }
-let rows = null, pending = false;
+const favorites = new Set();
+const scopes = ["here","all","fav"];
+let rows = null, pending = false, origin = "", scope = "here", explicit = false;
+function selectScope(next) {
+  scope = next;
+  for (const id of scopes) node(id).setAttribute("aria-pressed",String(id === next));
+}
+function requestListing() {
+  if (pending || rows) return;
+  pending = true;
+  hint.textContent = "";
+  port.postMessage("search");
+}
+function choose(next) {
+  if (section.hidden) return;
+  explicit = true;
+  selectScope(next);
+  hint.textContent = "";
+  if (next !== "fav") requestListing();
+  filter();
+  field.focus();
+}
+for (const id of scopes) node(id).onclick = () => choose(id);
+node("widen").onclick = () => choose("all");
 function reset() {
+  favorites.clear();
+  origin = "";
+  explicit = false;
+  selectScope("here");
   rows = null;
   pending = false;
   field.value = "";
@@ -55,17 +84,47 @@ function reset() {
 }
 function filter() {
   const q = field.value.trim().toLowerCase();
-  if (!q || !rows) {
-    list.replaceChildren();
-    summary.textContent = q && pending ? "Searching…" : "";
+  list.replaceChildren();
+  node("widen").hidden = scope === "all" || pending;
+  summary.textContent = pending ? "Searching…" : "";
+  const empty = node("empty");
+  empty.textContent = "";
+  if (pending || hint.textContent) return;
+  if (scope === "fav" && !favorites.size) {
+    empty.textContent = "Select an account icon to star it until this popup closes.";
     return;
   }
-  const matches = rows.filter(r => (r.title + " " + r.url).toLowerCase().includes(q));
-  summary.textContent = matches.length > 100 ? "Showing 100 of " + matches.length :
-    matches.length ? "Vault results · " + matches.length : "No matching accounts";
-  list.replaceChildren();
+  if (!rows || (!explicit && !q)) {
+    empty.textContent = "Type to search the vault, or select This site to filter vault results by address.";
+    return;
+  }
+  const matches = rows.filter(r => {
+    if (scope === "here" && r.url !== origin) return false;
+    if (scope === "fav" && !favorites.has(r.uuid)) return false;
+    return (r.title + " " + r.url).toLowerCase().includes(q);
+  });
+  summary.textContent = matches.length > 100 ? "100 of " + matches.length : String(matches.length);
+  if (!matches.length) empty.textContent = "No matching accounts";
+  if (scope === "fav" && matches.length) empty.textContent = "Favorites last until this popup closes.";
   for (const row of matches.slice(0,100)) {
-    const item = document.createElement("button");
+    const item = document.createElement("div");
+    item.className = "row";
+    const avatar = document.createElement("button");
+    avatar.className = "avatar";
+    avatar.dataset.tone = String(parseInt(row.uuid.slice(0,2),16) % 4);
+    function mark() {
+      const starred = favorites.has(row.uuid);
+      avatar.setAttribute("aria-pressed",String(starred));
+      avatar.setAttribute("aria-label","Favorite " + row.title + " " + row.uuid.slice(0,8));
+      avatar.title = starred ? "Remove from favorites" : "Favorite until popup closes";
+    }
+    mark();
+    avatar.onclick = () => {
+      if (!favorites.delete(row.uuid)) favorites.add(row.uuid);
+      if (scope === "fav") filter();
+      else mark();
+    };
+    const copy = document.createElement("div");
     const name = document.createElement("bdi");
     const detail = document.createElement("span");
     const address = document.createElement("em");
@@ -74,25 +133,31 @@ function filter() {
     address.textContent = row.url || "No saved address";
     id.textContent = "· " + row.uuid.slice(0,8);
     detail.append(address, id);
-    item.title = row.title + "\n" + address.textContent + " " + id.textContent;
-    const fill = document.createElement("b");
+    copy.title = row.title + "\n" + address.textContent + " " + id.textContent;
+    const fill = document.createElement("button");
+    fill.className = "fill";
+    fill.setAttribute("aria-label","Fill once: " + row.title + " " + row.uuid.slice(0,8));
     fill.textContent = "Fill once…";
-    item.onclick = () => {
+    fill.onclick = () => {
       port.postMessage({kind:"fill",uuid:row.uuid});
       reset();
       hint.textContent = "Checking the login form…";
     };
-    item.append(name, detail, fill);
+    copy.append(name, detail);
+    item.append(avatar, copy, fill);
     list.append(item);
   }
 }
 field.addEventListener("input", () => {
   if (section.hidden) return;
-  // Focus and status updates never request metadata. Filter subsequent edits locally.
-  if (field.value.trim() && !pending && !rows) {
-    pending = true;
+  if (!field.value.trim()) {
+    explicit = false;
+    selectScope("here");
     hint.textContent = "";
-    port.postMessage("search");
+  } else {
+    if (!explicit) selectScope("all");
+    hint.textContent = "";
+    if (scope !== "fav") requestListing();
   }
   filter();
 });
@@ -112,7 +177,8 @@ function render(state) {
     pending = false;
     rows = state.rows.sort((a,b) => Number(b.url === state.origin) - Number(a.url === state.origin));
     revision++;
-    site.textContent = state.origin;
+    origin = state.origin;
+    site.textContent = origin;
     section.hidden = false;
     filter();
     return;
@@ -134,10 +200,11 @@ function render(state) {
   node("detail").textContent = detail;
   node("title").hidden = node("detail").hidden = state === "connected";
   pair.hidden = action !== "Pair";
-  retry.hidden = !action || action === "Pair";
-  retry.textContent = action || "";
+  retry.hidden = state !== "connected" && (!action || action === "Pair");
+  retry.textContent = action || "Check connection";
   if (state === "connected") {
     section.hidden = false;
+    filter();
     displaySite(revision);
     if (!home.hidden) field.focus();
   }

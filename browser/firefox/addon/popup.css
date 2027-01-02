@@ -15,20 +15,43 @@ button { border:none; cursor:pointer; background:none; color:var(--mint); font:6
 button:focus-visible { outline:2px solid white }
 button:hover { background:#08483e }
 #pair { margin-top:18px; background:var(--mint); color:#012821; padding:11px 24px }
-main[data-state=connected] { padding:18px; min-height:125px }
-main[data-state=connected] svg { display:none }
-#site { font-weight:650; margin-bottom:14px; overflow-wrap:anywhere }
-#query { width:100%; padding:11px 12px; color:inherit; font:inherit; background:#062823; border:1px solid #37665c; border-radius:9px }
-#query:focus { outline:2px solid var(--mint); outline-offset:1px }
-#query::placeholder { color:#a5c2bb }
-#matches { margin:18px 0 6px; font-size:12px; color:#b4cec8; text-align:left }
-#results { max-height:272px; overflow-y:auto }
-#results button { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 12px; text-align:left; background:#062823; margin-bottom:6px; width:100%; padding:12px }
-#results button:is(:hover,:focus-visible) { background:#095347; outline-offset:-2px }
-#results bdi,#results span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#effffb; font-size:14px }
-#results span { grid-column:1; color:#b4cec8; font:400 12px system-ui }
-#results b { display:flex;align-items:center;gap:9px;grid-column:2; grid-row:1/3; align-self:center }
-#notice { margin-top:12px }
+main[data-state=connected] { background:#062823; padding:0; min-height:0; border:0 }
+main[data-state=connected] > svg { display:none }
+#search svg,footer svg { width:16px; height:16px; flex:none; background:none; padding:0; border-radius:0; stroke:currentColor }
+.search-box,.switch,.switch button,.caption,.vault,#widen { display:flex; align-items:center; gap:9px }
+.search-box { margin:2px 15px 14px; padding:10px 11px; background:#001b18; color:#b3d5cd; border:1px solid #418679; border-radius:9px }
+.search-box:focus-within { border-color:var(--mint) }
+#query { background:none; border:0; outline:none; width:100%; min-width:0; color:white; font:inherit; padding:0 }
+#query::placeholder { color:#97bcb4 }
+.switch { margin:0 16px; gap:20px }
+.switch button { padding:0 2px 10px; border-radius:0; color:#afcfc7; border-bottom:2px solid transparent; gap:5px }
+.switch [aria-pressed=true] { color:var(--mint); border-color:currentColor }
+.panel { height:313px; overflow:auto; padding:8px; background:#011b18; border-block:1px solid #215149; scrollbar-width:thin }
+.caption { padding:9px 9px 8px; font-size:12px; color:#a1c6bf; font-weight:600 }
+.caption svg,.vault svg { color:var(--mint) }
+#site { text-align:left; overflow-wrap:anywhere }
+#matches { margin-left:auto; white-space:nowrap }
+.row { display:grid; grid-template-columns:36px minmax(0,1fr) auto; gap:11px; align-items:center; text-align:left; min-height:65px; padding:10px; border-radius:9px }
+.row:is(:hover,:focus-within),#results:not(:hover):not(:focus-within) .row:first-child { background:#08483e; box-shadow:inset 0 0 0 1px #22665a }
+.row .avatar { display:grid; place-items:center; width:36px; height:36px; padding:0; border-radius:10px; background:#d9ccff; color:#432477 }
+.avatar[data-tone="1"] { background:#cceaff; color:#23527d }
+.avatar[data-tone="2"] { background:#ffdcbf; color:#793622 }
+.avatar[data-tone="3"] { background:#b6f8e5; color:#17534b }
+.row .avatar::before { content:""; width:23px; height:23px; background:currentColor; mask:url("planet.svg") center/contain no-repeat }
+.row .avatar:is(:hover,:focus-visible,[aria-pressed=true])::before { content:"★"; mask:none; font:20px/23px system-ui }
+.row bdi,.row em { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-style:normal }
+.row bdi { font-weight:650 }
+.row span { display:flex; gap:5px; margin-top:5px; font-size:12px; color:#add0c6 }
+.row code { flex:none; font:inherit }
+.row .fill { background:#0b5145; padding:8px 10px }
+.row:is(:hover,:focus-within) .fill,#results:not(:hover):not(:focus-within) .row:first-child .fill { background:var(--mint); color:#012821 }
+#widen { margin:6px auto; font-weight:500 }
+#empty { padding:38px 10px 10px }
+#empty:empty,#notice:empty { display:none }
+#notice { padding:14px 8px }
+.vault { color:#effffb; margin-right:auto; font-weight:600 }
+#retry { font-size:12px; padding:6px 0 6px 6px }
+footer { padding-block:10px; font-size:12px }
 
 [hidden]{display:none!important}
 #settings-toggle{display:grid;place-items:center;padding:6px}
@@ -46,10 +69,10 @@ main[data-state=connected] svg { display:none }
 .setting h2 { font-size:14px; line-height:18px; margin:0 0 3px }
 .setting p { margin:0; max-width:none; line-height:1.4 }
 .setting strong { color:#def7ef; font-weight:600; white-space:nowrap }
-#site:empty,#matches:empty,#notice:empty { display:none }
-#site { max-height:72px; overflow:auto }
-#results bdi { font-weight:700 }
-#results span { display:flex; gap:5px }
-#results em { font-style:normal; overflow:hidden; text-overflow:ellipsis }
-#results code { flex:none; font:inherit }
-#retry { padding:0 0 0 8px }
+#home[data-state=connected]:has(#search[hidden]) { min-height:110px }
+#home[data-state=connected] #notice:not(:empty) { background:#011b18; max-width:none; padding:10px 18px }
+#search:has(+ #notice:not(:empty)) .panel:has(#results:empty) { height:auto }
+#search:has(+ #notice:not(:empty)) #widen { display:none }
+.lab,#settings:not([hidden]) ~ footer .vault,#settings:not([hidden]) ~ footer #retry { display:none }
+#settings:not([hidden]) ~ footer .lab { display:inline }
+#settings:not([hidden]) ~ footer { padding-block:8px; font-size:13px }

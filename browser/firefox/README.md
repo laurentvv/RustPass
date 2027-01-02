@@ -48,8 +48,11 @@ unsupported. Exact site matches sort first after explicit search.
 4. In Vault settings → Browser, enable Vault search for this pairing,
    apply and save. Open an ordinary HTTPS page such as https://example.org/
    and open the toolbar popup. Type a synthetic entry title in the focused
-   field. Only the first nonblank input requests a listing. Further edits
-   filter locally. Clearing the field hides all results.
+   field. Opening the popup does not fetch entries. Typing or
+   explicitly choosing This site or All logins requests the opt-in metadata
+   listing. This site filters it by exact origin. Further edits filter locally.
+   Clearing the field hides results. Select an account icon to star it for
+   this popup only. Closing the popup or losing the session clears favorites.
    Verify that no username, password or saved URL path appears. Confirm that
    switching tabs clears the list, HTTP is refused, and disabling consent
    blocks further searches. The localhost Orbit lab is a separate build.
