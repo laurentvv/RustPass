@@ -313,11 +313,14 @@ pub(crate) fn save_association(
         .get(BROWSER_ASSOC_KEY)
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_default();
+    let mut settings = serde_json::Map::new();
+    let created = crate::timestamp::Timestamp::now().iso8601();
+    settings.insert("created_at".into(), Value::String(created));
     map.insert(
         id.to_string(),
         StoredAssociation {
             endpoint: endpoint.map(str::to_owned),
-            settings: Default::default(),
+            settings,
             name: name.to_string(),
             key: b64(key),
         },

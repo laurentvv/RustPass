@@ -192,6 +192,13 @@ impl BrowserServerState {
         }
     }
 
+    pub(super) fn invalidate_after_revocation(&mut self) {
+        // Legacy channels can authorize keyless requests. Drop their shared receiver
+        // and pending prompts, then let sync start fresh listeners on the next frame.
+        self.stop();
+        self.attempted_start = false;
+    }
+
     pub(super) fn has_prompt(&self) -> bool {
         !self.prompts.is_empty()
     }
@@ -1246,6 +1253,32 @@ mod tests {
     use crypto_box::aead::Aead;
     use crypto_box::{SalsaBox, SecretKey};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn browser_revoke_detaches_old_channels_and_cancels_prompts() {
+        let (tx, rx) = mpsc::channel();
+        let mut state = BrowserServerState {
+            attempted_start: true,
+            rx: Some(rx),
+            ..Default::default()
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        state.prompts.push_back(ActiveBrowserPrompt::ApproveLogins {
+            origin: "https://example.test".into(),
+            candidates: Vec::new(),
+            reply_tx: reply_tx.clone(),
+        });
+        state.invalidate_after_revocation();
+        assert!(!state.attempted_start);
+        assert!(!state.has_prompt());
+        assert_eq!(reply_rx.try_recv().unwrap()["errorCode"], "7");
+        let request = IncomingBrowserRequest {
+            inner: json!({"action": "get-totp"}),
+            firefox: None,
+            reply_tx,
+        };
+        assert!(tx.send(request).is_err());
+    }
 
     #[test]
     fn gui_ipc_nacl_associate_and_get_logins_with_remember_roundtrip() {

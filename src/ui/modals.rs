@@ -1883,9 +1883,16 @@ impl DbSettingsModal {
         false
     }
 
+    pub(crate) fn revoked_legacy_browser(&self) -> bool {
+        self.browser_draft
+            .connections
+            .iter()
+            .any(|c| !c.firefox && c.revoke)
+    }
+
     fn connections_page(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &Texts) {
         let draft = &mut self.browser_draft;
-        let count = draft.connections.len() + draft.legacy.len();
+        let count = draft.connections.len();
         if count == 0 {
             ui.label(RichText::new(t.dbs_connections_empty).color(palette.text_muted));
             return;
@@ -1913,14 +1920,26 @@ impl DbSettingsModal {
                         let name = semibold_text(label, 14.5).color(palette.text_primary);
                         ui.add(egui::Label::new(name).truncate())
                             .on_hover_text(&connection.name);
-                        let info = format!("Firefox  ·  ID {id:.8}");
+                        let kind = if connection.firefox {
+                            "Firefox"
+                        } else {
+                            "KeePassXC-Browser"
+                        };
+                        let paired = match connection.created {
+                            Some(time) => {
+                                let stamp = format!("{} UTC", time.date_and_minutes());
+                                fill(t.dbs_paired_at, &[&stamp])
+                            }
+                            None => t.dbs_paired_unknown.to_owned(),
+                        };
+                        let info = format!("{kind}  ·  ID {id:.8}  ·  {paired}");
                         ui.label(RichText::new(info).size(12.5).color(palette.text_muted))
                             .on_hover_text(id);
                     });
                 });
                 if connection.revoke {
                     ui.colored_label(palette.warning, t.dbs_connections_hint);
-                } else {
+                } else if connection.firefox {
                     switch(
                         ui,
                         &mut connection.enabled,
@@ -1930,14 +1949,6 @@ impl DbSettingsModal {
                     );
                 }
             });
-        }
-        for (id, name) in &draft.legacy {
-            card_divider(ui, palette);
-            let label = connection_label(name, id);
-            ui.label(semibold_text(label, 14.5).color(palette.text_primary));
-            let info = format!("KeePassXC-Browser  ·  ID {id:.8}");
-            ui.label(RichText::new(info).size(12.5).color(palette.text_muted))
-                .on_hover_text(id);
         }
     }
 
