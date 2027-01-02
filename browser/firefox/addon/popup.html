@@ -1,18 +1,36 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>RustPass</title>
+<title>RustPass Browser</title>
 <link rel="stylesheet" href="popup.css">
-<header><img src="icon.svg" alt="" width="28" height="28">RustPass</header>
-<main>
-  <strong role="status">Connecting…</strong>
-  <p></p>
-  <button hidden></button>
-  <section hidden>
-    <input type="search" placeholder="Search vault…" aria-label="Search vault" autocomplete="off" spellcheck="false">
-    <div id="summary" aria-live="polite"></div>
-    <ul></ul>
+<header><img src="icon.svg" alt="" width="32" height="32">RustPass
+  <small id="badge" role="status">Checking</small>
+  <button id="settings-toggle" aria-label="Settings" title="Settings" aria-controls="settings" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 2h4l.6 2.4 2 .9 2.2-1.2 2.7 3.5-1.8 1.9.4 2.1 2 1.5-1.4 4.1-2.6-.1-1.6 1.6-.3 2.5-4.2.8-1.3-2.2-2.2-.5-2.1 1.4-3.1-3 1.3-2.2-.6-2.1L2 12V8l2.6-.3L6 6l-.3-2 3-1z"/><circle cx="12" cy="12" r="3.4"/></svg>
+  </button>
+</header>
+<main id="home">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v6q0 6 9 10 9-4 9-10V6z"/><path id="mark" d="M8 12h8"/></svg>
+  <h1 id="title">Connecting to RustPass…</h1>
+  <p id="detail">Checking the local desktop connection.</p>
+  <section id="search" hidden>
+    <div id="site"></div>
+    <input id="query" type="search" placeholder="Search accounts" aria-label="Search accounts" autocomplete="off" spellcheck="false">
+    <div id="matches" role="status"></div>
+    <div id="results" role="group" aria-label="Vault results"></div>
   </section>
+  <p id="notice" role="status"></p>
+  <button id="pair" hidden>Pair</button>
 </main>
+<section id="settings" hidden>
+  <button id="back">← Back</button>
+  <h1>Settings</h1>
+  <h2>Vault search</h2>
+  <p>Manage search access or revoke this pairing in RustPass under Vault settings → Browser.</p>
+  <h2>Fill once</h2>
+  <p>Confirm each fill in RustPass. Check the saved site and current page before approving.</p>
+  <button id="check">Check connection</button>
+</section>
+<footer><span>Firefox lab · Test vaults only</span><button id="retry" hidden>Reconnect</button></footer>
 <script src="popup.js"></script>
 </html>

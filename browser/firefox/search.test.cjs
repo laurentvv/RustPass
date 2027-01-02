@@ -78,7 +78,7 @@ test("popup filters locally and clears results when the connection drops",()=>{
     postMessage:msg=>sent.push(msg)
   };
   function element(){
-    return {dataset:{},children:[],value:"",focus(){this.focused=true;},addEventListener(k,f){this[k]=f;},
+    return {dataset:{},children:[],value:"",setAttribute(k,v){this[k]=v;},focus(){this.focused=true;},addEventListener(k,f){this[k]=f;},
       replaceChildren(){this.children=[];},append(...items){this.children.push(...items);}};
   }
   const document={
@@ -92,10 +92,17 @@ test("popup filters locally and clears results when the connection drops",()=>{
   });
   receive("connected");
   assert.deepEqual(sent,[]);
-  const input=nodes.get("input"), list=nodes.get("ul");
-  assert.equal(nodes.get("button").hidden,true);
-  assert.equal(nodes.get("section").hidden,false);
+  const input=nodes.get("#query"), list=nodes.get("#results");
+  assert.equal(nodes.get("#pair").hidden,true);
+  assert.equal(nodes.get("#search").hidden,false);
   assert.equal(input.focused,true);
+  assert.equal(nodes.get("#badge").textContent,"Connected");
+  nodes.get("#settings").hidden=true;
+  nodes.get("#settings-toggle").onclick();
+  assert.equal(nodes.get("#home").hidden,true);
+  nodes.get("#back").onclick();
+  assert.equal(nodes.get("#home").hidden,false);
+  assert.deepEqual(sent,[]);
   input.value=" ";
   input.input();
   assert.deepEqual(sent,[]);
@@ -106,6 +113,7 @@ test("popup filters locally and clears results when the connection drops",()=>{
   input.input();
   assert.deepEqual(sent,["search"]);
   receive({kind:"listing",origin:row.url,rows:[row,{...row,title:"<img>",uuid:"b".repeat(32)}]});
+  assert.equal(nodes.get("#site").textContent,row.url);
   assert.equal(input.value,"orb");
   assert.equal(list.children.length,1);
   input.value="";
@@ -127,10 +135,29 @@ test("popup filters locally and clears results when the connection drops",()=>{
   receive({kind:"listing",origin:row.url,rows:[row]});
   assert.equal(list.children.length,0);
   assert.deepEqual(sent,["search","search"]);
+  receive({kind:"clear"});
+  input.value="orb";
+  input.input();
+  const second = {...row,uuid:"b".repeat(32)};
+  receive({kind:"listing",origin:row.url,rows:[row,second]});
+  const choice = list.children[1];
+  assert.equal(choice.children[1].children[1].textContent,"· bbbbbbbb");
+  assert.equal(choice.children[2].textContent,"Fill once…");
+  choice.onclick();
+  assert.equal(sent.length,4);
+  assert.equal(sent[3].kind,"fill");
+  assert.equal(sent[3].uuid,second.uuid);
+  assert.equal(list.children.length,0);
+  receive({kind:"fillFailed"});
+  assert.equal(nodes.get("#search").hidden,false);
+  receive("unpaired");
+  assert.equal(nodes.get("#pair").hidden,false);
+  assert.equal(nodes.get("#search").hidden,true);
   disconnect();
+  assert.equal(nodes.get("#retry").hidden,false);
   assert.equal(list.children.length,0);
   assert.equal(input.value,"");
-  assert.equal(nodes.get("section").hidden,true);
+  assert.equal(nodes.get("#search").hidden,true);
 });
 
 async function setupFill() {

@@ -1,21 +1,46 @@
 "use strict";
 const messages = {
-  connecting: ["Connecting…", "Checking the active vault."],
-  offline: ["Disconnected", "Open RustPass and enable browser integration.", "Reconnect"],
-  locked: ["Vault locked", "Unlock your vault in RustPass.", "Check again"],
-  unpaired: ["Pair Firefox", "Connect this Firefox profile to the active vault.", "Pair"],
-  revoked: ["Pairing expired", "Pair again to use the active vault.", "Pair"],
-  approving: ["Waiting for approval", "Review the pairing request in RustPass."],
-  connected: ["Connected", ""],
-  storage: ["Pairing unavailable", "Check local storage permissions in Firefox.", "Retry"]
+  connecting:["Checking","Connecting to RustPass…","Checking the local desktop connection."],
+  offline:["Offline","Proxy cannot reach RustPass","Open RustPass and enable browser integration.","Reconnect"],
+  locked:["Locked","Vault locked","Unlock your vault in RustPass.","Check again"],
+  unpaired:["Unpaired","Pair a disposable test vault","Use synthetic data only. Approve pairing in RustPass, then enable Vault search under Vault settings → Browser.","Pair"],
+  revoked:["Unpaired","Pairing expired","Pair again to use the active vault.","Pair"],
+  approving:["Waiting","Waiting for approval","Review the pairing request in RustPass."],
+  connected:["Connected","",""],
+  storage:["Offline","Pairing unavailable","Check local storage permissions in Firefox.","Retry"]
 };
 const port = browser.runtime.connect({name:"status"});
-const button = document.querySelector("button");
-const section = document.querySelector("section");
-const field = document.querySelector("input");
-const list = document.querySelector("ul");
-const summary = document.querySelector("#summary");
-const hint = document.querySelector("p");
+const node = id => document.querySelector("#" + id);
+const section = node("search"), field = node("query"), list = node("results");
+const summary = node("matches"), hint = node("notice"), site = node("site");
+const home = node("home"), badge = node("badge"), settings = node("settings");
+const gear = node("settings-toggle"), retry = node("retry"), pair = node("pair");
+let revision = 0;
+function showSettings(open) {
+  home.hidden = open;
+  settings.hidden = !open;
+  gear.setAttribute("aria-expanded", String(open));
+  if (open) node("back").focus();
+  else if (!section.hidden) field.focus();
+  else gear.focus();
+}
+gear.onclick = () => showSettings(settings.hidden);
+node("back").onclick = () => showSettings(false);
+pair.onclick = () => port.postMessage("pair");
+retry.onclick = () => port.postMessage("retry");
+node("check").onclick = () => { showSettings(false); retry.onclick(); };
+
+// A display hint only. The background verifies the document independently.
+async function displaySite(version) {
+  try {
+    const [tab] = await browser.tabs.query({active:true,currentWindow:true});
+    if (version !== revision || site.textContent) return;
+    const url = new URL(tab.url);
+    if (url.protocol === "https:" && !url.username && !url.password && !url.hostname.endsWith(".")) {
+      site.textContent = url.origin;
+    } else site.textContent = "Open a secure HTTPS page";
+  } catch { /* Restricted browser pages may have no accessible URL. */ }
+}
 let rows = null, pending = false;
 function reset() {
   rows = null;
@@ -24,7 +49,9 @@ function reset() {
   list.replaceChildren();
   section.hidden = true;
   summary.textContent = "";
-  button.disabled = false;
+  revision++;
+  site.textContent = "";
+  hint.textContent = "";
 }
 function filter() {
   const q = field.value.trim().toLowerCase();
@@ -38,14 +65,19 @@ function filter() {
     matches.length ? "Vault results · " + matches.length : "No matching accounts";
   list.replaceChildren();
   for (const row of matches.slice(0,100)) {
-    const item = document.createElement("li");
+    const item = document.createElement("button");
     const name = document.createElement("bdi");
-    const detail = document.createElement("small");
+    const detail = document.createElement("span");
+    const address = document.createElement("em");
+    const id = document.createElement("code");
     name.textContent = row.title;
-    detail.textContent = (row.url || "No saved address") + " · " + row.uuid.slice(0,8);
-    const fill = document.createElement("button");
+    address.textContent = row.url || "No saved address";
+    id.textContent = "· " + row.uuid.slice(0,8);
+    detail.append(address, id);
+    item.title = row.title + "\n" + address.textContent + " " + id.textContent;
+    const fill = document.createElement("b");
     fill.textContent = "Fill once…";
-    fill.onclick = () => {
+    item.onclick = () => {
       port.postMessage({kind:"fill",uuid:row.uuid});
       reset();
       hint.textContent = "Checking the login form…";
@@ -70,7 +102,7 @@ function render(state) {
     return;
   }
   if (state?.kind === "fillFailed") {
-    if (document.querySelector("strong").dataset.state !== "connected") return;
+    if (badge.dataset.state !== "connected") return;
     reset();
     render("connected");
     hint.textContent = "Nothing filled. Check the login form and try again.";
@@ -79,8 +111,8 @@ function render(state) {
   if (state?.kind === "listing" && pending) {
     pending = false;
     rows = state.rows.sort((a,b) => Number(b.url === state.origin) - Number(a.url === state.origin));
-    hint.textContent = state.origin;
-    button.hidden = true;
+    revision++;
+    site.textContent = state.origin;
     section.hidden = false;
     filter();
     return;
@@ -95,21 +127,23 @@ function render(state) {
   if (state?.kind === "clear") { reset(); state = "connected"; }
   if (!Object.hasOwn(messages,state) || (state === "connected" && section.hidden === false)) return;
   reset();
-  const [title, text, action] = messages[state];
-  const status = document.querySelector("strong");
-  status.dataset.state = state;
-  status.textContent = title;
-  document.querySelector("p").textContent = text;
-  button.hidden = !action;
-  button.textContent = action || "";
-  button.onclick = action ? () => port.postMessage(action === "Pair" ? "pair" : "retry") : null;
+  const [label,title,detail,action] = messages[state];
+  badge.dataset.state = home.dataset.state = state;
+  badge.textContent = label;
+  node("title").textContent = title;
+  node("detail").textContent = detail;
+  node("title").hidden = node("detail").hidden = state === "connected";
+  pair.hidden = action !== "Pair";
+  retry.hidden = !action || action === "Pair";
+  retry.textContent = action || "";
   if (state === "connected") {
     section.hidden = false;
-    field.focus();
+    displaySite(revision);
+    if (!home.hidden) field.focus();
   }
 }
 port.onMessage.addListener(render);
 port.onDisconnect.addListener(() => {
   render("offline");
-  button.onclick = () => location.reload();
+  retry.onclick = () => location.reload();
 });
