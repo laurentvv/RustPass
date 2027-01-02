@@ -3,7 +3,7 @@ const messages = {
   connecting:["Checking","Connecting to RustPass…","Checking the local desktop connection."],
   offline:["Offline","Proxy cannot reach RustPass","Open RustPass and enable browser integration.","Reconnect"],
   locked:["Locked","Vault locked","Unlock your vault in RustPass.","Check again"],
-  unpaired:["Unpaired","Pair a disposable test vault","Use synthetic data only. Approve pairing in RustPass, then enable Vault search under Vault settings → Browser.","Pair"],
+  unpaired:["Unpaired","Pair Firefox","Connect this Firefox profile to the active vault. Vault search can be enabled per pairing in RustPass under Vault settings → Browser.","Pair"],
   revoked:["Unpaired","Pairing expired","Pair again to use the active vault.","Pair"],
   approving:["Waiting","Waiting for approval","Review the pairing request in RustPass."],
   connected:["Connected","",""],
