@@ -3,13 +3,9 @@
 // Only the toolbar receives metadata. The page probe exchanges a random challenge only.
 function createVaultSearch(api, prepare = globalThis.prepareLogin) {
   let pendingFill;
-  // Transient diagnostic for the next toolbar opening. Never record page or vault data.
+  // Internal stop reason only. Never record page or vault data.
   let lastFailure;
-  function markFailure(text) {
-    api.action?.setBadgeText({text}).catch(() => {});
-  }
   function takeFailure() {
-    markFailure("");
     const code = lastFailure;
     lastFailure = undefined;
     return code;
@@ -75,9 +71,16 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       try { view.postMessage({kind:"clear"}); } catch {}
     }
   }
-  async function confirmSelection(job) {
+  async function confirmSelection(job, reportedSwitch) {
     try {
-      const tabs = await api.tabs.query({active:true,windowId:job.window});
+      const [tabs, original] = await Promise.all([
+        api.tabs.query({active:true,windowId:job.window}),
+        reportedSwitch ? api.tabs.get(job.tab) : undefined
+      ]);
+      if (reportedSwitch && (!original?.active || original.id !== job.tab ||
+          original.windowId !== job.window || original.url !== job.url)) {
+        return job.stop("original tab deactivated");
+      }
       if (tabs.length !== 1 || tabs[0].id !== job.tab || tabs[0].windowId !== job.window ||
           tabs[0].url !== job.url) job.stop("active tab changed");
     } catch {
@@ -88,17 +91,24 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
   }
   api.tabs.onActivated.addListener(info => {
     const job = pendingFill;
-    if (job && info?.tabId === job.tab && info.windowId === job.window) return;
+    if (job && info?.tabId === job.tab && info.windowId === job.window) {
+      // A switch away and back can finish before the asynchronous snapshot.
+      if (job.activation || (job.departure !== undefined && info.previousTabId === job.departure)) {
+        invalidate(undefined, "original tab deactivated");
+      }
+      return;
+    }
     if (job?.reviewing && info?.windowId === job.window) {
-      if (info.previousTabId === job.tab) return invalidate(undefined, "original tab deactivated");
+      const reportedSwitch = info.previousTabId === job.tab;
+      if (reportedSwitch) job.departure = info.tabId;
       if (!Number.isInteger(info.tabId) || info.tabId < 0 || job.activation ||
           !Number.isInteger(info.previousTabId) || info.previousTabId < 0) {
         return invalidate(undefined, "tab change unverified");
       }
-      // Neither side of this activation names our tab. Only tolerate a stale
-      // report if Firefox independently confirms the original selection.
+      // Check the requesting window directly, even when Firefox is not focused.
+      // Do not deliver while either snapshot is outstanding.
       clearListings();
-      job.activation = Promise.resolve().then(() => confirmSelection(job));
+      job.activation = Promise.resolve().then(() => confirmSelection(job, reportedSwitch));
       return;
     }
     // A different window has its own active tab. Its activation says nothing
@@ -206,13 +216,11 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
     const job = {...listing.target, token:crypto.randomUUID()};
     pendingFill = job;
     lastFailure = undefined;
-    markFailure("");
     let stage = "document";
     const live = () => pendingFill === job;
     job.stop = reason => {
       if (!live()) return;
       lastFailure = reason;
-      markFailure("!");
       pendingFill = undefined;
       job.signal?.(false);
       job.resume?.();
@@ -288,7 +296,7 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       job.port.postMessage({kind:"insert",login:row.login,password:row.password});
     } catch {
       job.stop(stage);
-      try { view.postMessage({kind:"fillFailed",code:lastFailure}); } catch {}
+      fail();
     }
   }
   return {run, clear, invalidate, attach, fill, takeFailure};

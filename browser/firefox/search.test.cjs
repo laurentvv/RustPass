@@ -105,11 +105,6 @@ test("popup filters locally and clears results when the connection drops",()=>{
   assert.equal(nodes.get("#search").hidden,false);
   assert.equal(input.focused,true);
   assert.equal(nodes.get("#badge").textContent,"Connected");
-  receive({kind:"fillStatus",code:"original tab deactivated"});
-  assert.equal(nodes.get("#fill-alert").hidden,false);
-  assert.match(nodes.get("#fill-message").textContent,/tab switch/);
-  nodes.get("#dismiss-fill").onclick();
-  assert.equal(nodes.get("#fill-alert").hidden,true);
   nodes.get("#settings").hidden=true;
   nodes.get("#settings-toggle").onclick();
   assert.equal(nodes.get("#home").hidden,true);
@@ -304,6 +299,37 @@ test("check unrelated activation reports against the requesting window before de
   }
 });
 
+test("focus reports alone do not shorten a 60 second desktop review",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout"]});
+  const f = await setupFill();
+  f.api.tabs.get = async id => ({...f.tab,id,active:true});
+  let alive;
+  await f.search.fill(f.view,row.uuid,async(_,live)=>{
+    for (let i=0;i<59;i++) {
+      f.events.focus(-1);
+      f.events.switch({windowId:4,previousTabId:7,tabId:8});
+      await new Promise(resolve=>setImmediate(resolve));
+      f.events.focus(4);
+      t.mock.timers.tick(1000);
+    }
+    alive = live();
+    return {success:"true",entries:[synthetic]};
+  });
+  assert.equal(alive,true);
+  assert.equal(f.inserted.length,1);
+});
+
+test("real tab changes stop the job even while Firefox lacks focus",async()=>{
+  const f = await setupFill();
+  f.api.tabs.get = async()=>({...f.tab,active:false});
+  await f.search.fill(f.view,row.uuid,async()=>{
+    f.events.focus(-1);
+    f.events.switch({windowId:4,previousTabId:7,tabId:8});
+    return {success:"true",entries:[synthetic]};
+  });
+  assert.deepEqual(f.inserted,[]);
+});
+
 test("a reported switch away from the target cancels even on immediate return",async()=>{
   const f = await setupFill();
   const badges = [];
@@ -314,9 +340,9 @@ test("a reported switch away from the target cancels even on immediate return",a
     return {success:"true",entries:[synthetic]};
   });
   assert.deepEqual(f.inserted,[]);
-  assert.equal(badges.at(-1),"!");
+  assert.deepEqual(badges,[]);
   assert.equal(f.search.takeFailure(),"original tab deactivated");
-  assert.equal(badges.at(-1),"");
+  assert.deepEqual(badges,[]);
 });
 
 test("Spaces focus detour waits for the original window without retargeting",async()=>{

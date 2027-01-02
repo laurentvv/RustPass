@@ -83,6 +83,3 @@ footer { padding-block:10px; font-size:12px }
 .lab,#settings:not([hidden]) ~ footer .vault,#settings:not([hidden]) ~ footer #retry { display:none }
 #settings:not([hidden]) ~ footer .lab { display:inline }
 #settings:not([hidden]) ~ footer { padding-block:8px; font-size:13px }
-
-#fill-alert { display:flex; align-items:center; gap:8px; padding:8px 12px 8px 16px; border-top:1px solid #425143; background:#263329; color:#ffe2ab; font-size:13px; line-height:1.4 }
-#dismiss-fill { margin-left:auto; padding:4px 8px; color:inherit; font-size:18px }
