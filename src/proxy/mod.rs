@@ -172,13 +172,12 @@ impl BrowserChannel {
                     Ok(mut inner) => {
                         let inner_action =
                             inner.get("action").and_then(Value::as_str).unwrap_or("");
-                        if firefox
-                            && (inner_action != action
-                                || !matches!(
-                                    inner_action,
-                                    "get-databasehash" | "associate" | "test-associate"
-                                ))
-                        {
+                        let permitted = match inner_action {
+                            "get-databasehash" | "associate" | "test-associate" => true,
+                            "get-database-entries" => self.associated,
+                            _ => false,
+                        };
+                        if firefox && (inner_action != action || !permitted) {
                             return json!({"action":action,"error":"Unsupported action","errorCode":"15"});
                         }
                         // `get-totp` carries no association keys on the wire, so it is gated on the
@@ -1434,7 +1433,7 @@ mod tests {
     }
 
     #[test]
-    fn firefox_dispatch_is_connection_only_even_with_a_mismatched_envelope() {
+    fn firefox_dispatch_checks_the_envelope_and_verification() {
         use crypto_box::aead::Aead;
         let client = SecretKey::from([0x31; 32]);
         let mut channel = BrowserChannel::new();
@@ -1447,7 +1446,9 @@ mod tests {
         let server = &channel.server.as_ref().unwrap().public;
         let cipher = SalsaBox::new(server, &client);
         for (outer, inner) in [
+            ("get-database-entries", "get-database-entries"),
             ("associate", "associate"),
+            ("get-database-entries", "get-database-entries"),
             ("get-databasehash", "get-databasehash"),
             ("test-associate", "test-associate"),
             ("associate", "get-logins"),
@@ -1466,13 +1467,15 @@ mod tests {
                     .unwrap(),
             );
             let request = json!({"action":outer,"nonce":b64(&nonce),"message":b64(&frame)});
+            let verified = channel.associated;
             let mut dispatched = false;
             let reply = channel.handle_on_endpoint(&request, true, |_| {
                 dispatched = true;
                 json!({"success":"true"})
             });
             let allowed = outer == inner
-                && matches!(inner, "associate" | "get-databasehash" | "test-associate");
+                && (matches!(inner, "associate" | "get-databasehash" | "test-associate")
+                    || (verified && inner == "get-database-entries"));
             assert_eq!(dispatched, allowed);
             if allowed {
                 assert_eq!(

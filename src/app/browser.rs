@@ -262,6 +262,14 @@ impl RustPassApp {
 
         let endpoint = req.firefox.as_ref().map(|_| FIREFOX);
         match action {
+            "get-database-entries" if req.firefox.is_some() => {
+                let db = self.active_session().and_then(|s| s.db.as_ref());
+                let response = match (&req.firefox, db) {
+                    (Some(peer), Some(db)) => peer.list(db, &req.inner),
+                    _ => json!({"error":"Database not opened","errorCode":"1"}),
+                };
+                let _ = req.reply_tx.send(response);
+            }
             "get-databasehash" => {
                 let resp = match self.active_session().and_then(|s| s.db.as_ref()) {
                     Some(db) => json!({

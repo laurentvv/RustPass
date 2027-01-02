@@ -1,4 +1,6 @@
 //! An independent listener. A client cannot select this policy in a JSON field.
+mod search;
+
 use super::{
     BrowserChannel, IncomingBrowserRequest, IpcEndpoint, IpcServer, egui, mpsc, read_ipc_json,
     write_ipc_json,
@@ -99,6 +101,13 @@ impl Peer {
     pub(super) fn verify(&self, db: &Database, id: &str, key: &str) -> bool {
         self.live() && self.session.verify(db, id, key)
     }
+    pub(super) fn list(&self, db: &Database, request: &serde_json::Value) -> serde_json::Value {
+        if !self.live() {
+            return serde_json::json!({"error":"Disconnected","errorCode":"15"});
+        }
+        search::list(&self.session, db, request)
+    }
+
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.stream.disconnect_server();
