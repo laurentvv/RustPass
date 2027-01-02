@@ -151,6 +151,7 @@ function filter() {
     fill.setAttribute("aria-label","Fill once: " + row.title + " " + row.uuid.slice(0,8));
     fill.textContent = "Fill once…";
     fill.onclick = () => {
+      fillAlert.hidden = true;
       port.postMessage({kind:"fill",uuid:row.uuid});
       reset();
       hint.textContent = "Checking the login form…";
@@ -167,8 +168,32 @@ field.addEventListener("input", () => {
   requestListing();
   filter();
 });
+const fillAlert = node("fill-alert");
+node("dismiss-fill").onclick = () => { fillAlert.hidden = true; };
+function explainStop(code) {
+  let message;
+  switch (code) {
+    case "original tab deactivated": case "active tab changed": case "tab in original window":
+      message = "Firefox reported a tab switch. Return to the login tab and try again."; break;
+    case "tab": case "tab moved": case "tab change unverified": case "closed":
+      message = "The original tab could not be verified. Open the login page and try again."; break;
+    case "window": case "visibility":
+      message = "Return to the original Firefox window within 12 seconds of approval."; break;
+    case "approval expired (60 s)":
+      message = "Approval expired. Try again and confirm within 60 seconds."; break;
+    case "cancelled":
+      message = "The request was cancelled in RustPass."; break;
+    case "connection": case "desktop":
+      message = "Check that RustPass is connected and the vault is unlocked."; break;
+    default:
+      message = "The login form could not be verified. Check the page and try again.";
+  }
+  node("fill-message").textContent = "Fill stopped. " + message;
+  fillAlert.hidden = false;
+}
 function render(state) {
   if (state?.kind === "fillStatus") {
+    explainStop(state.code);
     const label = document.createElement("p");
     label.textContent = "Last fill stopped · " + state.code;
     settings.append(label);
@@ -179,10 +204,11 @@ function render(state) {
     return;
   }
   if (state?.kind === "fillFailed") {
+    explainStop(state.code);
     if (badge.dataset.state !== "connected") return;
     reset();
     render("connected");
-    hint.textContent = "Nothing filled. Check the login form and try again.";
+
     return;
   }
   if (state?.kind === "listing" && pending) {

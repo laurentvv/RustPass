@@ -105,6 +105,11 @@ test("popup filters locally and clears results when the connection drops",()=>{
   assert.equal(nodes.get("#search").hidden,false);
   assert.equal(input.focused,true);
   assert.equal(nodes.get("#badge").textContent,"Connected");
+  receive({kind:"fillStatus",code:"original tab deactivated"});
+  assert.equal(nodes.get("#fill-alert").hidden,false);
+  assert.match(nodes.get("#fill-message").textContent,/tab switch/);
+  nodes.get("#dismiss-fill").onclick();
+  assert.equal(nodes.get("#fill-alert").hidden,true);
   nodes.get("#settings").hidden=true;
   nodes.get("#settings-toggle").onclick();
   assert.equal(nodes.get("#home").hidden,true);
@@ -264,6 +269,54 @@ test("repeated Spaces changes can activate tabs in other windows during review",
   });
   assert.equal(pending,true);
   assert.equal(f.inserted.length,1);
+});
+
+test("check unrelated activation reports against the requesting window before delivery",async()=>{
+  for (const mode of ["stale","active","missing","error","switch back","disconnect"]) {
+    const f = await setupFill();
+    let release;
+    const query = f.api.tabs.query;
+    const waiting = f.search.fill(f.view,row.uuid,async()=>{
+      f.api.tabs.query = options => {
+        if (options.windowId !== 4 || !options.active) return query(options);
+        return new Promise((resolve,reject)=>{
+          release = () => {
+            if (mode === "error") reject(Error("closed"));
+            else if (mode === "missing") resolve([]);
+            else resolve([{...f.tab,id:mode === "active" ? 8 : 7}]);
+          };
+        });
+      };
+      f.events.switch({windowId:4,previousTabId:9,tabId:8});
+      return {success:"true",entries:[synthetic]};
+    });
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(f.inserted,[]);
+    assert.equal(typeof release,"function");
+    if (mode === "switch back") {
+      f.events.switch({windowId:4,previousTabId:7,tabId:8});
+      f.events.switch({windowId:4,previousTabId:8,tabId:7});
+    }
+    if (mode === "disconnect") f.search.invalidate();
+    release();
+    await waiting;
+    assert.equal(f.inserted.length,mode === "stale" ? 1 : 0,mode);
+  }
+});
+
+test("a reported switch away from the target cancels even on immediate return",async()=>{
+  const f = await setupFill();
+  const badges = [];
+  f.api.action = {setBadgeText:async({text})=>badges.push(text)};
+  await f.search.fill(f.view,row.uuid,async()=>{
+    f.events.switch({windowId:4,previousTabId:7,tabId:8});
+    f.events.switch({windowId:4,previousTabId:8,tabId:7});
+    return {success:"true",entries:[synthetic]};
+  });
+  assert.deepEqual(f.inserted,[]);
+  assert.equal(badges.at(-1),"!");
+  assert.equal(f.search.takeFailure(),"original tab deactivated");
+  assert.equal(badges.at(-1),"");
 });
 
 test("Spaces focus detour waits for the original window without retargeting",async()=>{

@@ -5,7 +5,11 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
   let pendingFill;
   // Transient diagnostic for the next toolbar opening. Never record page or vault data.
   let lastFailure;
+  function markFailure(text) {
+    api.action?.setBadgeText({text}).catch(() => {});
+  }
   function takeFailure() {
+    markFailure("");
     const code = lastFailure;
     lastFailure = undefined;
     return code;
@@ -71,9 +75,32 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       try { view.postMessage({kind:"clear"}); } catch {}
     }
   }
+  async function confirmSelection(job) {
+    try {
+      const tabs = await api.tabs.query({active:true,windowId:job.window});
+      if (tabs.length !== 1 || tabs[0].id !== job.tab || tabs[0].windowId !== job.window ||
+          tabs[0].url !== job.url) job.stop("active tab changed");
+    } catch {
+      job.stop("tab change unverified");
+    } finally {
+      job.activation = undefined;
+    }
+  }
   api.tabs.onActivated.addListener(info => {
     const job = pendingFill;
     if (job && info?.tabId === job.tab && info.windowId === job.window) return;
+    if (job?.reviewing && info?.windowId === job.window) {
+      if (info.previousTabId === job.tab) return invalidate(undefined, "original tab deactivated");
+      if (!Number.isInteger(info.tabId) || info.tabId < 0 || job.activation ||
+          !Number.isInteger(info.previousTabId) || info.previousTabId < 0) {
+        return invalidate(undefined, "tab change unverified");
+      }
+      // Neither side of this activation names our tab. Only tolerate a stale
+      // report if Firefox independently confirms the original selection.
+      clearListings();
+      job.activation = Promise.resolve().then(() => confirmSelection(job));
+      return;
+    }
     // A different window has its own active tab. Its activation says nothing
     // about the selected tab in the window that requested desktop approval.
     if (job?.reviewing && Number.isInteger(info?.windowId) && info.windowId >= 0 &&
@@ -179,11 +206,13 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
     const job = {...listing.target, token:crypto.randomUUID()};
     pendingFill = job;
     lastFailure = undefined;
+    markFailure("");
     let stage = "document";
     const live = () => pendingFill === job;
     job.stop = reason => {
       if (!live()) return;
       lastFailure = reason;
+      markFailure("!");
       pendingFill = undefined;
       job.signal?.(false);
       job.resume?.();
@@ -228,10 +257,20 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
         Object.keys(row).sort().join(",") === "login,password,uuid");
       job.reviewing = false;
       const until = Date.now() + 12000;
+      if (job.activation) {
+        stage = "tab change unverified";
+        let timer;
+        const timeout = new Promise(resolve => {
+          timer = setTimeout(resolve, 12000);
+        });
+        await Promise.race([job.activation, timeout]);
+        clearTimeout(timer);
+        check(live() && !job.activation && Date.now() < until);
+      }
       if (job.away) {
         stage = "window";
         await new Promise(resolve => {
-          const timer = setTimeout(resolve, 12000);
+          const timer = setTimeout(resolve, until - Date.now());
           job.resume = () => { clearTimeout(timer); resolve(); };
         });
         job.resume = undefined;
@@ -249,7 +288,7 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       job.port.postMessage({kind:"insert",login:row.login,password:row.password});
     } catch {
       job.stop(stage);
-      fail();
+      try { view.postMessage({kind:"fillFailed",code:lastFailure}); } catch {}
     }
   }
   return {run, clear, invalidate, attach, fill, takeFailure};
