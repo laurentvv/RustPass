@@ -18,7 +18,7 @@ use crate::proxy::{
 use crate::proxy::{FIREFOX, save_association, verify_association_for};
 use crate::totp::TotpConfig;
 use crate::ui::vectors::{Icon, draw_icon};
-use crate::ui::widgets::{modal_dialog, primary_button, secondary_button};
+use crate::ui::widgets::{form_dialog, modal_dialog, primary_button, secondary_button};
 use eframe::egui::{self, Align, Layout, RichText};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -774,10 +774,13 @@ impl RustPassApp {
                 }
                 let mut allow = false;
                 let mut cancel = false;
-                let ((), dismissed) = modal_dialog(
+                // Activating RustPass from Firefox can click the backdrop. Only an
+                // explicit dismissal should cancel the prompt while the peer is live.
+                let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                let ((), closed) = form_dialog(
                     ctx,
                     "firefox_fill_once",
-                    t.fx_fill_title,
+                    (t.fx_fill_title, t.cancel),
                     500.0,
                     &palette,
                     |ui| {
@@ -810,7 +813,7 @@ impl RustPassApp {
                         });
                     },
                 );
-                if dismissed || cancel || window.expired() {
+                if closed || escape || cancel || window.expired() {
                     reply_rejected(prompt);
                 } else if allow {
                     // The prompt has been popped. Never requeue after an approval attempt.
