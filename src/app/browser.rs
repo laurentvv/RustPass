@@ -282,11 +282,11 @@ impl RustPassApp {
                 let mut autosave_after = false;
                 let resp = match self.active_session().and_then(|s| s.db.as_ref()) {
                     Some(db) => {
-                        let ok = verify_association_for(db, id, key, endpoint);
+                        let ok = match &req.firefox {
+                            Some(peer) => peer.verify(db, id, key),
+                            None => verify_association_for(db, id, key, None),
+                        };
                         if ok {
-                            if let Some(peer) = &req.firefox {
-                                peer.verified(db);
-                            }
                             // The Firefox extension verifies the new association right after
                             // `associate`. Save only after that verification succeeded, so the
                             // save worker cannot take the database away between the two calls.

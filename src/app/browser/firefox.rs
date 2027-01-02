@@ -47,17 +47,69 @@ impl ApprovalWindow {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct Verified {
+    vault: Uuid,
+    revision: [u8; 32],
+    id: String,
+}
+
+#[derive(Default)]
+struct Session(Mutex<Option<Verified>>);
+
+impl Session {
+    fn clear(&self) -> bool {
+        let Ok(mut verified) = self.0.lock() else {
+            return false;
+        };
+        *verified = None;
+        true
+    }
+
+    fn verify(&self, db: &Database, id: &str, key: &str) -> bool {
+        use crate::proxy::{FIREFOX, verify_association_for};
+
+        let Ok(mut verified) = self.0.lock() else {
+            return false;
+        };
+        if id.is_empty() || !verify_association_for(db, id, key, Some(FIREFOX)) {
+            *verified = None;
+            return false;
+        }
+        let current = Verified {
+            vault: db.root.uuid,
+            revision: revision(db),
+            id: id.to_owned(),
+        };
+        if verified.as_ref().is_some_and(|old| old != &current) {
+            *verified = None;
+            return false;
+        }
+        *verified = Some(current);
+        true
+    }
+
+    fn stale(&self, db: &Database, cached: &mut Option<[u8; 32]>) -> bool {
+        let Ok(verified) = self.0.lock() else {
+            return true;
+        };
+        verified.as_ref().is_some_and(|old| {
+            old.vault != db.root.uuid || old.revision != *cached.get_or_insert_with(|| revision(db))
+        })
+    }
+}
+
 pub(super) struct Peer {
     stream: IpcStream,
     closed: AtomicBool,
-    verified: std::sync::OnceLock<[u8; 32]>,
+    session: Session,
 }
 impl Peer {
     pub(super) fn live(&self) -> bool {
         !self.closed.load(Ordering::Acquire)
     }
-    pub(super) fn verified(&self, db: &Database) {
-        self.verified.get_or_init(|| revision(db));
+    pub(super) fn verify(&self, db: &Database, id: &str, key: &str) -> bool {
+        self.live() && self.session.verify(db, id, key)
     }
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
@@ -122,7 +174,7 @@ impl Listener {
             let peer = Arc::new(Peer {
                 stream: control,
                 closed: AtomicBool::new(false),
-                verified: Default::default(),
+                session: Session::default(),
             });
             {
                 let Ok(mut clients) = peers.lock() else {
@@ -152,9 +204,17 @@ impl Listener {
                 if !peer.live() {
                     break;
                 }
+                // Requests are serialized here, including failed key exchanges.
+                if req["action"] == "change-public-keys" && !peer.session.clear() {
+                    break;
+                }
                 let response = channel.handle_on_endpoint(&req, true, |inner| {
                     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
                     let refused = || serde_json::json!({"error":"Disconnected","errorCode":"15"});
+                    if inner["action"] == "associate" && !peer.session.clear() {
+                        peer.close();
+                        return refused();
+                    }
                     if tx
                         .send(IncomingBrowserRequest {
                             inner: inner.clone(),
@@ -219,9 +279,7 @@ impl Listener {
             // Revalidate on any change to the association records, including revocation.
             let mut current = None;
             for peer in peers.iter().filter_map(Weak::upgrade) {
-                if let Some(previous) = peer.verified.get()
-                    && previous != current.get_or_insert_with(|| revision(db))
-                {
+                if peer.session.stale(db, &mut current) {
                     peer.close();
                 }
             }
@@ -247,6 +305,55 @@ impl Drop for Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paired_vault() -> (Database, String) {
+        use crate::proxy::{FIREFOX, save_association, save_vault_association};
+        use base64::Engine as _;
+
+        let mut db = Database::new("Fixture");
+        let key = [7; 32];
+        save_association(&mut db, "one", "Firefox", &key, Some(FIREFOX));
+        save_association(&mut db, "two", "Firefox", &key, Some(FIREFOX));
+        save_vault_association(&mut db, "legacy", "Other", &key);
+        (db, base64::engine::general_purpose::STANDARD.encode(key))
+    }
+
+    #[test]
+    fn firefox_session_binds_the_verified_pairing_and_clears_on_failure() {
+        let (db, key) = paired_vault();
+        let session = Session::default();
+        assert!(!session.verify(&db, "legacy", &key));
+        assert!(!session.verify(&db, "", &key));
+        assert!(session.verify(&db, "one", &key));
+        assert!(session.verify(&db, "one", &key));
+        assert!(!session.verify(&db, "two", &key));
+        assert!(session.0.lock().unwrap().is_none());
+        assert!(session.verify(&db, "one", &key));
+        assert!(!session.verify(&db, "one", "invalid"));
+        assert!(session.0.lock().unwrap().is_none());
+        assert!(session.verify(&db, "one", &key));
+        assert!(session.clear());
+        assert!(session.0.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn firefox_session_detects_opt_out_revocation_and_vault_switch() {
+        use crate::proxy::set_firefox_search_enabled;
+
+        let (mut db, key) = paired_vault();
+        let session = Session::default();
+        assert!(set_firefox_search_enabled(&mut db, "one", &[7; 32], true));
+        assert!(session.verify(&db, "one", &key));
+        assert!(!session.stale(&db, &mut None));
+        let mut other = db.clone();
+        other.root.uuid = Uuid::new_v4();
+        assert!(session.stale(&other, &mut None));
+        assert!(set_firefox_search_enabled(&mut db, "one", &[7; 32], false));
+        assert!(session.stale(&db, &mut None));
+        db.meta.custom_data.remove(BROWSER_ASSOC_KEY);
+        assert!(session.stale(&db, &mut None));
+        assert!(!session.verify(&db, "one", &key));
+    }
 
     #[test]
     fn firefox_queued_pairing_gets_a_full_minute_once_shown() {

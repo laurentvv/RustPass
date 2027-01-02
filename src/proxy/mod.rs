@@ -142,6 +142,10 @@ impl BrowserChannel {
         let nonce = req_val.get("nonce").and_then(Value::as_str).unwrap_or("");
 
         if action == "change-public-keys" {
+            // Never reuse a Firefox keypair or a previous session after a failed handshake.
+            if firefox {
+                *self = Self::default();
+            }
             let mut tmp = BrowserSession {
                 db: None,
                 allow_plaintext_logins: false,
@@ -150,8 +154,10 @@ impl BrowserChannel {
                 associations: HashMap::new(),
             };
             let resp = handle_key_exchange(req_val, &mut tmp, nonce);
-            self.server = tmp.server;
-            self.client_pk = tmp.client_pk;
+            if !firefox || resp["success"] == "true" {
+                self.server = tmp.server;
+                self.client_pk = tmp.client_pk;
+            }
             // A key exchange starts a new session, as in KeePassXC (`m_associated = false`).
             self.associated = false;
             return resp;
@@ -189,11 +195,16 @@ impl BrowserChannel {
                         // official extension sends `set-login` with `id` and no `keys`, and the
                         // value is the server's, never the client's.
                         let opens_gate = matches!(inner_action, "associate" | "test-associate");
+                        let verifies = inner_action == "test-associate";
+                        if firefox && opens_gate {
+                            self.associated = false;
+                        }
                         if let Some(obj) = inner.as_object_mut() {
                             obj.insert(CHANNEL_ASSOCIATED_KEY.into(), Value::Bool(self.associated));
                         }
                         let mut response_inner = dispatch(&inner);
                         if opens_gate
+                            && (!firefox || verifies)
                             && response_inner.get("success").and_then(Value::as_str) == Some("true")
                         {
                             self.associated = true;
@@ -1382,6 +1393,31 @@ mod tests {
             &b64(&[8; 32]),
             Some(FIREFOX)
         ));
+    }
+
+    #[test]
+    fn firefox_session_rekey_discards_previous_keys_even_on_failure() {
+        let client = SecretKey::from([0x31; 32]);
+        let mut channel = BrowserChannel::new();
+        let req = json!({
+            "action": "change-public-keys",
+            "publicKey": b64(client.public_key().as_bytes())
+        });
+        let first = channel.handle_on_endpoint(&req, true, |_| unreachable!());
+        assert_eq!(first["success"], "true");
+        channel.associated = true;
+        let next = channel.handle_on_endpoint(&req, true, |_| unreachable!());
+        assert_eq!(next["success"], "true");
+        assert_ne!(first["publicKey"], next["publicKey"]);
+        assert!(!channel.associated);
+
+        channel.associated = true;
+        let invalid = json!({"action": "change-public-keys"});
+        let reply = channel.handle_on_endpoint(&invalid, true, |_| unreachable!());
+        assert!(reply.get("error").is_some());
+        assert!(channel.server.is_none());
+        assert!(channel.client_pk.is_none());
+        assert!(!channel.associated);
     }
 
     #[test]
