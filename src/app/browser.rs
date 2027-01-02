@@ -102,6 +102,7 @@ pub(super) struct BrowserServerState {
     pub(super) status: BrowserServerStatus,
     attempted_start: bool,
     prompts: VecDeque<ActiveBrowserPrompt>,
+    firefox_autosave_pending: bool,
 }
 
 impl BrowserServerState {
@@ -245,6 +246,24 @@ impl RustPassApp {
         self.browser.firefox.drain(&mut incoming);
         for req in incoming {
             self.handle_decrypted_browser_request(req, ctx);
+        }
+        self.flush_firefox_autosave();
+    }
+
+    fn flush_firefox_autosave(&mut self) {
+        if !self.browser.firefox_autosave_pending || self.bg_op.is_some() {
+            return;
+        }
+        self.browser.firefox_autosave_pending = false;
+        if !self.settings.auto_save_on_change {
+            return;
+        }
+        // Never trigger a Save As dialog here: only save an already-pathed dirty vault.
+        let ready = self
+            .active_session()
+            .is_some_and(|s| s.dirty && s.path.is_some() && !s.saving && s.db.is_some());
+        if ready {
+            self.save_active_vault(false);
         }
     }
 
@@ -403,6 +422,21 @@ impl RustPassApp {
                     return;
                 };
                 let db = self.active_session().and_then(|s| s.db.as_ref());
+                // A request carrying `entry` is a site-scoped remembered fill. It
+                // never prompts and never falls through to a metadata listing:
+                // an absent, revoked or mismatched grant is refused with 7 and
+                // the verified channel stays open.
+                if req.inner.get("entry").is_some() {
+                    let response = match db {
+                        None => json!({"error":"Database not opened","errorCode":"1"}),
+                        Some(db) => match peer.select_remembered(db, &req.inner) {
+                            Some(selection) => selection.reply(db),
+                            None => json!({"error":"Approval required","errorCode":"7"}),
+                        },
+                    };
+                    let _ = req.reply_tx.send(response);
+                    return;
+                }
                 // A site lookup returns metadata only. UUID selectors still require approval.
                 if req.inner["url"].is_string() && req.inner["url"] == req.inner["submitUrl"] {
                     let response = match db {
@@ -775,7 +809,11 @@ impl RustPassApp {
                     return;
                 }
                 let mut allow = false;
+                let mut remember = false;
                 let mut cancel = false;
+                // A remembered grant is offered only when the saved origin and the
+                // page origin are the same non-empty canonical origin.
+                let can_remember = !entry.saved.is_empty() && entry.saved == entry.page;
                 // Activating RustPass from Firefox can click the backdrop. Only an
                 // explicit dismissal should cancel the prompt while the peer is live.
                 let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -809,6 +847,11 @@ impl RustPassApp {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let once = ui.add(primary_button(t.fx_fill_once, &palette));
                             allow = once.clicked_by(egui::PointerButton::Primary);
+                            if can_remember {
+                                remember = ui
+                                    .add(secondary_button(t.fx_fill_remember, &palette))
+                                    .clicked_by(egui::PointerButton::Primary);
+                            }
                             let stop = ui.add(secondary_button(t.cancel, &palette));
                             stop.request_focus();
                             cancel = stop.clicked();
@@ -822,14 +865,16 @@ impl RustPassApp {
                     let _ = reply_tx.send(expired());
                 } else if closed || escape || cancel {
                     reply_rejected(prompt);
-                } else if allow {
+                } else if allow || remember {
                     // The prompt has been popped. Never requeue after an approval attempt.
-                    let reply = peer
-                        .select(db, request)
-                        .filter(|current| current == entry && !window.expired() && peer.live())
-                        .map(|current| current.reply(db))
-                        .unwrap_or_else(|| json!({"error":"Fill unavailable","errorCode":"15"}));
-                    let _ = reply_tx.send(reply);
+                    self.complete_firefox_fill(
+                        peer.clone(),
+                        request,
+                        entry,
+                        window,
+                        reply_tx.clone(),
+                        remember,
+                    );
                 } else {
                     self.browser.prompts.push_front(prompt);
                 }
@@ -1192,6 +1237,64 @@ impl RustPassApp {
         }
     }
 
+    fn complete_firefox_fill(
+        &mut self,
+        peer: std::sync::Arc<firefox::Peer>,
+        request: &Value,
+        entry: &firefox::Selection,
+        window: &firefox::ApprovalWindow,
+        reply_tx: mpsc::SyncSender<Value>,
+        remember: bool,
+    ) {
+        let prepared = self
+            .active_session()
+            .and_then(|s| s.db.as_ref())
+            .and_then(|db| {
+                peer.select(db, request)
+                    .filter(|current| current == entry && !window.expired() && peer.live())
+                    .map(|current| {
+                        let uuid = current.uuid.clone();
+                        let page = current.page.clone();
+                        let reply = current.reply(db);
+                        (uuid, page, reply)
+                    })
+            });
+        if !remember {
+            let response = prepared.map_or_else(
+                || json!({"error":"Fill unavailable","errorCode":"15"}),
+                |(_, _, reply)| reply,
+            );
+            let _ = reply_tx.send(response);
+            return;
+        }
+        // Release only if the grant was stored in this same vault snapshot;
+        // otherwise fail closed rather than surprise the user silently.
+        // Note: while sess.saving is true, sess.db is None so `prepared` already failed closed.
+        let stored = prepared.and_then(|(uuid, page, reply)| {
+            let sess = self.active_session_mut()?;
+            let vault = sess.db.as_mut()?;
+            if !peer.remember_grant(vault, request, &uuid, &page) {
+                return None;
+            }
+            sess.mark_dirty();
+            Some((reply, sess.path.is_some()))
+        });
+        match stored {
+            Some((reply, has_path)) => {
+                if has_path && self.settings.auto_save_on_change {
+                    // Coalesces grants and waits for any in-flight background op to finish;
+                    // poll_browser_requests flushes it on a later frame.
+                    self.browser.firefox_autosave_pending = true;
+                }
+                let _ = reply_tx.send(reply);
+                self.flush_firefox_autosave();
+            }
+            None => {
+                let _ = reply_tx.send(json!({"error":"Fill unavailable","errorCode":"15"}));
+            }
+        }
+    }
+
     fn complete_browser_logins(
         &mut self,
         origin: String,
@@ -1438,6 +1541,370 @@ mod tests {
         state.ensure_listeners(&ctx, Instant::now(), || legacy, || Ok(ep.clone()));
         assert!(!matches!(state.status, BrowserServerStatus::Listening(_)));
         IpcStream::connect(&ep).expect("Firefox endpoint remains available");
+    }
+
+    #[test]
+    fn firefox_remembered_grant_autosave_flushes_after_busy_slot_and_never_prompts_dialog() {
+        use crate::model::Database;
+        use crate::proxy::{
+            FIREFOX, firefox_grants, save_association, set_firefox_grant,
+            set_firefox_search_enabled,
+        };
+
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        app.settings.auto_save_on_change = true;
+        let key = [7u8; 32];
+        let assoc = "b".repeat(32);
+        let origin = "https://orbit.example";
+        let uuid = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+        {
+            let sess = app.active_session_mut().unwrap();
+            let db = sess.db.as_mut().unwrap();
+            save_association(db, &assoc, "Firefox", &key, Some(FIREFOX));
+            assert!(set_firefox_search_enabled(db, &assoc, &key, true));
+            assert!(set_firefox_grant(db, &assoc, &key, origin, uuid, true));
+            sess.mark_dirty();
+        }
+
+        // Without a file path: flag clears without starting a background save or FileDialog.
+        app.browser.firefox_autosave_pending = true;
+        assert!(app.active_session().unwrap().path.is_none());
+        app.flush_firefox_autosave();
+        assert!(!app.browser.firefox_autosave_pending);
+        assert!(!app.bg_op_active_for_test());
+
+        let path = std::env::temp_dir().join(format!(
+            "rustpass_firefox_grant_autosave_{}_{}.kdbx",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        app.active_session_mut().unwrap().path = Some(path.clone());
+        app.browser.firefox_autosave_pending = true;
+        app.flush_firefox_autosave();
+        assert!(!app.browser.firefox_autosave_pending);
+        assert!(app.bg_op_active_for_test(), "save worker started");
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while app.bg_op_active_for_test() {
+            assert!(Instant::now() < deadline, "grant autosave timed out");
+            app.poll_background_op_for_test(&ctx);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let sess = app.active_session().unwrap();
+        assert!(!sess.dirty, "autosave persisted the dirty session");
+        let creds = sess.credentials.clone();
+        let bytes = std::fs::read(&path).unwrap();
+        let reopened = Database::from_kdbx_bytes(&bytes, &creds).unwrap();
+        assert_eq!(
+            firefox_grants(&reopened, &assoc, &key),
+            vec![(origin.to_owned(), uuid.to_owned())]
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn firefox_remembered_fill_wire_flow_and_prompt_boundaries() {
+        use crate::model::Database;
+        use crate::proxy::{
+            FIREFOX, database_hash, remember_entry_origin, save_association,
+            set_firefox_search_enabled,
+        };
+
+        let ctx = egui::Context::default();
+        let mut app = RustPassApp::new_for_test(
+            &ctx,
+            GuiCliArgs {
+                showcase: true,
+                ..Default::default()
+            },
+        );
+        app.settings.auto_save_on_change = false;
+        let key = [0x42u8; 32];
+        let key_b64 = base64::engine::general_purpose::STANDARD.encode(key);
+        let assoc_id = "b".repeat(32);
+        let origin = "https://example.test";
+
+        let mut db = Database::new("Firefox grants wire test");
+        save_association(&mut db, &assoc_id, "Firefox", &key, Some(FIREFOX));
+        assert!(set_firefox_search_enabled(&mut db, &assoc_id, &key, true));
+        let mut entry = Entry::new("Orbit");
+        entry.url = format!("{origin}/login");
+        entry.username = "wire-user".into();
+        entry.password = "wire-password".into();
+        let entry_uuid = entry.uuid.simple().to_string();
+        db.root.entries.push(entry);
+        let db_hash = database_hash(&db);
+        {
+            let sess = app.active_session_mut().unwrap();
+            sess.db = Some(db);
+            sess.dirty = false;
+        }
+
+        let ep = IpcEndpoint::for_test();
+        app.browser.attempted_start = true;
+        app.browser.ensure_listeners(
+            &ctx,
+            Instant::now(),
+            || panic!("legacy listener must not start"),
+            || Ok(ep.clone()),
+        );
+
+        let (cmd_tx, cmd_rx) = mpsc::channel::<(&'static str, String)>();
+        let (ack_tx, ack_rx) = mpsc::channel::<()>();
+
+        let client_assoc = assoc_id.clone();
+        let client_key = key_b64.clone();
+        let client_uuid = entry_uuid.clone();
+        let client_ep = ep.clone();
+        let client = std::thread::spawn(move || {
+            let mut stream = IpcStream::connect(&client_ep).expect("connect firefox endpoint");
+            let new_nonce = || {
+                let mut nonce = [0u8; 24];
+                crate::crypto::random_bytes(&mut nonce).unwrap();
+                (
+                    nonce,
+                    base64::engine::general_purpose::STANDARD.encode(nonce),
+                )
+            };
+            let client_sk = SecretKey::from([0x34u8; 32]);
+            let kx_nonce = base64::engine::general_purpose::STANDARD.encode([9u8; 24]);
+            write_ipc_json(
+                &mut stream,
+                &json!({
+                    "action": "change-public-keys",
+                    "publicKey": base64::engine::general_purpose::STANDARD
+                        .encode(client_sk.public_key().as_bytes()),
+                    "nonce": kx_nonce,
+                }),
+            )
+            .unwrap();
+            let kx = read_ipc_json(&mut stream).unwrap().unwrap();
+            assert_eq!(kx["success"], "true");
+            let server_pk_bytes = base64::engine::general_purpose::STANDARD
+                .decode(kx["publicKey"].as_str().unwrap())
+                .unwrap();
+            let server_arr: [u8; 32] = server_pk_bytes.as_slice().try_into().unwrap();
+            let cbox = SalsaBox::new(&crypto_box::PublicKey::from(server_arr), &client_sk);
+
+            let send_boxed = |stream: &mut IpcStream, action: &str, extra: Value| -> Value {
+                let (nonce24, nonce_b64) = new_nonce();
+                let mut inner = json!({ "action": action, "nonce": nonce_b64 });
+                if let (Some(dst), Some(src)) = (inner.as_object_mut(), extra.as_object()) {
+                    for (k, v) in src {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+                let pt = serde_json::to_vec(&inner).unwrap();
+                let ct = cbox
+                    .encrypt(crypto_box::Nonce::from_slice(&nonce24), pt.as_slice())
+                    .unwrap();
+                let mut msg = nonce24.to_vec();
+                msg.extend_from_slice(&ct);
+                write_ipc_json(
+                    stream,
+                    &json!({
+                        "action": action,
+                        "message": base64::engine::general_purpose::STANDARD.encode(&msg),
+                        "nonce": nonce_b64,
+                    }),
+                )
+                .unwrap();
+                let outer = read_ipc_json(stream).unwrap().unwrap();
+                let raw = base64::engine::general_purpose::STANDARD
+                    .decode(outer["message"].as_str().unwrap())
+                    .unwrap();
+                let (rn, ct) = raw.split_at(24);
+                let pt = cbox.decrypt(crypto_box::Nonce::from_slice(rn), ct).unwrap();
+                serde_json::from_slice(&pt).unwrap()
+            };
+            let keys = json!([{"id": client_assoc, "key": client_key}]);
+            let assoc = keys[0]["id"].as_str().unwrap();
+            let k = keys[0]["key"].as_str().unwrap();
+
+            let verify = send_boxed(
+                &mut stream,
+                "test-associate",
+                json!({"id": assoc, "key": k}),
+            );
+            assert_eq!(verify["success"], "true", "test-associate: {verify}");
+
+            // 1. Site listing exposes one row and an empty grants list.
+            let site = send_boxed(
+                &mut stream,
+                "get-logins",
+                json!({"url": origin, "submitUrl": origin, "hash": db_hash, "keys": keys}),
+            );
+            assert_eq!(site["entries"].as_array().map(Vec::len), Some(1), "{site}");
+            assert_eq!(site["grants"], json!([]), "{site}");
+
+            // 2. A silent request without a grant is refused with 7 and never prompts.
+            let denied_silent = send_boxed(
+                &mut stream,
+                "get-logins",
+                json!({"url": origin, "entry": client_uuid, "submitUrl": origin, "hash": db_hash, "keys": keys}),
+            );
+            assert_eq!(denied_silent["errorCode"], "7");
+            assert!(denied_silent.get("entries").is_none());
+            let still_up = send_boxed(&mut stream, "get-databasehash", json!({}));
+            assert_eq!(still_up["success"], "true");
+
+            // 3. First site fill goes through by-uuid and a desktop prompt; user picks remember.
+            let first = send_boxed(
+                &mut stream,
+                "get-logins",
+                json!({"url": format!("keepassxc://by-uuid/{client_uuid}"), "submitUrl": origin, "hash": db_hash, "keys": keys}),
+            );
+            assert_eq!(first["entries"][0]["password"], "wire-password", "{first}");
+            assert_eq!(first["entries"][0]["login"], "wire-user");
+
+            // 4. Next silent site request with that grant releases credentials with no prompt.
+            let silent = send_boxed(
+                &mut stream,
+                "get-logins",
+                json!({"url": origin, "entry": client_uuid, "submitUrl": origin, "hash": db_hash, "keys": keys}),
+            );
+            assert_eq!(
+                silent["entries"][0]["password"], "wire-password",
+                "{silent}"
+            );
+
+            // 5. Site listing now advertises the granted UUID; full listing has no grants field.
+            let site2 = send_boxed(
+                &mut stream,
+                "get-logins",
+                json!({"url": origin, "submitUrl": origin, "hash": db_hash, "keys": keys}),
+            );
+            assert_eq!(site2["grants"], json!([client_uuid]), "{site2}");
+            let all = send_boxed(
+                &mut stream,
+                "get-database-entries",
+                json!({"submitUrl": origin, "hash": db_hash, "keys": keys}),
+            );
+            assert!(all.get("grants").is_none());
+            assert_eq!(all["entries"].as_array().map(Vec::len), Some(1));
+
+            // 6. Per-entry Deny overrides the grant on the very next request.
+            cmd_tx.send(("deny", origin.to_owned())).unwrap();
+            ack_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let denied_after = send_boxed(
+                &mut stream,
+                "get-logins",
+                json!({"url": origin, "entry": client_uuid, "submitUrl": origin, "hash": db_hash, "keys": keys}),
+            );
+            assert_eq!(denied_after["errorCode"], "7", "{denied_after}");
+            assert!(denied_after.get("entries").is_none());
+
+            // Legacy Allow on the entry is NOT a remembered grant either: remove grant via GUI?
+            // Instead clear Deny to Allow and prove a by-uuid request still queues a desktop prompt.
+            cmd_tx.send(("allow", origin.to_owned())).unwrap();
+            ack_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let by_uuid_again = send_boxed(
+                &mut stream,
+                "get-logins",
+                json!({"url": format!("keepassxc://by-uuid/{client_uuid}"), "submitUrl": origin, "hash": db_hash, "keys": keys}),
+            );
+            assert_eq!(by_uuid_again["errorCode"], "7", "{by_uuid_again}");
+            assert!(by_uuid_again.get("entries").is_none());
+
+            // Channel is still healthy at the end.
+            let final_hash = send_boxed(&mut stream, "get-databasehash", json!({}));
+            assert_eq!(final_hash["success"], "true");
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let mut fill_prompts_seen = 0;
+        while !client.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "Firefox remembered-fill e2e timed out"
+            );
+            app.poll_browser_requests(&ctx);
+            while let Ok((cmd, origin_arg)) = cmd_rx.try_recv() {
+                let uuid_val: Uuid = entry_uuid.parse().unwrap();
+                if let Some(sess) = app.active_session_mut()
+                    && let Some(vault) = sess.db.as_mut()
+                    && let Some(entry) = vault.root.find_entry_by_uuid_mut(uuid_val)
+                {
+                    remember_entry_origin(entry, &origin_arg, cmd == "allow");
+                }
+                ack_tx.send(()).unwrap();
+            }
+            if let Some(mut prompt) = app.browser.prompts.pop_front() {
+                if let ActiveBrowserPrompt::FirefoxFill {
+                    shown,
+                    peer,
+                    request,
+                    ..
+                } = &mut prompt
+                    && shown.is_none()
+                    && let Some(db) = app.active_session().and_then(|s| s.db.as_ref())
+                {
+                    *shown = peer.select(db, request).map(Box::new);
+                }
+                app.browser.prompts.push_front(prompt);
+                // With no click the modal re-queues itself after each render.
+                for &lang in Language::ALL {
+                    app.settings.language = lang;
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        app.render_browser_prompt_modal(ui.ctx());
+                    });
+                    out.textures_delta.clear();
+                }
+                assert_eq!(
+                    app.browser.prompts.len(),
+                    1,
+                    "undecided prompt stays queued"
+                );
+                let popped = app.browser.prompts.pop_front().unwrap();
+                match popped {
+                    ActiveBrowserPrompt::FirefoxFill {
+                        peer,
+                        request,
+                        shown,
+                        window,
+                        reply_tx,
+                    } => {
+                        fill_prompts_seen += 1;
+                        if fill_prompts_seen == 1 {
+                            let entry = shown.expect("snapshot captured");
+                            assert_eq!(entry.saved, origin);
+                            assert_eq!(entry.page, origin);
+                            app.complete_firefox_fill(
+                                peer, &request, &entry, &window, reply_tx, true,
+                            );
+                            assert!(app.active_session().unwrap().dirty);
+                        } else {
+                            assert_eq!(fill_prompts_seen, 2);
+                            reply_rejected(ActiveBrowserPrompt::FirefoxFill {
+                                peer,
+                                request,
+                                shown,
+                                window,
+                                reply_tx,
+                            });
+                        }
+                    }
+                    other => {
+                        app.browser.prompts.push_front(other);
+                        panic!("unexpected prompt kind during Firefox fill test");
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            fill_prompts_seen, 2,
+            "silent fills must never queue prompts"
+        );
+        client.join().expect("client thread succeeded");
+        app.browser.stop();
     }
 
     fn run_browser_roundtrip(firefox: bool) {

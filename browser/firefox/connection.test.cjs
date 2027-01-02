@@ -42,9 +42,9 @@ function start(records = new Map()) {
     };
   }
   vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
-    createVaultSearch:()=>({invalidate(){h.invalidated=true;},clear(){},fill(view,uuid,lookup){
+    createVaultSearch:()=>({invalidate(){h.invalidated=true;},clear(){},fill(view,uuid,lookup,site){
       h.invalidated=false;
-      return h.fill=lookup("https://example.test",()=>!h.invalidated,uuid,()=>{}).then(async result=>{
+      return h.fill=lookup("https://example.test",()=>!h.invalidated,uuid,()=>{},site).then(async result=>{
         if (h.awaitWindow) await new Promise(resolve=>{h.resume=resolve;});
         return result;
       });
@@ -330,3 +330,44 @@ test("pending fill stays cancellable after approval until delivery", async()=>{
   await submitted;
   assert.equal(h.states.at(-1),"connecting");
 });
+
+test("remembered site fill sends a site-scoped entry request and survives a refusal", async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  const uuid="c".repeat(32);
+  const beforeStates=h.states.length;
+  h.click({kind:"fill",uuid,site:true});
+  await h.fill;
+  await flush();
+  assert.equal(h.states.at(-1),"connected");
+  assert.ok(h.states.length>beforeStates,"silent fill publishes a fresh popup state after completion");
+  assert.equal(h.siteArgs.url,"https://example.test");
+  assert.equal(h.siteArgs.entry,uuid);
+  assert.equal(h.siteArgs.submitUrl,"https://example.test");
+  assert.equal(h.siteArgs.url.includes("by-uuid"),false);
+  assert.equal(h.calls.at(-1),"get-logins");
+  // Silent fills never enter the pending-approval popup state.
+  assert.equal(typeof h.states.at(-1),"string");
+  assert.equal(h.states.at(-1),"connected");
+
+  h.error="7";
+  h.detail="Approval required";
+  const before=h.states.length;
+  h.click({kind:"fill",uuid,site:true});
+  const refused=await h.fill;
+  assert.equal(refused.errorCode,"7");
+  assert.equal(refused.error,"Approval required");
+  assert.equal(h.states.at(-1),"connected");
+  assert.ok(h.states.slice(before).every(s=>s==="connected"),"refused silent fill only publishes connected, never disconnects or waits");
+  assert.equal(h.connections,1);
+
+  // A refusal of the channel itself (search consent lost) still drops it.
+  h.error="15";
+  h.detail="Fill unavailable";
+  h.click({kind:"fill",uuid,site:true});
+  await h.fill;
+  assert.equal(h.states.at(-1),"offline");
+});
+

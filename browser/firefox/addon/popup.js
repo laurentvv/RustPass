@@ -51,7 +51,7 @@ async function displaySite(version) {
 }
 const favorites = new Set();
 const scopes = ["here","all","fav"];
-let rows = null, pending = null, origin = "", scope = "here", full = false;
+let rows = null, pending = null, origin = "", scope = "here", full = false, grants = new Set();
 function selectScope(next) {
   scope = next;
   for (const id of scopes) node(id).setAttribute("aria-pressed",String(id === next));
@@ -77,6 +77,7 @@ function reset() {
   favorites.clear();
   origin = "";
   full = false;
+  grants = new Set();
   selectScope("here");
   rows = null;
   pending = null;
@@ -153,11 +154,12 @@ function filter() {
     detail.append(address, id);
     copy.title = row.title + "\n" + address.textContent + " " + id.textContent;
     const fill = document.createElement("button");
+    const remembered = scope === "here" && row.url === origin && grants.has(row.uuid);
     fill.className = "fill";
-    fill.setAttribute("aria-label","Fill once: " + row.title + " " + row.uuid.slice(0,8));
-    fill.textContent = "Fill once…";
+    fill.setAttribute("aria-label",(remembered ? "Fill: " : "Fill once: ") + row.title + " " + row.uuid.slice(0,8));
+    fill.textContent = remembered ? "Fill" : "Fill once…";
     fill.onclick = () => {
-      port.postMessage({kind:"fill",uuid:row.uuid});
+      port.postMessage(remembered ? {kind:"fill",uuid:row.uuid,site:true} : {kind:"fill",uuid:row.uuid});
       reset();
       hint.textContent = "Checking the login form…";
     };
@@ -185,9 +187,15 @@ function render(state) {
     return;
   }
   if (state?.kind === "listing" && pending) {
-    full = pending === "search";
+    const isSite = pending === "site";
+    full = !isSite;
     pending = null;
     rows = state.rows.sort((a,b) => Number(b.url === state.origin) - Number(a.url === state.origin));
+    // Only a site listing carries authoritative grants; an All logins response
+    // has none and must not erase the remembered labels used back in This site.
+    if (isSite) {
+      grants = new Set(Array.isArray(state.grants) ? state.grants.filter(g => typeof g === "string") : []);
+    }
     revision++;
     origin = state.origin;
     site.textContent = origin;

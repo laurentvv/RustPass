@@ -11,6 +11,12 @@ use uuid::Uuid;
 
 type Records = BTreeMap<String, StoredAssociation>;
 
+pub(crate) struct GrantPermission {
+    pub origin: String,
+    pub uuid: String,
+    pub revoke: bool,
+}
+
 pub(crate) struct Connection {
     pub id: String,
     pub name: String,
@@ -18,6 +24,7 @@ pub(crate) struct Connection {
     pub created: Option<Timestamp>,
     pub enabled: bool,
     pub revoke: bool,
+    pub grants: Vec<GrantPermission>,
     initial: bool,
 }
 
@@ -64,6 +71,15 @@ impl Draft {
             };
             let search = record.settings.get(FIREFOX_SEARCH);
             let enabled = firefox && search == Some(&Value::Bool(true));
+            let grants = record
+                .firefox_grants()
+                .into_iter()
+                .map(|(origin, uuid)| GrantPermission {
+                    origin,
+                    uuid,
+                    revoke: false,
+                })
+                .collect();
             connections.push(Connection {
                 firefox,
                 created: pairing_time(&record),
@@ -72,6 +88,7 @@ impl Draft {
                 enabled,
                 initial: enabled,
                 revoke: false,
+                grants,
             });
         }
         connections.sort_by_key(|c| !c.firefox);
@@ -85,7 +102,7 @@ impl Draft {
     pub fn changed(&self) -> bool {
         self.connections
             .iter()
-            .any(|c| c.revoke || c.enabled != c.initial)
+            .any(|c| c.revoke || c.enabled != c.initial || c.grants.iter().any(|g| g.revoke))
     }
 
     pub fn stale(&self, db: &Database) -> bool {
@@ -113,11 +130,29 @@ impl Draft {
             }
             if connection.revoke {
                 records.remove(&connection.id);
-            } else if connection.enabled != connection.initial {
-                if !connection.firefox {
-                    return false;
+            } else {
+                if connection.enabled != connection.initial {
+                    if !connection.firefox {
+                        return false;
+                    }
+                    record.set_search(connection.enabled);
                 }
-                record.set_search(connection.enabled);
+                if connection.grants.iter().any(|g| g.revoke) {
+                    if !connection.firefox {
+                        return false;
+                    }
+                    let kept: Vec<(String, String)> = record
+                        .firefox_grants()
+                        .into_iter()
+                        .filter(|(origin, uuid)| {
+                            !connection
+                                .grants
+                                .iter()
+                                .any(|g| g.revoke && &g.origin == origin && &g.uuid == uuid)
+                        })
+                        .collect();
+                    record.set_firefox_grants(&kept);
+                }
             }
         }
         let Ok(updated) = serde_json::to_string(&records) else {
@@ -244,5 +279,51 @@ mod tests {
         assert!(!draft.apply(&mut db));
         assert_eq!(raw(&db), before);
         assert!(!firefox_search_enabled(&db, "b", &[4; 32]));
+    }
+
+    #[test]
+    fn grant_revocation_is_staged_undoable_and_stale_checked() {
+        use crate::proxy::{firefox_grants, set_firefox_grant};
+        let key = [1; 32];
+        let origin = "https://app.example";
+        let uuid = "c".repeat(32);
+        let mut db = fixture();
+        assert!(set_firefox_grant(&mut db, "a", &key, origin, &uuid, true));
+        assert!(set_firefox_grant(
+            &mut db, "b", &[2; 32], origin, &uuid, true
+        ));
+
+        let mut draft = Draft::load(&db);
+        assert_eq!(draft.connections[0].grants.len(), 1);
+        assert!(!draft.changed());
+        draft.connections[0].grants[0].revoke = true;
+        assert!(draft.changed());
+        assert_eq!(firefox_grants(&db, "a", &key).len(), 1, "staged only");
+        draft.connections[0].grants[0].revoke = false;
+        assert!(!draft.changed());
+        assert!(draft.apply(&mut db));
+        assert_eq!(firefox_grants(&db, "a", &key).len(), 1);
+
+        draft.connections[0].grants[0].revoke = true;
+        assert!(draft.apply(&mut db));
+        assert!(firefox_grants(&db, "a", &key).is_empty());
+        assert_eq!(firefox_grants(&db, "b", &[2; 32]).len(), 1);
+
+        // A concurrent vault change rejects the whole draft without partial writes.
+        let mut stale = Draft::load(&db);
+        stale.connections[0].revoke = true;
+        stale.connections[1].grants[0].revoke = true;
+        assert!(set_firefox_grant(
+            &mut db,
+            "b",
+            &[2; 32],
+            origin,
+            &"d".repeat(32),
+            true
+        ));
+        let before = raw(&db).to_owned();
+        assert!(!stale.apply(&mut db));
+        assert_eq!(raw(&db), before);
+        assert_eq!(Draft::load(&db).connections.len(), 3);
     }
 }

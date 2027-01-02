@@ -241,7 +241,7 @@ pub const BROWSER_ASSOC_KEY: &str = "RustPass-Browser-Associations";
 pub const ENTRY_BROWSER_SETTINGS_KEY: &str = "KeePassXC-Browser Settings";
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct StoredAssociation {
+pub(crate) struct StoredAssociation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     endpoint: Option<String>,
     // Preserve unknown association settings when another browser pairs.
@@ -337,8 +337,67 @@ pub(crate) fn save_association(
 }
 
 const FIREFOX_SEARCH: &str = "search";
+const FIREFOX_GRANTS: &str = "grants";
+const MAX_FIREFOX_GRANTS: usize = 2_000;
+
+fn valid_grant_uuid(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 impl StoredAssociation {
+    fn firefox_grants(&self) -> Vec<(String, String)> {
+        if self.endpoint.as_deref() != Some(FIREFOX) {
+            return Vec::new();
+        }
+        let Some(items) = self.settings.get(FIREFOX_GRANTS).and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for item in items {
+            let (Some(origin), Some(uuid)) = (
+                item.get("origin").and_then(Value::as_str),
+                item.get("uuid").and_then(Value::as_str),
+            ) else {
+                continue;
+            };
+            if origin.starts_with("https://")
+                && valid_grant_uuid(uuid)
+                && !out.iter().any(|(o, u)| o == origin && u == uuid)
+            {
+                out.push((origin.to_owned(), uuid.to_owned()));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn set_firefox_grants(&mut self, items: &[(String, String)]) {
+        let mut clean: Vec<(String, String)> = Vec::new();
+        for (origin, uuid) in items {
+            if origin.starts_with("https://")
+                && valid_grant_uuid(uuid)
+                && !clean.iter().any(|(o, u)| o == origin && u == uuid)
+            {
+                clean.push((origin.clone(), uuid.clone()));
+            }
+        }
+        clean.sort();
+        clean.truncate(MAX_FIREFOX_GRANTS);
+        if clean.is_empty() {
+            self.settings.remove(FIREFOX_GRANTS);
+            return;
+        }
+        let values: Vec<Value> = clean
+            .into_iter()
+            .map(|(origin, uuid)| serde_json::json!({"origin":origin,"uuid":uuid}))
+            .collect();
+        self.settings
+            .insert(FIREFOX_GRANTS.into(), Value::Array(values));
+    }
+
     fn set_search(&mut self, enabled: bool) -> bool {
         let settings = &mut self.settings;
         if enabled {
@@ -403,6 +462,71 @@ pub fn set_firefox_search_enabled(
     };
     *raw = updated;
     true
+}
+
+/// Remembered exact-origin fills `(origin, uuid)` stored on one Firefox association.
+#[must_use]
+pub fn firefox_grants(db: &Database, id: &str, key: &[u8; 32]) -> Vec<(String, String)> {
+    let Some(raw) = db.meta.custom_data.get(BROWSER_ASSOC_KEY) else {
+        return Vec::new();
+    };
+    let Ok(records) = serde_json::from_str::<HashMap<String, StoredAssociation>>(raw) else {
+        return Vec::new();
+    };
+    records
+        .get(id)
+        .filter(|record| !id.is_empty() && matches_firefox_key(record, key))
+        .map(StoredAssociation::firefox_grants)
+        .unwrap_or_default()
+}
+
+/// Adds or removes one exact `(origin, uuid)` grant on a verified Firefox association.
+/// Returns true only when the stored record changed.
+#[must_use]
+pub fn set_firefox_grant(
+    db: &mut Database,
+    id: &str,
+    key: &[u8; 32],
+    origin: &str,
+    uuid: &str,
+    granted: bool,
+) -> bool {
+    let Some(raw) = db.meta.custom_data.get_mut(BROWSER_ASSOC_KEY) else {
+        return false;
+    };
+    let Ok(mut records) = serde_json::from_str::<HashMap<String, StoredAssociation>>(raw) else {
+        return false;
+    };
+    let Some(record) = records.get_mut(id) else {
+        return false;
+    };
+    if id.is_empty() || !matches_firefox_key(record, key) {
+        return false;
+    }
+    if !origin.starts_with("https://") || !valid_grant_uuid(uuid) {
+        return false;
+    }
+    let mut grants = record.firefox_grants();
+    let existing = grants.iter().position(|(o, u)| o == origin && u == uuid);
+    if granted {
+        if existing.is_some() || grants.len() >= MAX_FIREFOX_GRANTS {
+            return false;
+        }
+        grants.push((origin.to_owned(), uuid.to_owned()));
+    } else {
+        if let Some(index) = existing {
+            grants.remove(index);
+        } else {
+            return false;
+        }
+    }
+    record.set_firefox_grants(&grants);
+    let Ok(updated) = serde_json::to_string(&records) else {
+        return false;
+    };
+    let changed = *raw != updated;
+    *raw = updated;
+    changed
 }
 
 /// Verifies a single `(id, key_b64)` pair against persisted associations in `db`.
@@ -2302,5 +2426,73 @@ mod tests {
             "http://192.168.1.1",
             "http://evil.192.168.1.1"
         ));
+    }
+
+    #[test]
+    fn firefox_grants_are_sorted_key_bound_and_survive_kdbx_roundtrip() {
+        let mut db = Database::new("Fixture");
+        let key = [3; 32];
+        save_association(&mut db, "ff", "Firefox", &key, Some(FIREFOX));
+        save_vault_association(&mut db, "legacy", "Legacy", &key);
+        let origin_a = "https://a.example:8443";
+        let origin_b = "https://b.example";
+        let ua = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+        let ub = "b".repeat(32);
+
+        assert!(set_firefox_grant(&mut db, "ff", &key, origin_b, &ub, true));
+        assert!(set_firefox_grant(&mut db, "ff", &key, origin_a, ua, true));
+        assert!(!set_firefox_grant(&mut db, "ff", &key, origin_a, ua, true));
+        assert_eq!(
+            firefox_grants(&db, "ff", &key),
+            vec![
+                (origin_a.to_owned(), ua.to_owned()),
+                (origin_b.to_owned(), ub.clone())
+            ]
+        );
+        assert!(!set_firefox_grant(
+            &mut db, "legacy", &key, origin_a, ua, true
+        ));
+        assert!(firefox_grants(&db, "legacy", &key).is_empty());
+        assert!(firefox_grants(&db, "ff", &[9; 32]).is_empty());
+        assert!(!set_firefox_grant(
+            &mut db, "ff", &[9; 32], origin_a, ua, false
+        ));
+        assert!(!set_firefox_grant(
+            &mut db,
+            "ff",
+            &key,
+            "http://a.example",
+            ua,
+            true
+        ));
+
+        let credentials = crate::crypto::kdf::MasterCredentials::with_password("synthetic-master");
+        let bytes = db.to_kdbx_bytes(&credentials).unwrap();
+        let mut reopened = Database::from_kdbx_bytes(&bytes, &credentials).unwrap();
+        assert_eq!(firefox_grants(&reopened, "ff", &key).len(), 2);
+        assert!(!firefox_search_enabled(&reopened, "ff", &key));
+        assert!(set_firefox_search_enabled(&mut reopened, "ff", &key, true));
+        assert!(firefox_search_enabled(&reopened, "ff", &key));
+        assert!(set_firefox_grant(
+            &mut reopened,
+            "ff",
+            &key,
+            origin_a,
+            ua,
+            false
+        ));
+        assert_eq!(firefox_grants(&reopened, "ff", &key).len(), 1);
+        assert!(set_firefox_grant(
+            &mut reopened,
+            "ff",
+            &key,
+            origin_b,
+            &ub,
+            false
+        ));
+        assert!(firefox_grants(&reopened, "ff", &key).is_empty());
+        let raw = reopened.meta.custom_data.get(BROWSER_ASSOC_KEY).unwrap();
+        assert!(!raw.contains("\"grants\""));
+        assert!(raw.contains("created_at"));
     }
 }

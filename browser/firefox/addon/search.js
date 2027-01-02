@@ -184,11 +184,23 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
         }
         return {title,url,uuid};
       });
+      // The desktop reports which exact-origin rows carry a vault-stored grant.
+      // The popup uses this only to label buttons; every grant is re-enforced on the desktop.
+      const granted = new Set();
+      if (siteOnly && reply.grants !== undefined) {
+        check(Array.isArray(reply.grants));
+        for (const id of reply.grants) {
+          check(typeof id === "string" && seen.has(id));
+          granted.add(id);
+        }
+      }
       const after = await inspect();
       check(live() && after.document === before.document && after.url === before.url);
       job.ids = seen;
+      job.siteOnly = siteOnly;
+      job.grants = granted;
       job.target = after;
-      view.postMessage({kind:"listing", rows, origin:before.origin});
+      view.postMessage({kind:"listing", rows, origin:before.origin, ...(siteOnly ? {grants:[...granted]} : {})});
     } catch {
       if (live()) view.postMessage({kind:"failed", reason:"unavailable"});
     }
@@ -208,10 +220,12 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
     });
   }
 
-  async function fill(view, uuid, lookup) {
+  async function fill(view, uuid, lookup, site = false) {
     const listing = active.get(view);
     const fail = () => { try { view.postMessage({kind:"fillFailed"}); } catch {} };
     if (pendingFill || !listing?.ids?.has(uuid)) return fail();
+    const useGrant = site && listing.siteOnly === true && listing.grants instanceof Set &&
+      listing.grants.has(uuid);
     clear(view);
     const job = {...listing.target, token:crypto.randomUUID()};
     pendingFill = job;
@@ -251,12 +265,16 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       check(result.length === 1 && result[0].documentId === job.document &&
         result[0].frameId === 0 && result[0].result === true && await prepared && live());
       await verify();
-      try { view.postMessage({kind:"approval"}); } catch {}
+      if (!useGrant) {
+        try { view.postMessage({kind:"approval"}); } catch {}
+        job.reviewing = true;
+      }
       stage = "desktop";
-      job.reviewing = true;
-      const reply = await lookup(job.origin, live, uuid, abort => { job.abort = abort; });
+      const reply = await lookup(job.origin, live, uuid,
+        useGrant ? undefined : abort => { job.abort = abort; }, useGrant);
       if (reply.errorCode === "7") {
-        stage = reply.error === "Approval expired" ? "approval expired (60 s)" : "cancelled";
+        stage = reply.error === "Approval expired" ? "approval expired (60 s)" :
+          (useGrant ? "grant unavailable" : "cancelled");
       }
       check(live() && reply.success === "true" && Array.isArray(reply.entries) &&
         reply.entries.length === 1);
