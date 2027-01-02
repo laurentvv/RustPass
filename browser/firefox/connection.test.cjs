@@ -31,6 +31,7 @@ function start(records = new Map()) {
       close(){},
       async call(action, args) {
         h.calls.push(action);
+        if (action==="get-logins") h.siteArgs=args;
         if (h.paused === action) await new Promise(resolve => { h.release = resolve; });
         if (h.error) return {errorCode:h.error};
         const id = "b".repeat(32);
@@ -170,13 +171,18 @@ test("pairing waits for the desktop display deadline but still aborts on disconn
   assert.deepEqual([...timers.values()],[1000]);
 });
 
-test("opening the toolbar and polling never request a listing",async()=>{
+test("site lookup and polling never request the full vault listing",async()=>{
   const h=start();
   await flush();
   h.click("pair");
   await flush();
   h.tick();
   await flush();
+  assert.ok(!h.calls.includes("get-database-entries"));
+  h.click("site");
+  await h.search;
+  assert.equal(h.siteArgs.url,"https://example.test");
+  assert.equal(h.siteArgs.submitUrl,h.siteArgs.url);
   assert.ok(!h.calls.includes("get-database-entries"));
   h.click("search");
   await h.search;

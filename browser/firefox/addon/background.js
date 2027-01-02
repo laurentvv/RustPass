@@ -121,7 +121,7 @@ async function poll(pair = false) {
   }
 }
 
-async function lookup(origin, live, uuid, onCancel) {
+async function lookup(origin, live, uuid, onCancel, siteOnly = false) {
   const c = current;
   if (!c || state !== "connected") throw Error("Disconnected");
   await c.checking;
@@ -133,8 +133,8 @@ async function lookup(origin, live, uuid, onCancel) {
     if (!saved || !live() || current !== c) throw Error("Cancelled");
     const {id, key} = saved;
     if (uuid) onCancel(() => { if (current === c) drop(c); });
-    const result = await c.channel.call(uuid ? "get-logins" : "get-database-entries", {
-      ...(uuid ? {url:"keepassxc://by-uuid/" + uuid} : {}),
+    const result = await c.channel.call(uuid || siteOnly ? "get-logins" : "get-database-entries", {
+      ...(uuid ? {url:"keepassxc://by-uuid/" + uuid} : siteOnly ? {url:origin} : {}),
       hash, submitUrl:origin, keys:[{id,key}]
     });
     if (current !== c || (!result.errorCode && result.hash !== hash)) throw Error("Wrong vault");
@@ -160,7 +160,11 @@ browser.runtime.onConnect.addListener(view => {
     if (action?.kind === "fill" && views.has(view) && state === "connected") {
       search.fill(view, action.uuid, lookup);
     }
-    if (action === "search" && views.has(view) && state === "connected") search.run(view, lookup);
+    if (views.has(view) && state === "connected") {
+      if (action === "site") {
+        search.run(view, (origin, live) => lookup(origin, live, null, null, true), true);
+      } else if (action === "search") search.run(view, lookup);
+    }
     if (action === "pair" && ["unpaired", "revoked"].includes(state)) poll(true);
     if (action === "retry") poll();
   });

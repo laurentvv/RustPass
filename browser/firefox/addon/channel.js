@@ -53,7 +53,8 @@ function rustPassChannel(nacl, exchange) {
     // RustPass increments the 24-byte nonce little-endian on reply.
     incrementNonce(nonce);
     check(!closed && r.action === action && r.nonce === encode(nonce) && !r.error);
-    const listing = action === "get-database-entries";
+    const listing = action === "get-database-entries" ||
+      (action === "get-logins" && typeof args.url === "string" && args.url === args.submitUrl);
     const limit = 480 * 1024 + 40; // plaintext + nonce + authentication tag
     const frame = decode(r.message, listing ? 4 * Math.ceil(limit / 3) : 8192);
     check(frame.length <= limit);

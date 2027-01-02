@@ -90,7 +90,7 @@ fn metadata(db: &Database, entry: &Entry, page: &str) -> Option<Value> {
         .then(|| json!({"uuid":entry.uuid.simple().to_string(),"title":entry.title,"url":saved}))
 }
 
-fn listing(db: &Database, page: &str) -> Value {
+fn listing(db: &Database, page: &str, site_only: bool) -> Value {
     // Include the exact 32-character response nonce added by the encrypted channel.
     let hash = database_hash(db);
     let nonce = "0".repeat(32);
@@ -107,6 +107,9 @@ fn listing(db: &Database, page: &str) -> Value {
             let Some(row) = metadata(db, entry, page) else {
                 continue;
             };
+            if site_only && row["url"] != page {
+                continue;
+            }
             bytes += row.to_string().len() + usize::from(!rows.is_empty());
             if rows.len() == MAX_ROWS || bytes > MAX_BYTES {
                 return json!({"error":"Listing too large","errorCode":"15"});
@@ -140,8 +143,11 @@ fn authorized(session: &Session, db: &Database, request: &Value) -> Option<Strin
 
 pub(super) fn list(session: &Session, db: &Database, request: &Value) -> Value {
     match authorized(session, db, request) {
-        Some(page) => listing(db, &page),
-        None => json!({"error":"Search unavailable","errorCode":"15"}),
+        Some(page) if request["action"] == "get-database-entries" => listing(db, &page, false),
+        Some(page) if request["action"] == "get-logins" && request["url"] == page => {
+            listing(db, &page, true)
+        }
+        _ => json!({"error":"Search unavailable","errorCode":"15"}),
     }
 }
 
@@ -220,7 +226,7 @@ mod tests {
         save_association(&mut db, "one", "Firefox", &key, Some(FIREFOX));
         save_association(&mut db, "two", "Other", &key, Some(FIREFOX));
         let mut request = json!({
-            "hash":database_hash(&db), "submitUrl":PAGE,
+            "action":"get-database-entries", "hash":database_hash(&db), "submitUrl":PAGE,
             "keys":[{"id":"one","key":encoded}]
         });
         request[CHANNEL_ASSOCIATED_KEY] = json!(true);
@@ -238,6 +244,33 @@ mod tests {
         assert!(session.clear());
         assert!(session.verify(&db, "one", &encoded));
         assert_eq!(list(&session, &db, &request)["success"], "true");
+        let mut site = request.clone();
+        site["action"] = json!("get-logins");
+        site["url"] = json!(PAGE);
+        let mut entry = Entry::new("Current");
+        entry.url = format!("{PAGE}/login?secret=hidden");
+        entry.username = "private".into();
+        entry.password = "synthetic".into();
+        let uuid = entry.uuid.simple().to_string();
+        db.root.entries.push(entry);
+        for url in [
+            "https://example.test",
+            "http://example.test:8443",
+            "https://other.test:8443",
+            "",
+        ] {
+            let mut other = Entry::new("Other");
+            other.url = url.into();
+            db.root.entries.push(other);
+        }
+        assert_eq!(
+            list(&session, &db, &site)["entries"],
+            json!([{"title":"Current","url":PAGE,"uuid":uuid}])
+        );
+        let all = list(&session, &db, &request);
+        assert_eq!(all["entries"].as_array().unwrap().len(), 5);
+        site["url"] = json!("https://other.test:8443");
+        denied(&db, &site);
         for page in [
             "http://example.test",
             "https://example.test.",
@@ -312,7 +345,7 @@ mod tests {
         let expected = json!({
             "uuid":uuid,"title":"Literal {USERNAME}","url":"https://xn--bcher-kva.example:9443"
         });
-        assert_eq!(listing(&db, PAGE)["entries"], json!([expected]));
+        assert_eq!(listing(&db, PAGE, false)["entries"], json!([expected]));
         let blank = Entry::new("No site");
         assert_eq!(metadata(&db, &blank, PAGE).unwrap()["url"], "");
         assert!(metadata(&db, &Entry::new("  "), PAGE).is_none());
@@ -333,7 +366,7 @@ mod tests {
         let mut parent = Group::new("Nested");
         parent.children.push(trash);
         db.root.children.push(parent);
-        assert_eq!(listing(&db, PAGE)["entries"], json!([]));
+        assert_eq!(listing(&db, PAGE, false)["entries"], json!([]));
         entry.title_protected = true;
         assert!(metadata(&db, &entry, PAGE).is_none());
         entry.title_protected = false;
@@ -357,14 +390,14 @@ mod tests {
     fn firefox_listing_refuses_both_limits_without_partial_results() {
         let mut db = Database::new("Synthetic");
         db.root.entries = (0..MAX_ROWS).map(|_| Entry::new("a")).collect();
-        assert_eq!(listing(&db, PAGE)["success"], "true");
+        assert_eq!(listing(&db, PAGE, false)["success"], "true");
         db.root.entries.push(Entry::new("b"));
         let error = json!({"error":"Listing too large","errorCode":"15"});
-        assert_eq!(listing(&db, PAGE), error);
+        assert_eq!(listing(&db, PAGE, false), error);
         db.root.entries.truncate(1000);
         for entry in &mut db.root.entries {
             entry.title = "é".repeat(256);
         }
-        assert_eq!(listing(&db, PAGE), error);
+        assert_eq!(listing(&db, PAGE, false), error);
     }
 }

@@ -66,6 +66,14 @@ test("stale documents and closed views discard late listings",async()=>{
   }
 });
 
+test("site results reject other origins and missing addresses",async()=>{
+  for (const url of ["",row.url+":8443","http://example.test"]) {
+    const f=fixture();
+    await f.search.run(f.view,async()=>({success:"true",entries:[{...row,url}]}),true);
+    assert.equal(f.messages[0].kind,"failed");
+  }
+});
+
 test("popup filters locally and clears results when the connection drops",()=>{
   const vm=require("node:vm");
   const fs=require("node:fs");
@@ -91,7 +99,7 @@ test("popup filters locally and clears results when the connection drops",()=>{
     document,browser:{runtime:{connect:()=>port}}
   });
   receive("connected");
-  assert.deepEqual(sent,[]);
+  assert.deepEqual(sent,["site"]);
   const input=nodes.get("#query"), list=nodes.get("#results");
   assert.equal(nodes.get("#pair").hidden,true);
   assert.equal(nodes.get("#search").hidden,false);
@@ -102,23 +110,27 @@ test("popup filters locally and clears results when the connection drops",()=>{
   assert.equal(nodes.get("#home").hidden,true);
   nodes.get("#back").onclick();
   assert.equal(nodes.get("#home").hidden,false);
-  assert.deepEqual(sent,[]);
+  assert.deepEqual(sent,["site"]);
   input.value=" ";
   input.input();
-  assert.deepEqual(sent,[]);
+  assert.deepEqual(sent,["site"]);
   input.value="o";
   input.input();
   receive("connected");
   input.value="orb";
   input.input();
-  assert.deepEqual(sent,["search"]);
-  receive({kind:"listing",origin:row.url,rows:[row,{...row,title:"<img>",uuid:"b".repeat(32)}]});
+  assert.deepEqual(sent,["site"]);
+  receive({kind:"listing",origin:row.url,rows:[]});
+  assert.equal(list.children.length,0);
+  assert.deepEqual(sent,["site","search"]);
+  receive({kind:"listing",origin:row.url,rows:[row,{...row,title:"<img>",url:"https://other.example.test",uuid:"b".repeat(32)}]});
   assert.equal(nodes.get("#site").textContent,row.url);
   assert.equal(input.value,"orb");
   assert.equal(list.children.length,1);
   input.value="";
   input.input();
-  assert.equal(list.children.length,0);
+  assert.equal(list.children.length,1);
+  assert.equal(nodes.get("#here")["aria-pressed"],"true");
   input.value="example.test";
   input.input();
   assert.equal(list.children.length,2);
@@ -126,18 +138,19 @@ test("popup filters locally and clears results when the connection drops",()=>{
   input.input();
   assert.equal(list.children.length,1);
   assert.equal(list.children[0].children[1].children[0].textContent,"<img>");
-  assert.deepEqual(sent,["search"]);
+  assert.deepEqual(sent,["site","search"]);
   receive({kind:"clear"});
   input.value="o";
   input.input();
   input.value="";
   input.input();
   receive({kind:"listing",origin:row.url,rows:[row]});
-  assert.equal(list.children.length,0);
-  assert.deepEqual(sent,["search","search"]);
+  assert.equal(list.children.length,1);
+  assert.deepEqual(sent,["site","search","site"]);
   receive({kind:"clear"});
   input.value="orb";
   input.input();
+  receive({kind:"listing",origin:row.url,rows:[row]});
   const second = {...row,uuid:"b".repeat(32)};
   receive({kind:"listing",origin:row.url,rows:[row,second]});
   const choice = list.children[1];
@@ -151,24 +164,32 @@ test("popup filters locally and clears results when the connection drops",()=>{
   assert.equal(icon["aria-pressed"],"true");
   nodes.get("#fav").onclick();
   assert.equal(list.children.length,1);
-  assert.equal(sent.length,3);
+  assert.equal(sent.length,5);
   list.children[0].children[2].onclick();
-  assert.equal(sent.length,4);
-  assert.equal(sent[3].kind,"fill");
-  assert.equal(sent[3].uuid,second.uuid);
+  assert.equal(sent.length,6);
+  assert.equal(sent[5].kind,"fill");
+  assert.equal(sent[5].uuid,second.uuid);
   assert.equal(list.children.length,0);
   receive({kind:"fillFailed"});
   assert.equal(nodes.get("#search").hidden,false);
   nodes.get("#fav").onclick();
   assert.equal(list.children.length,0);
-  assert.equal(sent.length,4);
+  assert.equal(sent.length,7);
   nodes.get("#here").onclick();
-  assert.equal(sent[4],"search");
-  receive({kind:"listing",origin:row.url,rows:[row,{...second,url:row.url+":8443"}]});
+  assert.equal(sent[6],"site");
+  receive({kind:"listing",origin:row.url,rows:[row]});
   assert.equal(list.children.length,1);
   nodes.get("#widen").onclick();
+  assert.equal(sent[7],"search");
+  receive({kind:"listing",origin:row.url,rows:[row,{...second,url:row.url+":8443"}]});
   assert.equal(list.children.length,2);
-  assert.equal(sent.length,5);
+  assert.equal(sent.length,8);
+  nodes.get("#here").onclick();
+  assert.equal(list.children.length,1);
+  input.value="orb";
+  input.input();
+  assert.equal(list.children.length,2);
+  assert.equal(sent.length,8);
   receive("unpaired");
   assert.equal(nodes.get("#pair").hidden,false);
   assert.equal(nodes.get("#search").hidden,true);

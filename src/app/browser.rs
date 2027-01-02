@@ -403,6 +403,15 @@ impl RustPassApp {
                     return;
                 };
                 let db = self.active_session().and_then(|s| s.db.as_ref());
+                // A site lookup returns metadata only. UUID selectors still require approval.
+                if req.inner["url"].is_string() && req.inner["url"] == req.inner["submitUrl"] {
+                    let response = match db {
+                        Some(db) => peer.list(db, &req.inner),
+                        None => json!({"error":"Database not opened","errorCode":"1"}),
+                    };
+                    let _ = req.reply_tx.send(response);
+                    return;
+                }
                 if db.and_then(|db| peer.select(db, &req.inner)).is_none() {
                     let code = if db.is_none() { "1" } else { "15" };
                     let error = json!({"error":"Fill unavailable","errorCode":code});

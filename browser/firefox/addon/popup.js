@@ -45,20 +45,20 @@ async function displaySite(version) {
 }
 const favorites = new Set();
 const scopes = ["here","all","fav"];
-let rows = null, pending = false, origin = "", scope = "here", explicit = false;
+let rows = null, pending = null, origin = "", scope = "here", full = false;
 function selectScope(next) {
   scope = next;
   for (const id of scopes) node(id).setAttribute("aria-pressed",String(id === next));
 }
 function requestListing() {
-  if (pending || rows) return;
-  pending = true;
+  if (pending || full || scope === "fav" || (scope === "here" && rows)) return;
+  pending = scope === "here" ? "site" : "search";
   hint.textContent = "";
-  port.postMessage("search");
+  port.postMessage(pending);
 }
 function choose(next) {
   if (section.hidden) return;
-  explicit = true;
+  if (next === "here") field.value = "";
   selectScope(next);
   hint.textContent = "";
   if (next !== "fav") requestListing();
@@ -70,10 +70,10 @@ node("widen").onclick = () => choose("all");
 function reset() {
   favorites.clear();
   origin = "";
-  explicit = false;
+  full = false;
   selectScope("here");
   rows = null;
-  pending = false;
+  pending = null;
   field.value = "";
   list.replaceChildren();
   section.hidden = true;
@@ -100,7 +100,7 @@ function entryIcon(name, outline) {
 function filter() {
   const q = field.value.trim().toLowerCase();
   list.replaceChildren();
-  node("widen").hidden = scope === "all" || pending;
+  node("widen").hidden = scope === "all" || pending !== null;
   summary.textContent = pending ? "Searching…" : "";
   const empty = node("empty");
   empty.textContent = "";
@@ -109,17 +109,14 @@ function filter() {
     empty.textContent = "Select an account icon to star it until this popup closes.";
     return;
   }
-  if (!rows || (!explicit && !q)) {
-    empty.textContent = "Type to search the vault, or select This site to filter vault results by address.";
-    return;
-  }
+  if (!rows) return;
   const matches = rows.filter(r => {
     if (scope === "here" && r.url !== origin) return false;
     if (scope === "fav" && !favorites.has(r.uuid)) return false;
     return (r.title + " " + r.url).toLowerCase().includes(q);
   });
   summary.textContent = matches.length > 100 ? "100 of " + matches.length : String(matches.length);
-  if (!matches.length) empty.textContent = "No matching accounts";
+  if (!matches.length) empty.textContent = scope === "here" ? "No logins for this site" : "No matching accounts";
   if (scope === "fav" && matches.length) empty.textContent = "Favorites last until this popup closes.";
   for (const row of matches.slice(0,100)) {
     const item = document.createElement("div");
@@ -165,15 +162,9 @@ function filter() {
 }
 field.addEventListener("input", () => {
   if (section.hidden) return;
-  if (!field.value.trim()) {
-    explicit = false;
-    selectScope("here");
-    hint.textContent = "";
-  } else {
-    if (!explicit) selectScope("all");
-    hint.textContent = "";
-    if (scope !== "fav") requestListing();
-  }
+  selectScope(field.value.trim() ? "all" : "here");
+  hint.textContent = "";
+  requestListing();
   filter();
 });
 function render(state) {
@@ -189,17 +180,23 @@ function render(state) {
     return;
   }
   if (state?.kind === "listing" && pending) {
-    pending = false;
+    full = pending === "search";
+    pending = null;
     rows = state.rows.sort((a,b) => Number(b.url === state.origin) - Number(a.url === state.origin));
     revision++;
     origin = state.origin;
     site.textContent = origin;
     section.hidden = false;
+    // A keystroke during the site request waits for the single native channel.
+    requestListing();
     filter();
     return;
   }
   if (state?.kind === "failed" && pending) {
-    pending = false;
+    const changed = (pending === "site" && scope === "all") || (pending === "search" && scope === "here");
+    pending = null;
+    rows = null;
+    if (changed) { requestListing(); filter(); return; }
     summary.textContent = "";
     hint.textContent = state.reason === "disabled" ? "Enable Vault search in Vault settings → Browser." :
       state.reason === "limit" ? "Listing too large." : "Search unavailable. Check the HTTPS tab and try again.";
@@ -219,6 +216,7 @@ function render(state) {
   retry.textContent = action || "Check connection";
   if (state === "connected") {
     section.hidden = false;
+    requestListing();
     filter();
     displaySite(revision);
     if (!home.hidden) field.focus();

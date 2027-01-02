@@ -72,7 +72,7 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
     invalidate();
   });
 
-  async function run(view, lookup) {
+  async function run(view, lookup, siteOnly = false) {
     const job = {};
     active.set(view, job);
     const live = () => active.get(view) === job;
@@ -103,6 +103,7 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
         const {title,url,uuid} = row;
         check(typeof title === "string" && title.trim() && [...title].length <= 256 &&
           typeof uuid === "string" && /^[a-f0-9]{32}$/.test(uuid) && !seen.has(uuid));
+        if (siteOnly) check(url === before.origin);
         seen.add(uuid);
         if (url !== "") {
           const saved = new URL(url);
