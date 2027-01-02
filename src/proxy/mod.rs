@@ -228,6 +228,9 @@ pub const ENTRY_BROWSER_SETTINGS_KEY: &str = "KeePassXC-Browser Settings";
 struct StoredAssociation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     endpoint: Option<String>,
+    // Preserve unknown association settings when another browser pairs.
+    #[serde(flatten)]
+    settings: serde_json::Map<String, Value>,
     name: String,
     key: String,
 }
@@ -302,6 +305,7 @@ pub(crate) fn save_association(
         id.to_string(),
         StoredAssociation {
             endpoint: endpoint.map(str::to_owned),
+            settings: Default::default(),
             name: name.to_string(),
             key: b64(key),
         },
@@ -311,6 +315,66 @@ pub(crate) fn save_association(
             .custom_data
             .insert(BROWSER_ASSOC_KEY.to_string(), json);
     }
+}
+
+const FIREFOX_SEARCH: &str = "search";
+
+fn matches_firefox_key(record: &StoredAssociation, key: &[u8; 32]) -> bool {
+    record.endpoint.as_deref() == Some(FIREFOX)
+        && decode_association_key(&record.key).is_ok_and(|stored| constant_time_eq_32(&stored, key))
+}
+
+/// Checks only the stored permission. The caller must authenticate the live session separately.
+#[must_use]
+pub fn firefox_search_enabled(db: &Database, id: &str, key: &[u8; 32]) -> bool {
+    let Some(raw) = db.meta.custom_data.get(BROWSER_ASSOC_KEY) else {
+        return false;
+    };
+    let Ok(records) = serde_json::from_str::<HashMap<String, StoredAssociation>>(raw) else {
+        return false;
+    };
+    records.get(id).is_some_and(|record| {
+        !id.is_empty()
+            && matches_firefox_key(record, key)
+            && record.settings.get(FIREFOX_SEARCH) == Some(&Value::Bool(true))
+    })
+}
+
+/// Updates desktop consent for the exact pairing shown to the user.
+/// Returns true only when the caller needs to mark the vault dirty and invalidate peers.
+#[must_use]
+pub fn set_firefox_search_enabled(
+    db: &mut Database,
+    id: &str,
+    key: &[u8; 32],
+    enabled: bool,
+) -> bool {
+    let Some(raw) = db.meta.custom_data.get_mut(BROWSER_ASSOC_KEY) else {
+        return false;
+    };
+    let Ok(mut records) = serde_json::from_str::<HashMap<String, StoredAssociation>>(raw) else {
+        return false;
+    };
+    let Some(record) = records.get_mut(id) else {
+        return false;
+    };
+    if id.is_empty() || !matches_firefox_key(record, key) {
+        return false;
+    }
+    let settings = &mut record.settings;
+    if enabled {
+        if settings.get(FIREFOX_SEARCH) == Some(&Value::Bool(true)) {
+            return false;
+        }
+        settings.insert(FIREFOX_SEARCH.into(), Value::Bool(true));
+    } else if settings.remove(FIREFOX_SEARCH).is_none() {
+        return false;
+    }
+    let Ok(updated) = serde_json::to_string(&records) else {
+        return false;
+    };
+    *raw = updated;
+    true
 }
 
 /// Verifies a single `(id, key_b64)` pair against persisted associations in `db`.
@@ -1236,6 +1300,67 @@ mod tests {
         e.url = "https://github.com/login".to_string();
         db.add_entry_at_path("Web/GitHub", e).expect("add");
         db
+    }
+
+    #[test]
+    fn firefox_search_consent_is_scoped_to_one_vault_and_pairing() {
+        let mut db = test_db();
+        let key = [7; 32];
+        save_association(&mut db, "one", "Firefox", &key, Some(FIREFOX));
+        save_association(&mut db, "two", "Firefox", &key, Some(FIREFOX));
+        save_vault_association(&mut db, "legacy", "Other", &key);
+        let other = db.clone();
+        assert!(!firefox_search_enabled(&db, "one", &key));
+        for id in ["legacy", "missing", ""] {
+            assert!(!set_firefox_search_enabled(&mut db, id, &key, true));
+        }
+        assert!(set_firefox_search_enabled(&mut db, "one", &key, true));
+        assert!(!set_firefox_search_enabled(&mut db, "one", &key, true));
+        assert!(firefox_search_enabled(&db, "one", &key));
+        assert!(!firefox_search_enabled(&db, "two", &key));
+        assert!(!firefox_search_enabled(&other, "one", &key));
+        assert!(!firefox_search_enabled(&db, "one", &[8; 32]));
+        assert!(verify_vault_association(&db, "legacy", &b64(&key)));
+        assert!(set_firefox_search_enabled(&mut db, "one", &key, false));
+        assert!(!firefox_search_enabled(&db, "one", &key));
+    }
+
+    #[test]
+    fn firefox_search_consent_resets_on_replacement_and_rejects_stale_changes() {
+        let mut db = test_db();
+        let key = [7; 32];
+        let replacement = [8; 32];
+        save_association(&mut db, "one", "Firefox", &key, Some(FIREFOX));
+        assert!(set_firefox_search_enabled(&mut db, "one", &key, true));
+        save_vault_association(&mut db, "legacy", "Other", &key);
+        assert!(firefox_search_enabled(&db, "one", &key));
+        save_association(&mut db, "one", "Firefox", &replacement, Some(FIREFOX));
+        assert!(!firefox_search_enabled(&db, "one", &replacement));
+        assert!(!set_firefox_search_enabled(&mut db, "one", &key, true));
+        assert!(!firefox_search_enabled(&db, "one", &replacement));
+    }
+
+    #[test]
+    fn firefox_search_consent_rejects_invalid_data_and_preserves_unknown_settings() {
+        let mut db = test_db();
+        let key = [7; 32];
+        let raw = json!({
+            "one": {"endpoint": FIREFOX, "name": "Firefox", "key": b64(&key),
+                    "search": "true", "future": {"value": 42}},
+            "other": {"name": "Legacy", "key": b64(&key), "future": true}
+        });
+        let records = &mut db.meta.custom_data;
+        records.insert(BROWSER_ASSOC_KEY.into(), raw.to_string());
+        assert!(!firefox_search_enabled(&db, "one", &key));
+        assert!(set_firefox_search_enabled(&mut db, "one", &key, true));
+        let saved: Value = serde_json::from_str(&db.meta.custom_data[BROWSER_ASSOC_KEY]).unwrap();
+        assert_eq!(saved["one"]["future"], raw["one"]["future"]);
+        assert_eq!(saved["other"], raw["other"]);
+        let records = &mut db.meta.custom_data;
+        records.insert(BROWSER_ASSOC_KEY.into(), "{".into());
+        assert!(!firefox_search_enabled(&db, "one", &key));
+        assert!(!set_firefox_search_enabled(&mut db, "one", &key, true));
+        assert_eq!(db.meta.custom_data[BROWSER_ASSOC_KEY], "{");
     }
 
     #[test]
