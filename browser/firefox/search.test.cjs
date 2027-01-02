@@ -508,9 +508,10 @@ test("remembered site fill skips approval mode only for a granted site row",asyn
   assert.ok(!granted.messages.some(m=>m.kind==="approval"));
   assert.deepEqual(granted.inserted,[{kind:"insert",login:synthetic.login,password:synthetic.password}]);
 
-  // No grant for the row, or a click outside site scope: falls back to by-uuid approval.
+  // No grant for the row in a valid site listing, or a click outside site scope
+  // (siteFlag false uses the active listing): falls back to by-uuid approval.
   for (const [grants,siteOnly,siteFlag] of [
-    [[],true,true], [[row.uuid],false,true], [[row.uuid],true,false]
+    [[],true,true], [[row.uuid],true,false]
   ]) {
     const f=await setupGrantedFill(grants,siteOnly);
     let seen;
@@ -522,6 +523,19 @@ test("remembered site fill skips approval mode only for a granted site row",asyn
     assert.equal(typeof seen[3],"function");
     assert.ok(f.messages.some(m=>m.kind==="approval"));
   }
+
+  // A site-scoped click without any verified site listing fails closed (fillFailed,
+  // popup resets and re-lists) instead of silently switching to by-uuid approval.
+  const noSite = await setupGrantedFill([row.uuid],false);
+  let called = false;
+  await noSite.search.fill(noSite.view,row.uuid,async()=>{
+    called = true;
+    return {success:"true",entries:[synthetic]};
+  },true);
+  assert.equal(called,false);
+  assert.deepEqual(noSite.inserted,[]);
+  assert.ok(noSite.messages.some(m=>m.kind==="fillFailed"));
+  assert.ok(!noSite.messages.some(m=>m.kind==="approval"));
 });
 
 test("remembered site fill never uses review focus detours or delivers on refusal",async()=>{
@@ -620,5 +634,83 @@ test("switching to All logins and back to This site keeps Fill labels",()=>{
   assert.equal(list.children[0].children[2].textContent,"Fill");
   list.children[0].children[2].onclick();
   assert.equal(sent.at(-1).site,true);
+
+  // Clearing a typed search back to This site filters locally with the same label.
+  receive("connected");
+  receive({kind:"listing",origin:row.url,rows:[row],grants:[row.uuid]});
+  nodes.get("#query").value="orb";
+  nodes.get("#query").input();
+  receive({kind:"listing",origin:row.url,rows:[row]});
+  assert.equal(list.children[0].children[2].textContent,"Fill once…");
+  nodes.get("#query").value="";
+  nodes.get("#query").input();
+  assert.equal(list.children.length,1);
+  assert.equal(list.children[0].children[2].textContent,"Fill");
+});
+
+test("real popup.js and search.js keep silent Fill aligned after All logins round trip", async()=>{
+  const vm = require("node:vm"), fs = require("node:fs");
+  const f = await setupGrantedFill([row.uuid],true);
+  const nodes = new Map();
+  let receive;
+  let chain = Promise.resolve();
+  const lookupArgs = [], fillRequests = [];
+  async function handle(msg) {
+    if (msg === "site") {
+      await f.search.run(f.view,async()=>({success:"true",entries:[row],grants:[row.uuid]}),true);
+    } else if (msg === "search") {
+      await f.search.run(f.view,async()=>({success:"true",entries:[row]}),false);
+    } else if (msg?.kind === "fill") {
+      fillRequests.push(msg);
+      await f.search.fill(f.view,msg.uuid,(...args)=>{
+        lookupArgs.push(args);
+        return Promise.resolve({success:"true",entries:[synthetic]});
+      },msg.site === true);
+    }
+  }
+  const port = {
+    onDisconnect:{addListener(){}},
+    onMessage:{addListener(fn){receive = fn;}},
+    postMessage(msg){ chain = chain.then(()=>handle(msg)); }
+  };
+  function element(){
+    return {dataset:{},children:[],value:"",setAttribute(k,v){this[k]=v;},focus(){},addEventListener(k,f){this[k]=f;},
+      replaceChildren(){this.children=[];},append(...items){this.children.push(...items);}};
+  }
+  const document = {
+    createElement:element, createElementNS:element, querySelector(k){
+      if(!nodes.has(k))nodes.set(k,element());
+      return nodes.get(k);
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(__dirname+"/addon/popup.js","utf8"),{
+    document,browser:{runtime:{connect:()=>port}}
+  });
+  f.view.postMessage = msg => receive(msg);
+  const settle = async()=>{ await chain; await new Promise(r=>setImmediate(r)); await chain; };
+  const list = nodes.get("#results");
+
+  receive("connected");
+  await settle();
+  assert.equal(list.children[0].children[2].textContent,"Fill");
+
+  // Round trip through All logins, then back to This site.
+  nodes.get("#all").onclick();
+  await settle();
+  assert.equal(list.children[0].children[2].textContent,"Fill once…");
+
+  nodes.get("#here").onclick();
+  assert.equal(list.children.length,1);
+  await settle();
+  assert.equal(list.children[0].children[2].textContent,"Fill");
+
+  list.children[0].children[2].onclick();
+  await settle();
+  assert.equal(fillRequests.length,1);
+  assert.equal(JSON.stringify(fillRequests[0]),JSON.stringify({kind:"fill",uuid:row.uuid,site:true}));
+  assert.equal(lookupArgs.length,1);
+  assert.equal(lookupArgs[0][4],true);
+  assert.equal(lookupArgs[0][3],undefined);
+  assert.deepEqual(f.inserted,[{kind:"insert",login:synthetic.login,password:synthetic.password}]);
 });
 
