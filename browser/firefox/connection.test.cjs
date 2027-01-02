@@ -42,14 +42,21 @@ function start(records = new Map()) {
     };
   }
   vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
-    createVaultSearch:()=>({invalidate(){},clear(){},run(view,lookup){
+    createVaultSearch:()=>({invalidate(){h.invalidated=true;},clear(){},fill(view,uuid,lookup){
+      h.invalidated=false;
+      return h.fill=lookup("https://example.test",()=>!h.invalidated,uuid,()=>{}).then(async result=>{
+        if (h.awaitWindow) await new Promise(resolve=>{h.resume=resolve;});
+        return result;
+      });
+    },run(view,lookup){
       h.search=lookup("https://example.test",()=>true);
     }}),
     browser, nacl, indexedDB:{}, crypto, createPairingStore:()=>store, rustPassChannel,
     btoa, clearTimeout(){}, setTimeout(fn,ms){h.tick=fn; h.ms=ms;}
   });
-  h.view({sender:{id:"addon",url:"popup.html"}, name:"status", onMessage:event("click"),
+  h.open=()=>h.view({sender:{id:"addon",url:"popup.html"}, name:"status", onMessage:event("click"),
     onDisconnect:event("close"), postMessage:state => h.states.push(state)});
+  h.open();
   return h;
 }
 
@@ -240,4 +247,86 @@ test("listing loss closes the channel without replaying a denied search", async(
       assert.equal(h.calls.length,before+1);
     }
   }
+});
+
+test("reopened popup waits for desktop fill without listing or replaying", async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  for (const error of ["7",undefined]) {
+    h.paused="get-logins";
+    h.click({kind:"fill",uuid:"c".repeat(32)});
+    await flush();
+    const waiting=h.states.at(-1);
+    assert.equal(waiting.kind,"waiting");
+    assert.ok(waiting.request);
+    h.close();
+    h.open();
+    const calls=h.calls.length;
+    h.click("site");
+    h.click("search");
+    h.click("retry");
+    await flush();
+    assert.equal(h.states.at(-1).request,waiting.request);
+    assert.equal(h.calls.length,calls);
+    assert.equal(h.search,undefined);
+    h.error=error;
+    h.release();
+    await h.fill;
+    h.error=undefined;
+    assert.equal(h.states.at(-1),"connected");
+    assert.equal(h.connections,1);
+  }
+  assert.equal(h.calls.filter(a=>a==="get-logins").length,2);
+});
+
+test("cancel from a new popup releases only the current fill and reconnects", async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  h.paused="get-logins";
+  const submitted=h.click({kind:"fill",uuid:"c".repeat(32)});
+  await flush();
+  h.close();
+  h.open();
+  const {request}=h.states.at(-1);
+  assert.ok(request);
+  h.click({kind:"cancelFill",request:"old"});
+  assert.equal(h.invalidated,false);
+  h.click({kind:"cancelFill",request});
+  assert.equal(h.invalidated,true);
+  assert.equal(h.states.at(-1),"connecting");
+  h.paused=undefined;
+  h.tick();
+  await flush();
+  assert.equal(h.connections,2);
+  assert.equal(h.states.at(-1),"connected");
+  h.release();
+  await assert.rejects(submitted);
+  assert.equal(h.calls.filter(a=>a==="get-logins").length,1);
+  h.click("site");
+  assert.equal((await h.search).success,"true");
+  assert.equal(h.states.at(-1),"connected");
+});
+
+test("pending fill stays cancellable after approval until delivery", async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  h.awaitWindow=true;
+  const submitted=h.click({kind:"fill",uuid:"c".repeat(32)});
+  await flush();
+  assert.equal(typeof h.resume,"function");
+  h.close();
+  h.open();
+  const {kind,request}=h.states.at(-1);
+  assert.equal(kind,"waiting");
+  h.click({kind:"cancelFill",request});
+  assert.equal(h.invalidated,true);
+  h.resume();
+  await submitted;
+  assert.equal(h.states.at(-1),"connecting");
 });

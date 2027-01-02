@@ -199,6 +199,21 @@ test("popup filters locally and clears results when the connection drops",()=>{
     assert.equal(list.children.length,0);
   }
   assert.deepEqual(sent.slice(-3),["site","search","site"]);
+  receive({kind:"waiting",request:"current"});
+  assert.equal(nodes.get("#search").hidden,true);
+  assert.equal(nodes.get("#cancel-fill").hidden,false);
+  assert.match(nodes.get("#detail").textContent,/RustPass/);
+  const count=sent.length;
+  nodes.get("#all").onclick();
+  assert.equal(sent.length,count);
+  nodes.get("#cancel-fill").onclick();
+  assert.equal(sent.at(-1).kind,"cancelFill");
+  assert.equal(sent.at(-1).request,"current");
+  receive("connected");
+  assert.equal(sent.at(-1),"site");
+  assert.equal(nodes.get("#cancel-fill").hidden,true);
+  receive({kind:"fillFailed"});
+  assert.equal(sent.length,count+2);
   receive("unpaired");
   assert.equal(nodes.get("#pair").hidden,false);
   assert.equal(nodes.get("#search").hidden,true);
@@ -355,7 +370,7 @@ test("a reported switch away from the target cancels even on immediate return",a
 });
 
 test("Spaces focus detour waits for the original window without retargeting",async()=>{
-  for (const action of ["return","switch","other"]) {
+  for (const action of ["return","switch","other","cancel"]) {
     const f = await setupFill();
     let pending;
     const result = f.search.fill(f.view,row.uuid,async(_,live)=>{
@@ -369,6 +384,7 @@ test("Spaces focus detour waits for the original window without retargeting",asy
     assert.deepEqual(f.inserted,[]);
     if (action === "switch") f.events.switch({windowId:4,tabId:8});
     if (action === "other") f.events.focus(6);
+    if (action === "cancel") f.search.invalidate();
     f.events.focus(4);
     await result;
     assert.equal(f.inserted.length,action === "return" ? 1 : 0);

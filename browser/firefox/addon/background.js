@@ -12,8 +12,18 @@ let current, timer, retry = 1000, state = "connecting", pairPending = false;
 function update(next) {
   if (next !== "connected") search.invalidate();
   state = next;
+  publish();
+}
+
+// A popup can close and reopen while the desktop is minimized. The native
+// channel is serialized, so a listing cannot run until this request ends.
+function popupStatus() {
+  return current?.filling ? {kind:"waiting",request:current.filling} : state;
+}
+
+function publish() {
   for (const view of views) {
-    try { view.postMessage(state); } catch { views.delete(view); }
+    try { view.postMessage(popupStatus()); } catch { views.delete(view); }
   }
 }
 
@@ -60,7 +70,7 @@ function connect() {
 
 async function poll(pair = false) {
   if (pair) pairPending = true;
-  if (current?.busy) return;
+  if (current?.busy || current?.filling) return;
   clearTimeout(timer);
   browser.alarms.clear(alarm);
   let c = current;
@@ -125,7 +135,23 @@ async function poll(pair = false) {
   }
 }
 
-async function lookup(origin, live, uuid, onCancel, siteOnly = false, view) {
+async function fill(view, uuid) {
+  const c = current;
+  const request = crypto.randomUUID();
+  try {
+    await search.fill(view, uuid, (origin, live, id, onCancel) =>
+      lookup(origin, live, {uuid:id, onCancel, request}));
+  } finally {
+    // Approval may precede delivery while Firefox waits for the original window.
+    if (c && current === c && c.filling === request) {
+      c.filling = undefined;
+      publish();
+      schedule(15000);
+    }
+  }
+}
+
+async function lookup(origin, live, {uuid, onCancel, siteOnly, view, request}) {
   const c = current;
   if (!c || state !== "connected") throw Error("Disconnected");
   await c.checking;
@@ -136,8 +162,12 @@ async function lookup(origin, live, uuid, onCancel, siteOnly = false, view) {
     const saved = await store.load(hash);
     if (!saved || !live() || current !== c) throw Error("Cancelled");
     const {id, key} = saved;
-    if (uuid) onCancel(() => { if (current === c) drop(c); });
-    c.filling = Boolean(uuid);
+    if (uuid) {
+      onCancel(() => { if (current === c) drop(c); });
+      c.filling = request;
+      for (const view of views) search.clear(view);
+      publish();
+    }
     const result = await c.channel.call(uuid || siteOnly ? "get-logins" : "get-database-entries", {
       ...(uuid ? {url:"keepassxc://by-uuid/" + uuid} : siteOnly ? {url:origin} : {}),
       hash, submitUrl:origin, keys:[{id,key}]
@@ -157,9 +187,8 @@ async function lookup(origin, live, uuid, onCancel, siteOnly = false, view) {
     if (current === c) drop(c);
     throw error;
   } finally {
-    c.filling = false;
     c.busy = false;
-    if (current === c) schedule(15000);
+    if (current === c && !c.filling) schedule(15000);
   }
 }
 
@@ -170,22 +199,30 @@ browser.runtime.onConnect.addListener(view => {
   views.add(view);
   view.onDisconnect.addListener(() => { search.clear(view); views.delete(view); });
   view.onMessage.addListener(action => {
-    if (action?.kind === "fill" && views.has(view) && state === "connected") {
-      search.fill(view, action.uuid, lookup);
+    if (!views.has(view)) return;
+    if (current?.filling) {
+      // Retire the whole channel so a late approval cannot satisfy a later call.
+      if (action?.kind === "cancelFill" && action.request === current.filling) {
+        drop(current,"connecting");
+      }
+      return;
     }
-    if (views.has(view) && state === "connected") {
+    if (action?.kind === "fill" && state === "connected") {
+      return fill(view, action.uuid);
+    }
+    if (state === "connected") {
       if (action === "site" || action === "search") {
         const siteOnly = action === "site";
         const reason = denied.get(view);
         denied.delete(view);
         if (siteOnly && reason) return view.postMessage({kind:"failed",reason});
-        search.run(view, (origin, live) => lookup(origin, live, null, null, siteOnly, view), siteOnly);
+        search.run(view, (origin, live) => lookup(origin, live, {siteOnly, view}), siteOnly);
       }
     }
     if (action === "pair" && ["unpaired", "revoked"].includes(state)) poll(true);
     if (action === "retry") poll();
   });
-  view.postMessage(state);
+  view.postMessage(popupStatus());
   poll();
 });
 browser.alarms.onAlarm.addListener(a => { if (a.name === alarm) poll(); });

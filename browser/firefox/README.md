@@ -82,6 +82,13 @@ changing the form or disconnecting invalidates it. After approval, return to
 the original window and visible form within 12 seconds. The extension never
 submits the form or saves a grant.
 
+Minimize RustPass and request **Fill once**. Close and reopen the popup.
+It should show **Fill pending** without sending another listing request.
+Choose **Cancel fill**. Firefox should reconnect and resume site search.
+Restore RustPass and verify that the cancelled request cannot fill the form.
+Repeat without cancelling, restore RustPass and decline the prompt. Search
+should resume without having to reload the extension.
+
 Each replacement port starts a new
 encrypted session. The key exchange and encrypted replies use the request
 nonce incremented as a 24-byte little-endian integer, matching the desktop

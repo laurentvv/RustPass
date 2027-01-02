@@ -5,6 +5,7 @@ const messages = {
   locked:["Locked","Vault locked","Unlock your vault in RustPass.","Check again"],
   unpaired:["Unpaired","Pair Firefox","Connect this Firefox profile to the active vault. Vault search can be enabled per pairing in RustPass under Vault settings → Browser.","Pair"],
   revoked:["Unpaired","Pairing expired","Pair again to use the active vault.","Pair"],
+  waiting:["Waiting","Fill pending","Open RustPass to review the request, or cancel it here to resume searching."],
   approving:["Waiting","Waiting for approval","Review the pairing request in RustPass."],
   connected:["Connected","",""],
   storage:["Offline","Pairing unavailable","Check local storage permissions in Firefox.","Retry"]
@@ -26,6 +27,11 @@ function showSettings(open) {
 }
 gear.onclick = () => showSettings(settings.hidden);
 node("back").onclick = () => showSettings(false);
+const cancelFill = node("cancel-fill");
+let waiting;
+cancelFill.onclick = () => {
+  if (waiting) port.postMessage({kind:"cancelFill",request:waiting});
+};
 pair.onclick = () => port.postMessage("pair");
 retry.onclick = () => port.postMessage("retry");
 node("check").onclick = () => { showSettings(false); retry.onclick(); };
@@ -173,7 +179,7 @@ function render(state) {
     return;
   }
   if (state?.kind === "fillFailed") {
-    if (badge.dataset.state !== "connected") return;
+    if (badge.dataset.state !== "connected" || !section.hidden) return;
     reset();
     render("connected");
     return;
@@ -201,6 +207,10 @@ function render(state) {
       state.reason === "limit" ? "Listing too large." : "Search unavailable. Check the HTTPS tab and try again.";
     return;
   }
+  if (state?.kind === "waiting") {
+    waiting = state.request;
+    state = "waiting";
+  }
   if (state?.kind === "clear") { reset(); state = "connected"; }
   if (!Object.hasOwn(messages,state) || (state === "connected" && section.hidden === false)) return;
   reset();
@@ -210,6 +220,8 @@ function render(state) {
   node("title").textContent = title;
   node("detail").textContent = detail;
   node("title").hidden = node("detail").hidden = state === "connected";
+  cancelFill.hidden = state !== "waiting";
+  if (cancelFill.hidden) waiting = undefined;
   pair.hidden = action !== "Pair";
   retry.hidden = state !== "connected" && (!action || action === "Pair");
   retry.textContent = action || "Check connection";
