@@ -191,7 +191,9 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       try { view.postMessage({kind:"approval"}); } catch {}
       stage = "desktop";
       const reply = await lookup(job.origin, live, uuid, abort => { job.abort = abort; });
-      if (reply.errorCode === "7") stage = "cancelled";
+      if (reply.errorCode === "7") {
+        stage = reply.error === "Approval expired" ? "approval expired (60 s)" : "cancelled";
+      }
       check(live() && reply.success === "true" && Array.isArray(reply.entries) &&
         reply.entries.length === 1);
       const row = reply.entries[0];

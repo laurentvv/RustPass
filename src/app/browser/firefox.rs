@@ -33,6 +33,16 @@ impl ApprovalWindow {
         !remaining.is_zero()
     }
 
+    pub(super) fn countdown(&mut self, ctx: &egui::Context) -> u64 {
+        let left = self.remaining(Instant::now());
+        if left.is_zero() {
+            return 0;
+        }
+        let seconds = left.as_secs() + u64::from(left.subsec_nanos() != 0);
+        ctx.request_repaint_after(left - Duration::from_secs(seconds - 1));
+        seconds
+    }
+
     pub(super) fn expired(&self) -> bool {
         self.0.is_some_and(|end| Instant::now() >= end)
     }

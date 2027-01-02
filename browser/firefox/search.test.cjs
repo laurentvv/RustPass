@@ -285,3 +285,15 @@ test("reject unknown selections, cancellation, duplicate rows and substituted ID
     assert.deepEqual(f.inserted,[]);
   }
 });
+
+test("desktop expiry is distinct from cancellation and never delivers a login",async()=>{
+  for (const [error,reason] of [
+    ["Approval expired","approval expired (60 s)"],
+    ["User rejected the request","cancelled"]
+  ]) {
+    const f=await setupFill();
+    await f.search.fill(f.view,row.uuid,async()=>({errorCode:"7",error}));
+    assert.deepEqual(f.inserted,[]);
+    assert.equal(f.search.takeFailure(),reason);
+  }
+});

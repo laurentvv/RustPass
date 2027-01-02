@@ -768,8 +768,10 @@ impl RustPassApp {
                     reply_rejected(prompt);
                     return;
                 };
-                if !window.show(ctx) {
-                    reply_rejected(prompt);
+                let expired = || json!({"error":"Approval expired","errorCode":"7"});
+                let seconds = window.countdown(ctx);
+                if seconds == 0 {
+                    let _ = reply_tx.send(expired());
                     return;
                 }
                 let mut allow = false;
@@ -810,10 +812,15 @@ impl RustPassApp {
                             let stop = ui.add(secondary_button(t.cancel, &palette));
                             stop.request_focus();
                             cancel = stop.clicked();
+                            let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+                            let label = fill(t.fx_fill_remaining, &[&time]);
+                            ui.label(RichText::new(label).monospace().color(palette.text_muted));
                         });
                     },
                 );
-                if closed || escape || cancel || window.expired() {
+                if window.expired() {
+                    let _ = reply_tx.send(expired());
+                } else if closed || escape || cancel {
                     reply_rejected(prompt);
                 } else if allow {
                     // The prompt has been popped. Never requeue after an approval attempt.
