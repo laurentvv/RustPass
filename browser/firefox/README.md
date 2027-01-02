@@ -1,9 +1,28 @@
-# Firefox connection prototype (#94)
+# Firefox connection, vault search and one-time fill (#94)
 
 This slice of the [approved design](../../docs/security-firefox-prototype.md)
-only pairs Firefox with the active vault and reports connection status.
+pairs Firefox with a vault and supports opt-in toolbar search and one-time fill.
 Use a disposable vault and a temporary Firefox 153+ profile. The extension
-has no host permissions, content scripts, credential lookup or fill actions.
+uses activeTab and scripting for a top-frame document check. There are no
+persistent host permissions. Only a deliberate selection can request one login.
+
+## One-time fill check
+
+Run `python3 browser/firefox/fill_fixture.py` on macOS or Linux. The fixture
+uses a temporary self-signed certificate. Compare its SHA-256 fingerprint
+in a disposable profile before allowing a local exception. Do not install
+a system CA. Use synthetic data only. Stop the server with Ctrl+C.
+
+Save an entry for https://127.0.0.1:8787/ and open https://127.0.0.1:8788/.
+Type the entry title in the toolbar, then choose Fill once… Compare both ports and
+the short ID in RustPass. Cancel, retry and approve. Both fields should
+fill without submission. Repeat on the saved port, then with a blank saved
+address. Always expect an approval. Switch tabs or reload before approval
+and verify nothing fills. The fixture rejects form submission.
+
+The prototype accepts one visible text/email field and one visible password
+field in the same form. Ambiguous forms and alternate submit actions are
+unsupported. Exact site matches sort first after explicit search.
 
 ## Run from the checkout
 
@@ -26,27 +45,57 @@ has no host permissions, content scripts, credential lookup or fill actions.
    in the toolbar, select **Pair**, approve in RustPass and save the vault.
    The toolbar should now say **Connected**. A pairing from the earlier lab
    or the KeePassXC host does not grant access.
-4. Leave a tab open throughout the checks. Record time to Connected and any
+4. In Vault settings → Browser, enable Vault search for this pairing,
+   apply and save. Open an ordinary HTTPS page such as https://example.org/
+   and open the toolbar popup. Type a synthetic entry title in the focused
+   field. Opening the popup requests only eligible metadata for the
+   verified HTTPS origin via get-logins (url and submitUrl both equal the
+   origin). The desktop filters before returning any rows. This requires
+   the search opt-in. Only typing a nonblank query or selecting All logins
+   requests get-database-entries. Clear the query to return to This site.
+   HTTP entries and other ports are not exact matches. Select an account icon to star it for
+   this popup only. Closing the popup or losing the session clears favorites.
+   Verify that no username, password or saved URL path appears. Confirm that
+   switching tabs clears the list, HTTP is refused, and disabling consent
+   blocks further searches. The localhost Orbit lab is a separate build.
+5. Leave a tab open throughout the checks. Record time to Connected and any
    user actions after sleep/wake, desktop restart with the same vault, and
    event-page suspension. Check lock/unlock, a different vault, pairing
    refusal, and disabling integration during a pending request. No prompt
    should survive disconnect or cross vault boundaries. Repeat with the
    legacy endpoint already occupied by KeePassXC. No page reload should be
    necessary. The desktop's legacy status describes only the legacy socket.
-5. Remove the temporary add-on and disposable profile. Remove the manifest
+6. Remove the temporary add-on and disposable profile. Remove the manifest
    printed by the installer and, on Windows, its HKCU registration under
    `Software\Mozilla\NativeMessagingHosts\org.rustpass.browser`.
 
 ## Boundaries and checks
 
-The desktop accepts only key exchange, database hash, associate and
-test-associate over this endpoint. Each replacement port starts a new
+The dedicated endpoint accepts key exchange, database hash, associate,
+test-associate, get-database-entries and get-logins. Both listing and
+fill require a verified connection and explicit search consent for that pairing.
+A site lookup returns only title, UUID and saved origin. A UUID lookup always
+requires **Fill once** in RustPass, even for an exact match. **Cancel** has
+keyboard focus. Each approval has 60 seconds from first display. Closing
+the toolbar does not cancel a submitted choice. Switching tabs, navigating,
+changing the form or disconnecting invalidates it. After approval, return to
+the original window and visible form within 12 seconds. The extension never
+submits the form or saves a grant.
+
+Minimize RustPass and request **Fill once**. Close and reopen the popup.
+It should show **Fill pending** without sending another listing request.
+Choose **Cancel fill**. Firefox should reconnect and resume site search.
+Restore RustPass and verify that the cancelled request cannot fill the form.
+Repeat without cancelling, restore RustPass and decline the prompt. Search
+should resume without having to reload the extension.
+
+Each replacement port starts a new
 encrypted session. The key exchange and encrypted replies use the request
 nonce incremented as a 24-byte little-endian integer, matching the desktop
 protocol after #99. Retry delays double from one second to sixty seconds.
 A failed Firefox listener retries independently on the same schedule without
-restarting the legacy listener. The pairing dialog has 60 seconds from its
-first display. Waiting behind another request does not consume that time.
+restarting the legacy listener. Time spent waiting behind another request
+does not count toward an approval deadline.
 Pairing requires user action. IndexedDB holds the wrapped association and
 a non-extractable wrapping key in the same profile. This does not protect
 against compromise of that profile. The profile stores no login entries.

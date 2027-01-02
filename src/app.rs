@@ -2449,6 +2449,12 @@ impl RustPassApp {
                     .ui(&ctx, db, &palette, texts(self.settings.language))
             {
                 sess.mark_dirty();
+                if self.db_settings_modal.revoked_legacy_browser() {
+                    self.browser.invalidate_after_revocation();
+                    ctx.request_repaint();
+                } else {
+                    self.sync_firefox_scope();
+                }
                 self.status_message = texts(self.settings.language)
                     .st_settings_updated
                     .to_string();

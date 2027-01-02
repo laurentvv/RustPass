@@ -1717,11 +1717,21 @@ enum VaultPage {
     #[default]
     General,
     Security,
+    Connections,
+}
+
+// Older pairings included the short ID in the name. The detail row already shows it.
+fn connection_label<'a>(name: &'a str, id: &str) -> &'a str {
+    let suffix = format!(" · {id:.8}");
+    name.strip_suffix(&suffix)
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or(name)
 }
 
 /// Database Security & Encryption Settings modal.
 #[derive(Default)]
 pub struct DbSettingsModal {
+    browser_draft: crate::proxy::firefox_permissions::Draft,
     password: Option<master_password::PasswordDraft>,
     pub(crate) password_ready: bool,
     pub(crate) password_request: Option<(Zeroizing<String>, Zeroizing<String>)>,
@@ -1743,6 +1753,7 @@ pub struct DbSettingsModal {
 
 impl DbSettingsModal {
     pub fn load_from(&mut self, db: &Database) {
+        self.browser_draft = crate::proxy::firefox_permissions::Draft::load(db);
         self.password = None;
         self.password_request = None;
         self.open = true;
@@ -1784,7 +1795,8 @@ impl DbSettingsModal {
     }
 
     fn has_changes(&self, db: &Database) -> bool {
-        self.db_name != db.meta.database_name
+        self.browser_draft.changed()
+            || self.db_name != db.meta.database_name
             || self.db_description != db.meta.database_description
             || self.default_username != db.meta.default_username
             || self.recycle_bin_enabled != db.meta.recycle_bin_enabled
@@ -1817,6 +1829,7 @@ impl DbSettingsModal {
         let pages = [
             (VaultPage::General, Icon::Sliders, t.prefs_general),
             (VaultPage::Security, Icon::Shield, t.prefs_security),
+            (VaultPage::Connections, Icon::Monitor, t.dbs_connections),
         ];
         let (mut apply, mut cancel) = (false, false);
         let (_, dismissed) =
@@ -1832,6 +1845,7 @@ impl DbSettingsModal {
                         match page {
                             VaultPage::General => self.general_page(ui, palette, t),
                             VaultPage::Security => self.security_page(ui, palette, t, db),
+                            VaultPage::Connections => self.connections_page(ui, palette, t),
                         }
                         // Keep the warning visible if the user changes tabs before applying.
                         if !self.is_kdbx4 && self.has_sections {
@@ -1839,7 +1853,12 @@ impl DbSettingsModal {
                                 RichText::new(t.dbs_kdbx3_sections).color(palette.warning);
                             ui.add(egui::Label::new(warning).wrap());
                         }
-                        self.has_changes(db)
+                        if self.browser_draft.stale(db) {
+                            ui.colored_label(palette.warning, t.dbs_firefox_changed);
+                            false
+                        } else {
+                            self.has_changes(db)
+                        }
                     },
                     |ui, changed| {
                         let hint = if changed { t.dbs_pending } else { "" };
@@ -1857,11 +1876,80 @@ impl DbSettingsModal {
         if dismissed || cancel || apply {
             self.open = false;
         }
-        if apply && !cancel {
+        if apply && !cancel && !dismissed && self.browser_draft.apply(db) {
             self.apply_to(db);
             return true;
         }
         false
+    }
+
+    pub(crate) fn revoked_legacy_browser(&self) -> bool {
+        self.browser_draft
+            .connections
+            .iter()
+            .any(|c| !c.firefox && c.revoke)
+    }
+
+    fn connections_page(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &Texts) {
+        let draft = &mut self.browser_draft;
+        let count = draft.connections.len();
+        if count == 0 {
+            ui.label(RichText::new(t.dbs_connections_empty).color(palette.text_muted));
+            return;
+        }
+        let title = fill(t.dbs_connection_count, &[&count]);
+        ui.label(semibold_text(title, 14.5).color(palette.text_primary));
+        for connection in &mut draft.connections {
+            card_divider(ui, palette);
+            let id = &connection.id;
+            ui.push_id(id, |ui| {
+                let row = egui::vec2(ui.available_width(), 42.0);
+                let layout = egui::Layout::right_to_left(egui::Align::Center);
+                ui.allocate_ui_with_layout(row, layout, |ui| {
+                    let action = if connection.revoke {
+                        t.dbs_undo
+                    } else {
+                        t.dbs_revoke
+                    };
+                    if settings_secondary(ui, action, palette) {
+                        connection.revoke = !connection.revoke;
+                    }
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        let label = connection_label(&connection.name, id);
+                        let name = semibold_text(label, 14.5).color(palette.text_primary);
+                        ui.add(egui::Label::new(name).truncate())
+                            .on_hover_text(&connection.name);
+                        let kind = if connection.firefox {
+                            "Firefox"
+                        } else {
+                            "KeePassXC-Browser"
+                        };
+                        let paired = match connection.created {
+                            Some(time) => {
+                                let stamp = format!("{} UTC", time.date_and_minutes());
+                                fill(t.dbs_paired_at, &[&stamp])
+                            }
+                            None => t.dbs_paired_unknown.to_owned(),
+                        };
+                        let info = format!("{kind}  ·  ID {id:.8}  ·  {paired}");
+                        ui.label(RichText::new(info).size(12.5).color(palette.text_muted))
+                            .on_hover_text(id);
+                    });
+                });
+                if connection.revoke {
+                    ui.colored_label(palette.warning, t.dbs_connections_hint);
+                } else if connection.firefox {
+                    switch(
+                        ui,
+                        &mut connection.enabled,
+                        t.dbs_firefox_search,
+                        t.dbs_firefox_notice,
+                        palette,
+                    );
+                }
+            });
+        }
     }
 
     fn general_page(&mut self, ui: &mut egui::Ui, palette: &VaultPalette, t: &Texts) {
@@ -2193,11 +2281,28 @@ mod tests {
     }
 
     #[test]
+    fn connection_label_only_hides_the_matching_short_id() {
+        let id = "12345678abcdef";
+        let old = "Firefox Browser · 12345678";
+        assert_eq!(connection_label(old, id), "Firefox Browser");
+        assert_eq!(connection_label(old, "87654321abcdef"), old);
+        assert_eq!(connection_label("Work · Laptop", id), "Work · Laptop");
+        assert_eq!(connection_label("RustPass Firefox", id), "RustPass Firefox");
+    }
+
+    #[test]
     fn vault_settings_pages_leave_the_draft_untouched_on_open() {
         let ctx = egui::Context::default();
         crate::ui::fonts::configure_fonts(&ctx);
         let mut db = Database::new("Demo");
         db.version = KdbxVersion::V4_0 { minor: 1 };
+        crate::proxy::save_association(
+            &mut db,
+            "desktop",
+            "Desktop Firefox",
+            &[1; 32],
+            Some(crate::proxy::FIREFOX),
+        );
         let original = db.kdf.clone();
         let mut draft = DbSettingsModal::default();
         draft.load_from(&db);
@@ -2208,7 +2313,11 @@ mod tests {
         ] {
             let palette = crate::ui::themes::apply_theme(&ctx, choice);
             for lang in [Language::English, Language::French] {
-                for page in [VaultPage::General, VaultPage::Security] {
+                for page in [
+                    VaultPage::General,
+                    VaultPage::Security,
+                    VaultPage::Connections,
+                ] {
                     draft.page = page;
                     let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                         assert!(!draft.ui(ui.ctx(), &mut db, &palette, texts(lang)));

@@ -18,7 +18,7 @@ use crate::proxy::{
 use crate::proxy::{FIREFOX, save_association, verify_association_for};
 use crate::totp::TotpConfig;
 use crate::ui::vectors::{Icon, draw_icon};
-use crate::ui::widgets::{modal_dialog, primary_button, secondary_button};
+use crate::ui::widgets::{form_dialog, modal_dialog, primary_button, secondary_button};
 use eframe::egui::{self, Align, Layout, RichText};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -50,6 +50,13 @@ struct LoginCandidate {
 }
 
 enum ActiveBrowserPrompt {
+    FirefoxFill {
+        peer: Arc<firefox::Peer>,
+        request: Value,
+        shown: Option<Box<firefox::Selection>>,
+        window: firefox::ApprovalWindow,
+        reply_tx: mpsc::SyncSender<Value>,
+    },
     Associate {
         firefox: Option<Arc<firefox::Peer>>,
         window: firefox::ApprovalWindow,
@@ -192,6 +199,13 @@ impl BrowserServerState {
         }
     }
 
+    pub(super) fn invalidate_after_revocation(&mut self) {
+        // Legacy channels can authorize keyless requests. Drop their shared receiver
+        // and pending prompts, then let sync start fresh listeners on the next frame.
+        self.stop();
+        self.attempted_start = false;
+    }
+
     pub(super) fn has_prompt(&self) -> bool {
         !self.prompts.is_empty()
     }
@@ -199,7 +213,8 @@ impl BrowserServerState {
 
 fn reply_rejected(prompt: ActiveBrowserPrompt) {
     let reply_tx = match prompt {
-        ActiveBrowserPrompt::Associate { reply_tx, .. }
+        ActiveBrowserPrompt::FirefoxFill { reply_tx, .. }
+        | ActiveBrowserPrompt::Associate { reply_tx, .. }
         | ActiveBrowserPrompt::ApproveLogins { reply_tx, .. }
         | ActiveBrowserPrompt::SaveLogin { reply_tx, .. }
         | ActiveBrowserPrompt::PasskeyRegister { reply_tx, .. }
@@ -233,13 +248,18 @@ impl RustPassApp {
         }
     }
 
-    fn sync_firefox_scope(&mut self) {
+    pub(super) fn sync_firefox_scope(&mut self) {
         self.browser
             .firefox
             .sync(self.sessions.get(self.active_tab));
-        self.browser.prompts.retain(
-            |p| !matches!(p,ActiveBrowserPrompt::Associate {firefox:Some(peer),..} if !peer.live()),
-        );
+        self.browser.prompts.retain(|p| match p {
+            ActiveBrowserPrompt::Associate {
+                firefox: Some(peer),
+                ..
+            }
+            | ActiveBrowserPrompt::FirefoxFill { peer, .. } => peer.live(),
+            _ => true,
+        });
     }
 
     fn handle_decrypted_browser_request(
@@ -255,6 +275,14 @@ impl RustPassApp {
 
         let endpoint = req.firefox.as_ref().map(|_| FIREFOX);
         match action {
+            "get-database-entries" if req.firefox.is_some() => {
+                let db = self.active_session().and_then(|s| s.db.as_ref());
+                let response = match (&req.firefox, db) {
+                    (Some(peer), Some(db)) => peer.list(db, &req.inner),
+                    _ => json!({"error":"Database not opened","errorCode":"1"}),
+                };
+                let _ = req.reply_tx.send(response);
+            }
             "get-databasehash" => {
                 let resp = match self.active_session().and_then(|s| s.db.as_ref()) {
                     Some(db) => json!({
@@ -282,11 +310,11 @@ impl RustPassApp {
                 let mut autosave_after = false;
                 let resp = match self.active_session().and_then(|s| s.db.as_ref()) {
                     Some(db) => {
-                        let ok = verify_association_for(db, id, key, endpoint);
+                        let ok = match &req.firefox {
+                            Some(peer) => peer.verify(db, id, key),
+                            None => verify_association_for(db, id, key, None),
+                        };
                         if ok {
-                            if let Some(peer) = &req.firefox {
-                                peer.verified(db);
-                            }
                             // The Firefox extension verifies the new association right after
                             // `associate`. Save only after that verification succeeded, so the
                             // save worker cannot take the database away between the two calls.
@@ -369,6 +397,39 @@ impl RustPassApp {
                         }));
                     }
                 }
+            }
+            "get-logins" if req.firefox.is_some() => {
+                let Some(peer) = req.firefox else {
+                    return;
+                };
+                let db = self.active_session().and_then(|s| s.db.as_ref());
+                // A site lookup returns metadata only. UUID selectors still require approval.
+                if req.inner["url"].is_string() && req.inner["url"] == req.inner["submitUrl"] {
+                    let response = match db {
+                        Some(db) => peer.list(db, &req.inner),
+                        None => json!({"error":"Database not opened","errorCode":"1"}),
+                    };
+                    let _ = req.reply_tx.send(response);
+                    return;
+                }
+                if db.and_then(|db| peer.select(db, &req.inner)).is_none() {
+                    let code = if db.is_none() { "1" } else { "15" };
+                    let error = json!({"error":"Fill unavailable","errorCode":code});
+                    let _ = req.reply_tx.send(error);
+                    return;
+                }
+                self.browser
+                    .prompts
+                    .push_back(ActiveBrowserPrompt::FirefoxFill {
+                        peer,
+                        request: req.inner,
+                        shown: None,
+                        window: Default::default(),
+                        reply_tx: req.reply_tx,
+                    });
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                    egui::UserAttentionType::Informational,
+                ));
             }
             "get-logins" => {
                 let Some(db) = self.active_session().and_then(|s| s.db.as_ref()) else {
@@ -689,6 +750,90 @@ impl RustPassApp {
         let palette = self.palette;
 
         match &mut prompt {
+            ActiveBrowserPrompt::FirefoxFill {
+                peer,
+                request,
+                shown,
+                window,
+                reply_tx,
+            } => {
+                let Some(db) = self.active_session().and_then(|s| s.db.as_ref()) else {
+                    reply_rejected(prompt);
+                    return;
+                };
+                if shown.is_none() {
+                    *shown = peer.select(db, request).map(Box::new);
+                }
+                let Some(entry) = shown.as_deref() else {
+                    reply_rejected(prompt);
+                    return;
+                };
+                let expired = || json!({"error":"Approval expired","errorCode":"7"});
+                let seconds = window.countdown(ctx);
+                if seconds == 0 {
+                    let _ = reply_tx.send(expired());
+                    return;
+                }
+                let mut allow = false;
+                let mut cancel = false;
+                // Activating RustPass from Firefox can click the backdrop. Only an
+                // explicit dismissal should cancel the prompt while the peer is live.
+                let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+                let ((), closed) = form_dialog(
+                    ctx,
+                    "firefox_fill_once",
+                    (t.fx_fill_title, t.cancel),
+                    500.0,
+                    &palette,
+                    |ui| {
+                        ui.label(RichText::new(&entry.title).strong());
+                        ui.monospace(format!("ID {}", &entry.uuid[..8]));
+                        ui.separator();
+                        ui.label(t.fx_fill_saved);
+                        if entry.saved.is_empty() {
+                            ui.label(t.fx_fill_none);
+                        } else {
+                            ui.monospace(&entry.saved);
+                        }
+                        ui.label(t.fx_fill_page);
+                        ui.monospace(&entry.page);
+                        if entry.saved != entry.page {
+                            let warning = if entry.saved.is_empty() {
+                                t.fx_fill_missing
+                            } else {
+                                t.fx_fill_mismatch
+                            };
+                            ui.label(RichText::new(warning).strong());
+                        }
+                        ui.add_space(14.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let once = ui.add(primary_button(t.fx_fill_once, &palette));
+                            allow = once.clicked_by(egui::PointerButton::Primary);
+                            let stop = ui.add(secondary_button(t.cancel, &palette));
+                            stop.request_focus();
+                            cancel = stop.clicked();
+                            let time = format!("{}:{:02}", seconds / 60, seconds % 60);
+                            let label = fill(t.fx_fill_remaining, &[&time]);
+                            ui.label(RichText::new(label).monospace().color(palette.text_muted));
+                        });
+                    },
+                );
+                if window.expired() {
+                    let _ = reply_tx.send(expired());
+                } else if closed || escape || cancel {
+                    reply_rejected(prompt);
+                } else if allow {
+                    // The prompt has been popped. Never requeue after an approval attempt.
+                    let reply = peer
+                        .select(db, request)
+                        .filter(|current| current == entry && !window.expired() && peer.live())
+                        .map(|current| current.reply(db))
+                        .unwrap_or_else(|| json!({"error":"Fill unavailable","errorCode":"15"}));
+                    let _ = reply_tx.send(reply);
+                } else {
+                    self.browser.prompts.push_front(prompt);
+                }
+            }
             ActiveBrowserPrompt::Associate {
                 name_buf,
                 firefox,
@@ -1248,6 +1393,32 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
+    fn browser_revoke_detaches_old_channels_and_cancels_prompts() {
+        let (tx, rx) = mpsc::channel();
+        let mut state = BrowserServerState {
+            attempted_start: true,
+            rx: Some(rx),
+            ..Default::default()
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        state.prompts.push_back(ActiveBrowserPrompt::ApproveLogins {
+            origin: "https://example.test".into(),
+            candidates: Vec::new(),
+            reply_tx: reply_tx.clone(),
+        });
+        state.invalidate_after_revocation();
+        assert!(!state.attempted_start);
+        assert!(!state.has_prompt());
+        assert_eq!(reply_rx.try_recv().unwrap()["errorCode"], "7");
+        let request = IncomingBrowserRequest {
+            inner: json!({"action": "get-totp"}),
+            firefox: None,
+            reply_tx,
+        };
+        assert!(tx.send(request).is_err());
+    }
+
+    #[test]
     fn gui_ipc_nacl_associate_and_get_logins_with_remember_roundtrip() {
         run_browser_roundtrip(false);
     }
@@ -1321,6 +1492,8 @@ mod tests {
             ep
         };
         let (ready, locked) = mpsc::channel();
+        let (resume_save, save_requested) = mpsc::channel();
+        let (saved, wait_for_save) = mpsc::channel();
         // Background client speaking KeePassXC-Browser encrypted protocol over local IPC.
         let client_handle = std::thread::spawn(move || {
             let mut stream = IpcStream::connect(&ep).expect("connect");
@@ -1404,9 +1577,28 @@ mod tests {
             assert_eq!(test["success"], "true");
 
             if firefox {
+                // The GUI has not polled the pairing autosave yet. A verified channel
+                // must not expose any entries while the worker owns the database.
+                let request = json!({
+                    "hash": test["hash"],
+                    "submitUrl": "https://example.test",
+                    "keys": [{"id": id, "key": id_key_b64}],
+                });
+                let action = "get-database-entries";
+                let busy = send_boxed(&mut stream, action, request.clone());
+                assert_eq!(busy["errorCode"], "1");
+                assert!(busy.get("entries").is_none());
+
+                // Once the vault is back, pairing alone still does not grant search.
+                resume_save.send(()).unwrap();
+                wait_for_save.recv_timeout(Duration::from_secs(15)).unwrap();
+                let denied = send_boxed(&mut stream, action, request);
+                assert_eq!(denied["errorCode"], "15");
+                assert_eq!(denied["error"], "Search unavailable");
+                assert!(denied.get("entries").is_none());
+
                 for action in [
                     "get-logins",
-                    "get-database-entries",
                     "set-login",
                     "get-totp",
                     "lock-database",
@@ -1492,12 +1684,16 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(15);
         while !client_handle.is_finished() {
             assert!(Instant::now() < deadline, "IPC e2e test timed out");
-            if let Ok((id, key)) = locked.try_recv() {
-                // Firefox pairing starts its autosave after test-associate; let it finish.
+            if save_requested.try_recv().is_ok() {
                 while app.bg_op_active_for_test() {
+                    assert!(Instant::now() < deadline, "pairing autosave timed out");
                     app.poll_background_op_for_test(&ctx);
                     std::thread::sleep(Duration::from_millis(5));
                 }
+                assert!(app.active_session().unwrap().db.is_some());
+                saved.send(()).unwrap();
+            }
+            if let Ok((id, key)) = locked.try_recv() {
                 let session = app.active_session_mut().unwrap();
                 let db = session.db.as_ref().unwrap();
                 assert!(!crate::proxy::verify_vault_association(db, &id, &key));
@@ -1515,6 +1711,7 @@ mod tests {
                     out.textures_delta.clear();
                 }
                 match app.browser.prompts.pop_front().unwrap() {
+                    ActiveBrowserPrompt::FirefoxFill { .. } => panic!("unexpected fill"),
                     ActiveBrowserPrompt::Associate {
                         id_key,
                         name_buf,

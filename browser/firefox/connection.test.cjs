@@ -31,8 +31,9 @@ function start(records = new Map()) {
       close(){},
       async call(action, args) {
         h.calls.push(action);
+        if (action==="get-logins") h.siteArgs=args;
         if (h.paused === action) await new Promise(resolve => { h.release = resolve; });
-        if (h.error) return {errorCode:h.error};
+        if (h.error) return {errorCode:h.error,error:h.detail};
         const id = "b".repeat(32);
         if (action === "associate" && h.wait) await h.wait;
         if (action === "test-associate") assert.equal(args.id,id);
@@ -41,20 +42,30 @@ function start(records = new Map()) {
     };
   }
   vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
+    createVaultSearch:()=>({invalidate(){h.invalidated=true;},clear(){},fill(view,uuid,lookup){
+      h.invalidated=false;
+      return h.fill=lookup("https://example.test",()=>!h.invalidated,uuid,()=>{}).then(async result=>{
+        if (h.awaitWindow) await new Promise(resolve=>{h.resume=resolve;});
+        return result;
+      });
+    },run(view,lookup){
+      h.search=lookup("https://example.test",()=>true);
+    }}),
     browser, nacl, indexedDB:{}, crypto, createPairingStore:()=>store, rustPassChannel,
     btoa, clearTimeout(){}, setTimeout(fn,ms){h.tick=fn; h.ms=ms;}
   });
-  h.view({sender:{id:"addon",url:"popup.html"}, name:"status", onMessage:event("click"),
+  h.open=()=>h.view({sender:{id:"addon",url:"popup.html"}, name:"status", onMessage:event("click"),
     onDisconnect:event("close"), postMessage:state => h.states.push(state)});
+  h.open();
   return h;
 }
 
-test("MV3 has no site access or injection permission", () => {
+test("MV3 uses temporary tab access without persistent site access", () => {
   const m = require("./addon/manifest.json");
   assert.equal(m.manifest_version,3);
   assert.deepEqual(Object.keys(m.background), ["scripts"]);
   assert.ok(m.background.scripts.includes("background.js"));
-  assert.deepEqual(m.permissions,["nativeMessaging","alarms"]);
+  assert.deepEqual(m.permissions,["nativeMessaging","alarms","activeTab","scripting"]);
   assert.equal(m.content_scripts,undefined);
   assert.equal(m.host_permissions,undefined);
 });
@@ -137,31 +148,185 @@ test("losing a pending approval never replays or saves it",async()=>{
   assert.equal(h.calls.filter(c=>c==="associate").length,1);
 });
 
-test("pairing waits for the desktop display deadline but still aborts on disconnect", async () => {
-  const timers = new Map();
-  let disconnect, exchange;
-  const event = {addListener(){}};
-  const port = {
-    onDisconnect:{addListener(fn){disconnect=fn;}},
-    onMessage:event, postMessage(){}, disconnect(){}
-  };
-  const browser = {
-    runtime:{connectNative:()=>port,onConnect:event},
-    tabs:{onActivated:event}, windows:{onFocusChanged:event},
-    alarms:{clear(){},create(){},onAlarm:event}
-  };
-  vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
-    browser, nacl, indexedDB:{}, crypto, createPairingStore:()=>({}),
-    rustPassChannel(_,send) {
-      exchange=send;
-      return {start:()=>new Promise(()=>{}),close(){}};
-    },
-    setTimeout(fn,ms){timers.set(fn,ms); return fn;},
-    clearTimeout(fn){timers.delete(fn);}
+for (const action of ["associate","get-logins"]) {
+  test("transport timeout for " + action + " without a selected UUID", async () => {
+    const timers = new Map();
+    let disconnect, exchange;
+    const event = {addListener(){}};
+    const port = {
+      onDisconnect:{addListener(fn){disconnect=fn;}},
+      onMessage:event, postMessage(){}, disconnect(){}
+    };
+    const browser = {
+      runtime:{connectNative:()=>port,onConnect:event},
+      tabs:{onActivated:event}, windows:{onFocusChanged:event},
+      alarms:{clear(){},create(){},onAlarm:event}
+    };
+    vm.runInNewContext(fs.readFileSync(__dirname+"/addon/background.js","utf8"), {
+      createVaultSearch:()=>({invalidate(){},clear(){}}),
+      browser, nacl, indexedDB:{}, crypto, createPairingStore:()=>({}),
+      rustPassChannel(_,send) {
+        exchange=send;
+        return {start:()=>new Promise(()=>{}),close(){}};
+      },
+      setTimeout(fn,ms){timers.set(fn,ms); return fn;},
+      clearTimeout(fn){timers.delete(fn);}
+    });
+    const pending = exchange({action});
+    assert.deepEqual([...timers.values()],action === "associate" ? [] : [8000]);
+    disconnect();
+    await assert.rejects(pending,/Disconnected/);
+    assert.deepEqual([...timers.values()],[1000]);
   });
-  const pending = exchange({action:"associate"});
-  assert.equal(timers.size,0);
-  disconnect();
-  await assert.rejects(pending,/Disconnected/);
-  assert.deepEqual([...timers.values()],[1000]);
+}
+
+test("site lookup and polling never request the full vault listing",async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  h.tick();
+  await flush();
+  assert.ok(!h.calls.includes("get-database-entries"));
+  h.click("site");
+  await h.search;
+  assert.equal(h.siteArgs.url,"https://example.test");
+  assert.equal(h.siteArgs.submitUrl,h.siteArgs.url);
+  assert.ok(!h.calls.includes("get-database-entries"));
+  h.click("search");
+  await h.search;
+  assert.equal(h.calls.filter(a=>a==="get-database-entries").length,1);
+});
+
+test("disabled vault search keeps the pairing online across scope changes", async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  h.error="15";
+  h.detail="Search unavailable";
+  const before=h.states.length;
+  for (const action of ["site","search","site"]) {
+    h.click(action);
+    assert.equal((await h.search).error,h.detail);
+    assert.equal(h.states.length,before);
+    assert.equal(h.states.at(-1),"connected");
+  }
+  assert.deepEqual(h.calls.slice(-3),["get-logins","get-database-entries","get-logins"]);
+  h.error=null;
+  h.click("search");
+  assert.equal((await h.search).success,"true");
+  assert.equal(h.connections,1);
+});
+
+test("listing loss closes the channel without replaying a denied search", async()=>{
+  for (const action of ["site","search"]) {
+    for (const code of ["1","15"]) {
+      const h=start();
+      await flush();
+      h.click("pair");
+      await flush();
+      h.error=code;
+      h.click(action);
+      await h.search;
+      assert.equal(h.states.at(-1),code==="1" ? "locked" : "offline");
+      h.error=null;
+      h.tick();
+      await flush();
+      assert.equal(h.connections,2);
+      assert.equal(h.states.at(-1),"connected");
+      const before=h.calls.length;
+      h.click("site");
+      await h.search;
+      if (code==="15") {
+        assert.equal(h.calls.length,before);
+        assert.equal(h.states.at(-1).reason,"disabled");
+        h.click("site");
+        await h.search;
+      }
+      assert.equal(h.calls.length,before+1);
+    }
+  }
+});
+
+test("reopened popup waits for desktop fill without listing or replaying", async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  for (const error of ["7",undefined]) {
+    h.paused="get-logins";
+    h.click({kind:"fill",uuid:"c".repeat(32)});
+    await flush();
+    const waiting=h.states.at(-1);
+    assert.equal(waiting.kind,"waiting");
+    assert.ok(waiting.request);
+    h.close();
+    h.open();
+    const calls=h.calls.length;
+    h.click("site");
+    h.click("search");
+    h.click("retry");
+    await flush();
+    assert.equal(h.states.at(-1).request,waiting.request);
+    assert.equal(h.calls.length,calls);
+    assert.equal(h.search,undefined);
+    h.error=error;
+    h.release();
+    await h.fill;
+    h.error=undefined;
+    assert.equal(h.states.at(-1),"connected");
+    assert.equal(h.connections,1);
+  }
+  assert.equal(h.calls.filter(a=>a==="get-logins").length,2);
+});
+
+test("cancel from a new popup releases only the current fill and reconnects", async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  h.paused="get-logins";
+  const submitted=h.click({kind:"fill",uuid:"c".repeat(32)});
+  await flush();
+  h.close();
+  h.open();
+  const {request}=h.states.at(-1);
+  assert.ok(request);
+  h.click({kind:"cancelFill",request:"old"});
+  assert.equal(h.invalidated,false);
+  h.click({kind:"cancelFill",request});
+  assert.equal(h.invalidated,true);
+  assert.equal(h.states.at(-1),"connecting");
+  h.paused=undefined;
+  h.tick();
+  await flush();
+  assert.equal(h.connections,2);
+  assert.equal(h.states.at(-1),"connected");
+  h.release();
+  await assert.rejects(submitted);
+  assert.equal(h.calls.filter(a=>a==="get-logins").length,1);
+  h.click("site");
+  assert.equal((await h.search).success,"true");
+  assert.equal(h.states.at(-1),"connected");
+});
+
+test("pending fill stays cancellable after approval until delivery", async()=>{
+  const h=start();
+  await flush();
+  h.click("pair");
+  await flush();
+  h.awaitWindow=true;
+  const submitted=h.click({kind:"fill",uuid:"c".repeat(32)});
+  await flush();
+  assert.equal(typeof h.resume,"function");
+  h.close();
+  h.open();
+  const {kind,request}=h.states.at(-1);
+  assert.equal(kind,"waiting");
+  h.click({kind:"cancelFill",request});
+  assert.equal(h.invalidated,true);
+  h.resume();
+  await submitted;
+  assert.equal(h.states.at(-1),"connecting");
 });

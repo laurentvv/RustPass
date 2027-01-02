@@ -87,3 +87,31 @@ test("channel interoperability with standalone protocol fixture", {skip: !proces
   c.close();
   await assert.rejects(c.call("get-databasehash"));
 });
+
+test("only listing responses may exceed the small frame limit",async()=>{
+  const server=nacl.box.keyPair();
+  let shared, amount;
+  const c=channel(nacl,async req=>{
+    const nonce=new Uint8Array(Buffer.from(req.nonce,"base64"));
+    for(let i=0;i<nonce.length;i++) if(++nonce[i]&255) break;
+    const response={action:req.action,nonce:Buffer.from(nonce).toString("base64"),success:"true"};
+    if(req.publicKey){
+      shared=nacl.box.before(new Uint8Array(Buffer.from(req.publicKey,"base64")),server.secretKey);
+      return {...response,publicKey:Buffer.from(server.publicKey).toString("base64")};
+    }
+    const body=JSON.stringify({...response,padding:""});
+    const plain=Buffer.from(body.padEnd(amount," "));
+    const box=nacl.box.after(plain,nonce,shared);
+    return {...response,message:Buffer.concat([nonce,box]).toString("base64")};
+  });
+  await c.start();
+  amount=480*1024;
+  assert.equal((await c.call("get-database-entries")).success,"true");
+  await assert.rejects(c.call("get-databasehash"));
+  amount++;
+  await assert.rejects(c.call("get-database-entries"));
+  await assert.rejects(c.call("get-logins"));
+  amount=512;
+  assert.equal((await c.call("get-logins")).success,"true");
+  c.close();
+});

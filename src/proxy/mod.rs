@@ -1,6 +1,7 @@
 //! Chrome / Firefox / Edge Native Messaging framing (`u32 LE` length + UTF-8 JSON) and
 //! KeePassXC-Browser compatible protocol responder (`rustpass-proxy`).
 
+pub(crate) mod firefox_permissions;
 pub mod ipc;
 pub mod manifest;
 
@@ -142,6 +143,10 @@ impl BrowserChannel {
         let nonce = req_val.get("nonce").and_then(Value::as_str).unwrap_or("");
 
         if action == "change-public-keys" {
+            // Never reuse a Firefox keypair or a previous session after a failed handshake.
+            if firefox {
+                *self = Self::default();
+            }
             let mut tmp = BrowserSession {
                 db: None,
                 allow_plaintext_logins: false,
@@ -150,8 +155,10 @@ impl BrowserChannel {
                 associations: HashMap::new(),
             };
             let resp = handle_key_exchange(req_val, &mut tmp, nonce);
-            self.server = tmp.server;
-            self.client_pk = tmp.client_pk;
+            if !firefox || resp["success"] == "true" {
+                self.server = tmp.server;
+                self.client_pk = tmp.client_pk;
+            }
             // A key exchange starts a new session, as in KeePassXC (`m_associated = false`).
             self.associated = false;
             return resp;
@@ -165,13 +172,12 @@ impl BrowserChannel {
                     Ok(mut inner) => {
                         let inner_action =
                             inner.get("action").and_then(Value::as_str).unwrap_or("");
-                        if firefox
-                            && (inner_action != action
-                                || !matches!(
-                                    inner_action,
-                                    "get-databasehash" | "associate" | "test-associate"
-                                ))
-                        {
+                        let permitted = match inner_action {
+                            "get-databasehash" | "associate" | "test-associate" => true,
+                            "get-database-entries" | "get-logins" => self.associated,
+                            _ => false,
+                        };
+                        if firefox && (inner_action != action || !permitted) {
                             return json!({"action":action,"error":"Unsupported action","errorCode":"15"});
                         }
                         // `get-totp` carries no association keys on the wire, so it is gated on the
@@ -185,11 +191,16 @@ impl BrowserChannel {
                         // official extension sends `set-login` with `id` and no `keys`, and the
                         // value is the server's, never the client's.
                         let opens_gate = matches!(inner_action, "associate" | "test-associate");
+                        let verifies = inner_action == "test-associate";
+                        if firefox && opens_gate {
+                            self.associated = false;
+                        }
                         if let Some(obj) = inner.as_object_mut() {
                             obj.insert(CHANNEL_ASSOCIATED_KEY.into(), Value::Bool(self.associated));
                         }
                         let mut response_inner = dispatch(&inner);
                         if opens_gate
+                            && (!firefox || verifies)
                             && response_inner.get("success").and_then(Value::as_str) == Some("true")
                         {
                             self.associated = true;
@@ -233,6 +244,9 @@ pub const ENTRY_BROWSER_SETTINGS_KEY: &str = "KeePassXC-Browser Settings";
 struct StoredAssociation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     endpoint: Option<String>,
+    // Preserve unknown association settings when another browser pairs.
+    #[serde(flatten)]
+    settings: serde_json::Map<String, Value>,
     name: String,
     key: String,
 }
@@ -303,10 +317,14 @@ pub(crate) fn save_association(
         .get(BROWSER_ASSOC_KEY)
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_default();
+    let mut settings = serde_json::Map::new();
+    let created = crate::timestamp::Timestamp::now().iso8601();
+    settings.insert("created_at".into(), Value::String(created));
     map.insert(
         id.to_string(),
         StoredAssociation {
             endpoint: endpoint.map(str::to_owned),
+            settings,
             name: name.to_string(),
             key: b64(key),
         },
@@ -316,6 +334,75 @@ pub(crate) fn save_association(
             .custom_data
             .insert(BROWSER_ASSOC_KEY.to_string(), json);
     }
+}
+
+const FIREFOX_SEARCH: &str = "search";
+
+impl StoredAssociation {
+    fn set_search(&mut self, enabled: bool) -> bool {
+        let settings = &mut self.settings;
+        if enabled {
+            if settings.get(FIREFOX_SEARCH) == Some(&Value::Bool(true)) {
+                return false;
+            }
+            settings.insert(FIREFOX_SEARCH.into(), Value::Bool(true));
+            true
+        } else {
+            settings.remove(FIREFOX_SEARCH).is_some()
+        }
+    }
+}
+
+fn matches_firefox_key(record: &StoredAssociation, key: &[u8; 32]) -> bool {
+    record.endpoint.as_deref() == Some(FIREFOX)
+        && decode_association_key(&record.key).is_ok_and(|stored| constant_time_eq_32(&stored, key))
+}
+
+/// Checks only the stored permission. The caller must authenticate the live session separately.
+#[must_use]
+pub fn firefox_search_enabled(db: &Database, id: &str, key: &[u8; 32]) -> bool {
+    let Some(raw) = db.meta.custom_data.get(BROWSER_ASSOC_KEY) else {
+        return false;
+    };
+    let Ok(records) = serde_json::from_str::<HashMap<String, StoredAssociation>>(raw) else {
+        return false;
+    };
+    records.get(id).is_some_and(|record| {
+        !id.is_empty()
+            && matches_firefox_key(record, key)
+            && record.settings.get(FIREFOX_SEARCH) == Some(&Value::Bool(true))
+    })
+}
+
+/// Updates desktop consent for the exact pairing shown to the user.
+/// Returns true only when the caller needs to mark the vault dirty and invalidate peers.
+#[must_use]
+pub fn set_firefox_search_enabled(
+    db: &mut Database,
+    id: &str,
+    key: &[u8; 32],
+    enabled: bool,
+) -> bool {
+    let Some(raw) = db.meta.custom_data.get_mut(BROWSER_ASSOC_KEY) else {
+        return false;
+    };
+    let Ok(mut records) = serde_json::from_str::<HashMap<String, StoredAssociation>>(raw) else {
+        return false;
+    };
+    let Some(record) = records.get_mut(id) else {
+        return false;
+    };
+    if id.is_empty() || !matches_firefox_key(record, key) {
+        return false;
+    }
+    if !record.set_search(enabled) {
+        return false;
+    }
+    let Ok(updated) = serde_json::to_string(&records) else {
+        return false;
+    };
+    *raw = updated;
+    true
 }
 
 /// Verifies a single `(id, key_b64)` pair against persisted associations in `db`.
@@ -1185,6 +1272,67 @@ mod tests {
     }
 
     #[test]
+    fn firefox_search_consent_is_scoped_to_one_vault_and_pairing() {
+        let mut db = test_db();
+        let key = [7; 32];
+        save_association(&mut db, "one", "Firefox", &key, Some(FIREFOX));
+        save_association(&mut db, "two", "Firefox", &key, Some(FIREFOX));
+        save_vault_association(&mut db, "legacy", "Other", &key);
+        let other = db.clone();
+        assert!(!firefox_search_enabled(&db, "one", &key));
+        for id in ["legacy", "missing", ""] {
+            assert!(!set_firefox_search_enabled(&mut db, id, &key, true));
+        }
+        assert!(set_firefox_search_enabled(&mut db, "one", &key, true));
+        assert!(!set_firefox_search_enabled(&mut db, "one", &key, true));
+        assert!(firefox_search_enabled(&db, "one", &key));
+        assert!(!firefox_search_enabled(&db, "two", &key));
+        assert!(!firefox_search_enabled(&other, "one", &key));
+        assert!(!firefox_search_enabled(&db, "one", &[8; 32]));
+        assert!(verify_vault_association(&db, "legacy", &b64(&key)));
+        assert!(set_firefox_search_enabled(&mut db, "one", &key, false));
+        assert!(!firefox_search_enabled(&db, "one", &key));
+    }
+
+    #[test]
+    fn firefox_search_consent_resets_on_replacement_and_rejects_stale_changes() {
+        let mut db = test_db();
+        let key = [7; 32];
+        let replacement = [8; 32];
+        save_association(&mut db, "one", "Firefox", &key, Some(FIREFOX));
+        assert!(set_firefox_search_enabled(&mut db, "one", &key, true));
+        save_vault_association(&mut db, "legacy", "Other", &key);
+        assert!(firefox_search_enabled(&db, "one", &key));
+        save_association(&mut db, "one", "Firefox", &replacement, Some(FIREFOX));
+        assert!(!firefox_search_enabled(&db, "one", &replacement));
+        assert!(!set_firefox_search_enabled(&mut db, "one", &key, true));
+        assert!(!firefox_search_enabled(&db, "one", &replacement));
+    }
+
+    #[test]
+    fn firefox_search_consent_rejects_invalid_data_and_preserves_unknown_settings() {
+        let mut db = test_db();
+        let key = [7; 32];
+        let raw = json!({
+            "one": {"endpoint": FIREFOX, "name": "Firefox", "key": b64(&key),
+                    "search": "true", "future": {"value": 42}},
+            "other": {"name": "Legacy", "key": b64(&key), "future": true}
+        });
+        let records = &mut db.meta.custom_data;
+        records.insert(BROWSER_ASSOC_KEY.into(), raw.to_string());
+        assert!(!firefox_search_enabled(&db, "one", &key));
+        assert!(set_firefox_search_enabled(&mut db, "one", &key, true));
+        let saved: Value = serde_json::from_str(&db.meta.custom_data[BROWSER_ASSOC_KEY]).unwrap();
+        assert_eq!(saved["one"]["future"], raw["one"]["future"]);
+        assert_eq!(saved["other"], raw["other"]);
+        let records = &mut db.meta.custom_data;
+        records.insert(BROWSER_ASSOC_KEY.into(), "{".into());
+        assert!(!firefox_search_enabled(&db, "one", &key));
+        assert!(!set_firefox_search_enabled(&mut db, "one", &key, true));
+        assert_eq!(db.meta.custom_data[BROWSER_ASSOC_KEY], "{");
+    }
+
+    #[test]
     fn firefox_associations_are_endpoint_specific() {
         let mut db = test_db();
         let key = [7; 32];
@@ -1206,7 +1354,32 @@ mod tests {
     }
 
     #[test]
-    fn firefox_dispatch_is_connection_only_even_with_a_mismatched_envelope() {
+    fn firefox_session_rekey_discards_previous_keys_even_on_failure() {
+        let client = SecretKey::from([0x31; 32]);
+        let mut channel = BrowserChannel::new();
+        let req = json!({
+            "action": "change-public-keys",
+            "publicKey": b64(client.public_key().as_bytes())
+        });
+        let first = channel.handle_on_endpoint(&req, true, |_| unreachable!());
+        assert_eq!(first["success"], "true");
+        channel.associated = true;
+        let next = channel.handle_on_endpoint(&req, true, |_| unreachable!());
+        assert_eq!(next["success"], "true");
+        assert_ne!(first["publicKey"], next["publicKey"]);
+        assert!(!channel.associated);
+
+        channel.associated = true;
+        let invalid = json!({"action": "change-public-keys"});
+        let reply = channel.handle_on_endpoint(&invalid, true, |_| unreachable!());
+        assert!(reply.get("error").is_some());
+        assert!(channel.server.is_none());
+        assert!(channel.client_pk.is_none());
+        assert!(!channel.associated);
+    }
+
+    #[test]
+    fn firefox_dispatch_checks_the_envelope_and_verification() {
         use crypto_box::aead::Aead;
         let client = SecretKey::from([0x31; 32]);
         let mut channel = BrowserChannel::new();
@@ -1219,10 +1392,13 @@ mod tests {
         let server = &channel.server.as_ref().unwrap().public;
         let cipher = SalsaBox::new(server, &client);
         for (outer, inner) in [
+            ("get-database-entries", "get-database-entries"),
             ("associate", "associate"),
+            ("get-database-entries", "get-database-entries"),
             ("get-databasehash", "get-databasehash"),
             ("test-associate", "test-associate"),
             ("associate", "get-logins"),
+            ("get-logins", "get-logins"),
             ("test-associate", "associate"),
             ("get-totp", "get-totp"),
             ("get-database-entries", "get-database-entries"),
@@ -1238,13 +1414,15 @@ mod tests {
                     .unwrap(),
             );
             let request = json!({"action":outer,"nonce":b64(&nonce),"message":b64(&frame)});
+            let verified = channel.associated;
             let mut dispatched = false;
             let reply = channel.handle_on_endpoint(&request, true, |_| {
                 dispatched = true;
                 json!({"success":"true"})
             });
             let allowed = outer == inner
-                && matches!(inner, "associate" | "get-databasehash" | "test-associate");
+                && (matches!(inner, "associate" | "get-databasehash" | "test-associate")
+                    || (verified && matches!(inner, "get-database-entries" | "get-logins")));
             assert_eq!(dispatched, allowed);
             if allowed {
                 assert_eq!(

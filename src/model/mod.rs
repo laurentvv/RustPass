@@ -431,12 +431,18 @@ pub struct Entry {
     pub custom_data: HashMap<String, String>,
     /// Entry title (`Title`).
     pub title: String,
+    /// Whether the entry's Title was marked protected in KDBX/XML.
+    #[serde(default)]
+    pub title_protected: bool,
     /// Account username (`UserName`).
     pub username: String,
     /// Account password (`Password`, protected in memory).
     pub password: ProtectedString,
     /// Login URL (`URL`).
     pub url: String,
+    /// Whether the entry's URL was marked protected in KDBX/XML.
+    #[serde(default)]
+    pub url_protected: bool,
     /// Multi-line notes (`Notes`).
     pub notes: String,
     /// Optional `otpauth://` TOTP/HOTP URI (`otp`, protected in memory).
@@ -480,9 +486,11 @@ impl Entry {
             quality_check: None,
             custom_data: HashMap::new(),
             title: title.into(),
+            title_protected: false,
             username: String::new(),
             password: ProtectedString::default(),
             url: String::new(),
+            url_protected: false,
             notes: String::new(),
             otp: None,
             custom_attributes: Vec::new(),
@@ -490,6 +498,19 @@ impl Entry {
             auto_type: AutoType::default(),
             history: Vec::new(),
         }
+    }
+
+    /// Effective protection of the title, including the vault-wide memory protection policy.
+    /// A stored per-entry protection flag must not be downgraded by a global policy change.
+    #[must_use]
+    pub fn is_title_protected(&self, meta: &Meta) -> bool {
+        self.title_protected || meta.protect_title
+    }
+
+    /// Effective protection of the URL, including the vault-wide memory protection policy.
+    #[must_use]
+    pub fn is_url_protected(&self, meta: &Meta) -> bool {
+        self.url_protected || meta.protect_url
     }
 
     /// Captures a snapshot of the current entry state into `self.history` before mutation,
@@ -1488,6 +1509,20 @@ fn collect_group_uuids(group: &Group, out: &mut Vec<Uuid>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entry_protection_flags_default_for_older_serialized_entries() {
+        let entry = Entry::new("Fixture");
+        let mut value = serde_json::to_value(&entry).unwrap();
+        let object = value.as_object_mut().unwrap();
+        object.remove("title_protected");
+        object.remove("url_protected");
+        let decoded: Entry = serde_json::from_value(value).unwrap();
+        assert!(!decoded.title_protected);
+        assert!(!decoded.url_protected);
+        assert_eq!(decoded.uuid, entry.uuid);
+        assert_eq!(decoded.title, entry.title);
+    }
 
     #[test]
     fn merge_report_is_empty_only_when_nothing_changed() {

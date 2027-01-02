@@ -43,7 +43,7 @@ function rustPassChannel(nacl, exchange) {
     }
   }
   async function call(action, args = {}) {
-    check(!closed && shared && ["get-databasehash","test-associate","associate"].includes(action));
+    check(!closed && shared && ["get-databasehash","test-associate","associate","get-database-entries","get-logins"].includes(action));
     const nonce = nacl.randomBytes(24);
     const text = new TextEncoder().encode(JSON.stringify({...args, action}));
     const cipher = nacl.box.after(text, nonce, shared);
@@ -53,7 +53,11 @@ function rustPassChannel(nacl, exchange) {
     // RustPass increments the 24-byte nonce little-endian on reply.
     incrementNonce(nonce);
     check(!closed && r.action === action && r.nonce === encode(nonce) && !r.error);
-    const frame = decode(r.message);
+    const listing = action === "get-database-entries" ||
+      (action === "get-logins" && typeof args.url === "string" && args.url === args.submitUrl);
+    const limit = 480 * 1024 + 40; // plaintext + nonce + authentication tag
+    const frame = decode(r.message, listing ? 4 * Math.ceil(limit / 3) : 8192);
+    check(frame.length <= limit);
     check(frame.length >= 40 && nacl.verify(frame.subarray(0,24), nonce));
     const plain = nacl.box.open.after(frame.subarray(24), nonce, shared);
     check(plain);
