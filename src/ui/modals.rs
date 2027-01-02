@@ -1720,6 +1720,14 @@ enum VaultPage {
     Connections,
 }
 
+// Older pairings included the short ID in the name. The detail row already shows it.
+fn connection_label<'a>(name: &'a str, id: &str) -> &'a str {
+    let suffix = format!(" · {id:.8}");
+    name.strip_suffix(&suffix)
+        .filter(|label| !label.trim().is_empty())
+        .unwrap_or(name)
+}
+
 /// Database Security & Encryption Settings modal.
 #[derive(Default)]
 pub struct DbSettingsModal {
@@ -1901,8 +1909,8 @@ impl DbSettingsModal {
                     }
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
-                        let name =
-                            semibold_text(&connection.name, 14.5).color(palette.text_primary);
+                        let label = connection_label(&connection.name, id);
+                        let name = semibold_text(label, 14.5).color(palette.text_primary);
                         ui.add(egui::Label::new(name).truncate())
                             .on_hover_text(&connection.name);
                         let info = format!("Firefox  ·  ID {id:.8}");
@@ -1925,7 +1933,8 @@ impl DbSettingsModal {
         }
         for (id, name) in &draft.legacy {
             card_divider(ui, palette);
-            ui.label(semibold_text(name, 14.5).color(palette.text_primary));
+            let label = connection_label(name, id);
+            ui.label(semibold_text(label, 14.5).color(palette.text_primary));
             let info = format!("KeePassXC-Browser  ·  ID {id:.8}");
             ui.label(RichText::new(info).size(12.5).color(palette.text_muted))
                 .on_hover_text(id);
@@ -2258,6 +2267,16 @@ mod tests {
         assert!(!draft.has_changes(&db));
         draft.is_kdbx4 = true;
         assert!(draft.has_changes(&db));
+    }
+
+    #[test]
+    fn connection_label_only_hides_the_matching_short_id() {
+        let id = "12345678abcdef";
+        let old = "Firefox Browser · 12345678";
+        assert_eq!(connection_label(old, id), "Firefox Browser");
+        assert_eq!(connection_label(old, "87654321abcdef"), old);
+        assert_eq!(connection_label("Work · Laptop", id), "Work · Laptop");
+        assert_eq!(connection_label("RustPass Firefox", id), "RustPass Firefox");
     }
 
     #[test]
