@@ -12,7 +12,7 @@ function fixture() {
   const view = {postMessage:msg=>messages.push(msg)};
   const api = {
     runtime:{id:"extension",onMessage:event("probe")},
-    tabs:{query:async()=>[tab],onActivated:event("switch"),onRemoved:event("remove"),onUpdated:event("update")},
+    tabs:{query:async()=>[tab],onActivated:event("switch"),onDetached:event("detach"),onRemoved:event("remove"),onUpdated:event("update")},
     windows:{onFocusChanged:event("focus")},
     scripting:{executeScript:async ({args})=>{
       const result = await events.probe({kind:"rustpass-document",challenge:args[0],origin:row.url},sender);
@@ -247,6 +247,25 @@ test("one selection survives popup closure and desktop focus without exposing se
   assert.ok(!JSON.stringify(f.messages).includes(synthetic.password));
 });
 
+test("repeated Spaces changes can activate tabs in other windows during review",async()=>{
+  const f = await setupFill();
+  let pending = false;
+  await f.search.fill(f.view,row.uuid,async(_,live)=>{
+    for (const id of [5,6,5]) {
+      f.events.focus(-1);
+      f.events.focus(id);
+      f.events.switch({windowId:id,tabId:id+10});
+      f.events.focus(-1);
+      f.events.switch({windowId:4,tabId:7});
+      f.events.focus(4);
+    }
+    pending = live();
+    return {success:"true",entries:[synthetic]};
+  });
+  assert.equal(pending,true);
+  assert.equal(f.inserted.length,1);
+});
+
 test("Spaces focus detour waits for the original window without retargeting",async()=>{
   for (const action of ["return","switch","other"]) {
     const f = await setupFill();
@@ -288,6 +307,9 @@ test("discard a late approval on navigation, switch, form loss or disconnect",as
     f=>f.events.update(7,{status:"loading"}),
     f=>f.events.switch(),
     f=>f.events.switch({windowId:4,tabId:8}),
+    f=>{f.events.focus(5);f.events.switch({windowId:4,tabId:8});f.events.focus(4);},
+    f=>f.events.switch({windowId:5,tabId:7}),
+    f=>f.events.detach(7,{oldWindowId:4}),
     f=>f.events.update(7,{frozen:true}),
     f=>{f.tab.windowId=5;},
     f=>f.lost(),

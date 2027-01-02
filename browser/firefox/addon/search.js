@@ -72,9 +72,19 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
     }
   }
   api.tabs.onActivated.addListener(info => {
-    if (pendingFill && info?.tabId === pendingFill.tab && info.windowId === pendingFill.window) return;
-    invalidate(undefined, "tab");
+    const job = pendingFill;
+    if (job && info?.tabId === job.tab && info.windowId === job.window) return;
+    // A different window has its own active tab. Its activation says nothing
+    // about the selected tab in the window that requested desktop approval.
+    if (job?.reviewing && Number.isInteger(info?.windowId) && info.windowId >= 0 &&
+        info.windowId !== job.window && Number.isInteger(info.tabId) && info.tabId >= 0 &&
+        info.tabId !== job.tab) {
+      clearListings();
+      return;
+    }
+    invalidate(undefined, job && info?.windowId === job.window ? "tab in original window" : "tab");
   });
+  api.tabs.onDetached.addListener(id => invalidate(id, "tab moved"));
   api.tabs.onRemoved.addListener(id => invalidate(id, "closed"));
   api.tabs.onUpdated.addListener((id, change) => {
     if (change.url || change.status === "loading" || change.discarded || change.frozen) invalidate(id, "navigation");
