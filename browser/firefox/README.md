@@ -89,6 +89,11 @@ Restore RustPass and verify that the cancelled request cannot fill the form.
 Repeat without cancelling, restore RustPass and decline the prompt. Search
 should resume without having to reload the extension.
 
+After granting a login with **Fill & remember**, reload the page and check the
+**Fill** label on **This site**. Switch to **All logins** (**Fill once…**) and
+back to **This site** (**Fill**), then click **Fill**: the fields must fill
+silently with no desktop prompt and without form submission.
+
 Each replacement port starts a new
 encrypted session. The key exchange and encrypted replies use the request
 nonce incremented as a 24-byte little-endian integer, matching the desktop

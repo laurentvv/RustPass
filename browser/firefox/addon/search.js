@@ -12,6 +12,10 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
   }
   const probes = new Map();
   const active = new Map();
+  // Last verified site listing per view. Kept separate from `active` so an
+  // All logins listing can be browsed without losing the site listing that
+  // justified a "Fill" label when the popup returns to This site.
+  const siteJobs = new Map();
 
   function check(ok) {
     if (!ok) throw new Error("Unavailable");
@@ -59,6 +63,7 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
 
   function clear(view) {
     active.delete(view);
+    siteJobs.delete(view);
   }
   function invalidate(tabId, reason = "connection") {
     if (pendingFill && (tabId === undefined || pendingFill.tab === tabId)) pendingFill.stop(reason);
@@ -147,6 +152,7 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
   async function run(view, lookup, siteOnly = false) {
     const job = {};
     active.set(view, job);
+    if (siteOnly) siteJobs.delete(view);
     const live = () => active.get(view) === job;
     async function inspect() {
       const [tab] = await api.tabs.query({active:true, lastFocusedWindow:true});
@@ -200,6 +206,7 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
       job.siteOnly = siteOnly;
       job.grants = granted;
       job.target = after;
+      if (siteOnly) siteJobs.set(view, job);
       view.postMessage({kind:"listing", rows, origin:before.origin, ...(siteOnly ? {grants:[...granted]} : {})});
     } catch {
       if (live()) view.postMessage({kind:"failed", reason:"unavailable"});
@@ -221,7 +228,9 @@ function createVaultSearch(api, prepare = globalThis.prepareLogin) {
   }
 
   async function fill(view, uuid, lookup, site = false) {
-    const listing = active.get(view);
+    // A site-scoped click only uses the last verified site listing, never the
+    // active all-logins listing. Popup labels come from that same site listing.
+    const listing = site ? siteJobs.get(view) : active.get(view);
     const fail = () => { try { view.postMessage({kind:"fillFailed"}); } catch {} };
     if (pendingFill || !listing?.ids?.has(uuid)) return fail();
     const useGrant = site && listing.siteOnly === true && listing.grants instanceof Set &&
