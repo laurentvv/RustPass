@@ -6,7 +6,7 @@ const messages = {
   unpaired: ["Pair Firefox", "Connect this Firefox profile to the active vault.", "Pair"],
   revoked: ["Pairing expired", "Pair again to use the active vault.", "Pair"],
   approving: ["Waiting for approval", "Review the pairing request in RustPass."],
-  connected: ["Connected", "Search on a secure HTTPS page.", "Search vault"],
+  connected: ["Connected", ""],
   storage: ["Pairing unavailable", "Check local storage permissions in Firefox.", "Retry"]
 };
 const port = browser.runtime.connect({name:"status"});
@@ -16,10 +16,10 @@ const field = document.querySelector("input");
 const list = document.querySelector("ul");
 const summary = document.querySelector("#summary");
 const hint = document.querySelector("p");
-let rows = [], searching = false;
+let rows = null, pending = false;
 function reset() {
-  rows = [];
-  searching = false;
+  rows = null;
+  pending = false;
   field.value = "";
   list.replaceChildren();
   section.hidden = true;
@@ -28,6 +28,11 @@ function reset() {
 }
 function filter() {
   const q = field.value.trim().toLowerCase();
+  if (!q || !rows) {
+    list.replaceChildren();
+    summary.textContent = q && pending ? "Searching…" : "";
+    return;
+  }
   const matches = rows.filter(r => (r.title + " " + r.url).toLowerCase().includes(q));
   summary.textContent = matches.length > 100 ? "Showing 100 of " + matches.length :
     matches.length ? "Vault results · " + matches.length : "No matching accounts";
@@ -49,34 +54,46 @@ function filter() {
     list.append(item);
   }
 }
-field.addEventListener("input", filter);
+field.addEventListener("input", () => {
+  if (section.hidden) return;
+  // Focus and status updates never request metadata. Filter subsequent edits locally.
+  if (field.value.trim() && !pending && !rows) {
+    pending = true;
+    hint.textContent = "";
+    port.postMessage("search");
+  }
+  filter();
+});
 function render(state) {
   if (state?.kind === "approval") {
     hint.textContent = "Review this request in RustPass.";
     return;
   }
   if (state?.kind === "fillFailed") {
+    if (document.querySelector("strong").dataset.state !== "connected") return;
+    reset();
     render("connected");
     hint.textContent = "Nothing filled. Check the login form and try again.";
     return;
   }
-  if (state?.kind === "listing" && searching) {
+  if (state?.kind === "listing" && pending) {
+    pending = false;
     rows = state.rows.sort((a,b) => Number(b.url === state.origin) - Number(a.url === state.origin));
     hint.textContent = state.origin;
     button.hidden = true;
     section.hidden = false;
     filter();
-    field.focus();
     return;
   }
-  if (state?.kind === "failed" && searching) {
-    reset();
+  if (state?.kind === "failed" && pending) {
+    pending = false;
+    summary.textContent = "";
     hint.textContent = state.reason === "disabled" ? "Enable Vault search in Vault settings → Browser." :
       state.reason === "limit" ? "Listing too large." : "Search unavailable. Check the HTTPS tab and try again.";
     return;
   }
   if (state?.kind === "clear") { reset(); state = "connected"; }
-  if (!Object.hasOwn(messages,state) || (state === "connected" && searching)) return;
+  if (!Object.hasOwn(messages,state) || (state === "connected" && section.hidden === false)) return;
   reset();
   const [title, text, action] = messages[state];
   const status = document.querySelector("strong");
@@ -85,13 +102,11 @@ function render(state) {
   document.querySelector("p").textContent = text;
   button.hidden = !action;
   button.textContent = action || "";
-  button.onclick = () => {
-    if (state !== "connected") return port.postMessage(action === "Pair" ? "pair" : "retry");
-    searching = true;
-    button.disabled = true;
-    hint.textContent = "Searching…";
-    port.postMessage("search");
-  };
+  button.onclick = action ? () => port.postMessage(action === "Pair" ? "pair" : "retry") : null;
+  if (state === "connected") {
+    section.hidden = false;
+    field.focus();
+  }
 }
 port.onMessage.addListener(render);
 port.onDisconnect.addListener(() => {

@@ -18,3 +18,5 @@ bdi { font-weight:650 }
 li { display:grid; grid-template-columns:minmax(0,1fr) auto; column-gap:10px }
 li button { grid-column:2; grid-row:1/3; align-self:center; margin:0; background:transparent; color:#27edcf }
 li button:hover { background:#11463f }
+
+p:empty, ul:empty { display:none }

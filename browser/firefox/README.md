@@ -14,7 +14,7 @@ in a disposable profile before allowing a local exception. Do not install
 a system CA. Use synthetic data only. Stop the server with Ctrl+C.
 
 Save an entry for https://127.0.0.1:8787/ and open https://127.0.0.1:8788/.
-Choose Search vault, then Fill once… on that entry. Compare both ports and
+Type the entry title in the toolbar, then choose Fill once… Compare both ports and
 the short ID in RustPass. Cancel, retry and approve. Both fields should
 fill without submission. Repeat on the saved port, then with a blank saved
 address. Always expect an approval. Switch tabs or reload before approval
@@ -47,7 +47,9 @@ unsupported. Exact site matches sort first after explicit search.
    or the KeePassXC host does not grant access.
 4. In Vault settings → Browser, enable Vault search for this pairing,
    apply and save. Open an ordinary HTTPS page such as https://example.org/
-   and click Search vault in the toolbar. Search for a synthetic entry.
+   and open the toolbar popup. Type a synthetic entry title in the focused
+   field. Only the first nonblank input requests a listing. Further edits
+   filter locally. Clearing the field hides all results.
    Verify that no username, password or saved URL path appears. Confirm that
    switching tabs clears the list, HTTP is refused, and disabling consent
    blocks further searches. The localhost Orbit lab is a separate build.

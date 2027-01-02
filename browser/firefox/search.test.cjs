@@ -78,7 +78,7 @@ test("popup filters locally and clears results when the connection drops",()=>{
     postMessage:msg=>sent.push(msg)
   };
   function element(){
-    return {dataset:{},children:[],value:"",focus(){},addEventListener(k,f){this[k]=f;},
+    return {dataset:{},children:[],value:"",focus(){this.focused=true;},addEventListener(k,f){this[k]=f;},
       replaceChildren(){this.children=[];},append(...items){this.children.push(...items);}};
   }
   const document={
@@ -92,16 +92,41 @@ test("popup filters locally and clears results when the connection drops",()=>{
   });
   receive("connected");
   assert.deepEqual(sent,[]);
-  nodes.get("button").onclick();
+  const input=nodes.get("input"), list=nodes.get("ul");
+  assert.equal(nodes.get("button").hidden,true);
+  assert.equal(nodes.get("section").hidden,false);
+  assert.equal(input.focused,true);
+  input.value=" ";
+  input.input();
+  assert.deepEqual(sent,[]);
+  input.value="o";
+  input.input();
+  receive("connected");
+  input.value="orb";
+  input.input();
   assert.deepEqual(sent,["search"]);
   receive({kind:"listing",origin:row.url,rows:[row,{...row,title:"<img>",uuid:"b".repeat(32)}]});
-  const input=nodes.get("input"), list=nodes.get("ul");
+  assert.equal(input.value,"orb");
+  assert.equal(list.children.length,1);
+  input.value="";
+  input.input();
+  assert.equal(list.children.length,0);
+  input.value="example.test";
+  input.input();
   assert.equal(list.children.length,2);
   input.value="<img>";
   input.input();
   assert.equal(list.children.length,1);
   assert.equal(list.children[0].children[0].textContent,"<img>");
   assert.deepEqual(sent,["search"]);
+  receive({kind:"clear"});
+  input.value="o";
+  input.input();
+  input.value="";
+  input.input();
+  receive({kind:"listing",origin:row.url,rows:[row]});
+  assert.equal(list.children.length,0);
+  assert.deepEqual(sent,["search","search"]);
   disconnect();
   assert.equal(list.children.length,0);
   assert.equal(input.value,"");
